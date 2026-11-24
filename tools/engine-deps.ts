@@ -34,6 +34,8 @@ export const ENGINE_DEPS = [
     'utils/SkeletonUtils.js',
     // 後製（TSL 節點）
     'tsl/display/BloomNode.js',
+    // 毛玻璃（介面的 backdropBlur）
+    'tsl/display/GaussianBlurNode.js',
     'tsl/display/DepthOfFieldNode.js',
     'tsl/display/FilmNode.js',
     'tsl/display/FXAANode.js',

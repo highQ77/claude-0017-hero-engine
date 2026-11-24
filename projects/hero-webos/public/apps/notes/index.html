@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="UTF-8"><title>記事本</title>
+<link rel="stylesheet" href="../app.css">
+<style>
+  body { display: flex; flex-direction: column; }
+  textarea { flex: 1; border: 0; outline: none; resize: none; padding: 16px 18px; font: inherit; font-size: 16px; line-height: 1.7; background: #fff; color: #1d2230; }
+</style></head>
+<body>
+  <div class="bar">
+    <button id="new">新文件</button>
+    <button id="download">下載 .txt</button>
+    <span class="grow"></span>
+    <span id="status" class="muted">已自動儲存</span>
+  </div>
+  <textarea id="text" placeholder="在這裡打字，會自動儲存（可以打中文）"></textarea>
+<script>
+  const KEY = 'webos.notes';
+  const text = document.getElementById('text');
+  const status = document.getElementById('status');
+  text.value = localStorage.getItem(KEY) ?? '歡迎使用記事本！\n\n內容會自動儲存在這台電腦的瀏覽器裡，重新整理也還在。';
+  const count = () => `${[...text.value].length} 字・已自動儲存`;
+  status.textContent = count();
+  let timer;
+  text.addEventListener('input', () => {
+    status.textContent = '儲存中…';
+    clearTimeout(timer);
+    timer = setTimeout(() => { localStorage.setItem(KEY, text.value); status.textContent = count(); }, 300);
+  });
+  document.getElementById('new').onclick = () => { if (!text.value || confirm('清空目前的內容？')) { text.value = ''; localStorage.setItem(KEY, ''); status.textContent = count(); text.focus(); } };
+  document.getElementById('download').onclick = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text.value], { type: 'text/plain' }));
+    a.download = '記事.txt';
+    a.click();
+  };
+  text.focus();
+</script>
+</body></html>

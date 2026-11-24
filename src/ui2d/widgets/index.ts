@@ -11,6 +11,7 @@ import { UIJoystick } from './joystick';
 import { UIMinimap } from './minimap';
 import { UICanvas } from './canvas';
 import { UIWeb } from './web';
+import { UITextInput } from './textInput';
 import { UIToast } from './toast';
 import { UIWindow } from './window';
 
@@ -21,6 +22,7 @@ export * from './joystick';
 export * from './minimap';
 export * from './canvas';
 export * from './web';
+export * from './textInput';
 export * from './toast';
 export * from './window';
 
@@ -57,4 +59,6 @@ export const WIDGET_COMPONENTS = {
   UICanvas,
   /** 網頁：真正的 HTML（iframe 或一段 HTML），放在介面的排版裡 */
   UIWeb,
+  /** 文字輸入框：可以打中文（輸入法）、選字、複製貼上 */
+  UITextInput,
 } as const;

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="UTF-8"><title>影片</title>
+<link rel="stylesheet" href="../app.css">
+<style>
+  body { display: flex; flex-direction: column; background: #0f1220; color: #eef1fb; }
+  .bar { background: #161a2c; border-color: #22283f; }
+  .bar button { background: #232a44; color: #eef1fb; }
+  .bar button.on { background: #4f7cff; }
+  iframe { flex: 1; border: 0; width: 100%; background: #000; }
+</style></head>
+<body>
+  <div class="bar" id="bar"><span class="muted">播放清單</span></div>
+  <iframe id="player" allow="accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+<script>
+  // YouTube 嵌入網址（/embed/影片ID）：作者允許嵌入的影片才能播
+  const list = [
+    { id: 'aqz-KE-bpKQ', title: 'Big Buck Bunny' },
+    { id: 'M7lc1UVf-VE', title: 'YouTube 開發者' },
+  ];
+  const bar = document.getElementById('bar');
+  const player = document.getElementById('player');
+  list.forEach((v, i) => {
+    const b = document.createElement('button');
+    b.textContent = v.title;
+    b.onclick = () => {
+      player.src = `https://www.youtube.com/embed/${v.id}?rel=0`;
+      document.querySelectorAll('.bar button').forEach((x) => x.classList.toggle('on', x === b));
+    };
+    bar.appendChild(b);
+    if (i === 0) b.click();
+  });
+</script>
+</body></html>

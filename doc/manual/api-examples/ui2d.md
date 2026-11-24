@@ -1537,3 +1537,112 @@ engine.timers.after(0.3, () => {
   console.log('網頁元素：', web.element?.tagName, '，輸入框：', web.element?.querySelector('input') !== null);
 });
 ```
+
+## UITextInput
+文字輸入框：可以打中文（輸入法）、選字、複製貼上。`value` 是內容；事件 `input`（每次改變）、`submit`（按 Enter）、`change`（離開時內容不同）。
+
+```ts
+ui.loadString(`<UI padding="20" gap="10">
+  <UITextInput id="name" placeholder="玩家名稱（可以打中文）" maxLength="12" width="260" onSubmit="save"/>
+  <UITextInput id="pass" type="password" placeholder="密碼" width="260"/>
+  <UILabel id="out" color="#c8f07a">按 Enter 儲存</UILabel>
+</UI>`);
+ui.setHandlers({ save: (e) => ui.get<UILabel>('out')?.setText(`你好，${e.value}`) });
+ui.require<UITextInput>('name').on('input', (e) => console.log('輸入中：', e.value));
+engine.start();
+```
+
+## UITextInputBridge
+文字輸入框的鍵盤輸入橋接（`UITextInput.bridge`）：UIPlugin 安裝時設定（用看不見的 HTML `<input>` 接收輸入法）。測試或特殊平台可以換成自己的。
+
+```ts
+ui.loadString(`<UI padding="20"><UITextInput id="t" width="240"/></UI>`);
+const original = UITextInput.bridge;
+const logBridge: UITextInputBridge = {
+  focus: (input) => console.log('開始輸入：', input.id),
+  blur: (input) => console.log('結束輸入：', input.id),
+};
+UITextInput.bridge = logBridge;
+const t = ui.require<UITextInput>('t');
+t.focus();
+t.applyInput('自己輸入的內容', 7, 7);
+t.blur();
+console.log('內容：', t.value);
+UITextInput.bridge = original;
+```
+
+## webKeys
+網頁元件（UIWeb、WebPanel3D）共用的按鍵轉送器：焦點在 iframe 裡時，把快捷鍵轉給遊戲。`mode` 決定轉哪些鍵。
+
+```ts
+webKeys().mode = 'shortcuts'; // Esc、F1～F12、Ctrl／Alt／⌘ 組合鍵（預設）
+window.addEventListener('keydown', (e) => console.log('遊戲收到：', e.key));
+ui.loadString(`<UI padding="20"><UIWeb html="&lt;input placeholder='在這裡按 Esc'&gt;" width="300" height="60"/></UI>`);
+engine.start();
+```
+
+## WebKeyForwarder
+按鍵轉送器：同網域的 iframe 直接監聽，別的網域的接受它送來的 `{ hero: 'key', … }` 訊息。一般用共用的 `webKeys()`。
+
+```ts
+const forwarder = new WebKeyForwarder();
+forwarder.mode = (e) => e.key === 'Escape' || e.key === 'F1'; // 只轉這兩個鍵
+const iframe = document.createElement('iframe');
+forwarder.watch(iframe);
+console.log('轉送模式：', typeof forwarder.mode);
+forwarder.unwatch(iframe);
+forwarder.dispose();
+```
+
+## WebKeyForwarding
+哪些按鍵要從 iframe 轉給遊戲：`'shortcuts'`（預設）、`'all'`、`'none'`，或自己判斷的函式。
+
+```ts
+const onlyEsc: WebKeyForwarding = (e) => e.key === 'Escape';
+webKeys().mode = onlyEsc;
+console.log('只轉 Esc');
+webKeys().mode = 'shortcuts';
+```
+
+## setFrameVisible
+告訴 iframe 它看得到或看不到（只在改變時送 `{ hero: 'visibility', visible }`）。iframe 裡的 Hero 遊戲收到「看不到」時自動暫停。網頁元件會自動送，這裡是自己建立的 iframe 用。
+
+```ts
+const iframe = document.createElement('iframe');
+iframe.srcdoc = '<p>小遊戲</p>';
+document.body.appendChild(iframe);
+setFrameVisible(iframe, false); // 裡面的 Hero 遊戲暫停
+setFrameVisible(iframe, true); // 繼續
+console.log('已通知 iframe');
+iframe.remove();
+```
+
+## HeroFrameMessage
+主頁面和 iframe 之間的訊息：`HeroVisibilityMessage`（主頁面 → iframe）或 `HeroKeyMessage`（iframe → 主頁面）。
+
+```ts
+window.addEventListener('message', (e) => {
+  const m = e.data as HeroFrameMessage;
+  if (m?.hero === 'visibility') console.log('看得到嗎：', m.visible);
+});
+console.log('等待外層網頁的訊息');
+```
+
+## HeroVisibilityMessage
+主頁面 → iframe：看得到或看不到。放在別人網頁裡的 Hero 遊戲收到 `visible: false` 時自動暫停（Engine 的 pauseOnHidden）。
+
+```ts
+const message: HeroVisibilityMessage = { hero: 'visibility', visible: false };
+console.log('送給 iframe 的訊息：', JSON.stringify(message));
+```
+
+## HeroKeyMessage
+iframe → 主頁面：別的網域的網頁把按鍵轉給遊戲（同網域的會自動轉，不用送）。在 iframe 裡的網頁這樣寫：
+
+```ts
+window.addEventListener('keydown', (e) => {
+  const message: HeroKeyMessage = { hero: 'key', type: 'keydown', key: e.key, code: e.code, ctrlKey: e.ctrlKey };
+  window.parent.postMessage(message, '*');
+});
+console.log('按鍵會轉給外層的遊戲');
+```

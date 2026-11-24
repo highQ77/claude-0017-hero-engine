@@ -3,6 +3,7 @@ import { CSS3DObject } from 'three/examples/jsm/renderers/CSS3DRenderer.js';
 import type { Entity, World } from '../ecs';
 import { defineComponent } from '../ecs/Component';
 import { SceneObject } from '../render/components';
+import { createWebFrame, setFrameVisible, webKeys } from '../ui2d/webFrames';
 
 /**
  * 3D 網頁面板：把真正的網頁（iframe 或一段 HTML）放在 3D 世界裡的平面上。
@@ -79,10 +80,6 @@ const contentKey = (p: WebPanel3DData) => `${p.src}\u0000${p.html}`;
 const shapeKey = (p: WebPanel3DData) =>
   [p.width, p.height, p.worldWidth, p.doubleSided, p.background, p.interactive].join('|');
 
-/** iframe 的權限：和 YouTube 嵌入碼相同（自動播放、加密影片、子母畫面、全螢幕、陀螺儀、分享…） */
-const IFRAME_ALLOW =
-  'accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture; web-share';
-
 const _scale = new THREE.Matrix4();
 const _view = new THREE.Matrix4();
 const _corner = new THREE.Vector3();
@@ -134,6 +131,8 @@ export class WebPanel3DController {
       if (!data) continue;
       st.group.updateWorldMatrix(true, false);
       let visible = isShown(st.group);
+      // 面板被隱藏時告訴 iframe（裡面的 Hero 遊戲會暫停）；跑到攝影機後面只是暫時看不到，不算
+      setFrameVisible(data.iframe, visible);
       if (visible && camera) {
         // 四個角換到攝影機座標：z 要在近平面前面（攝影機看向 -z）
         const hw = data.worldWidth / 2;
@@ -202,15 +201,11 @@ export class WebPanel3DController {
   private setContent(st: WebPanelState, data: WebPanel3DData): void {
     st.contentKey = contentKey(data);
     st.element.replaceChildren();
+    if (data.iframe) webKeys().unwatch(data.iframe);
     data.iframe = null;
     if (data.src) {
-      const iframe = document.createElement('iframe');
-      iframe.src = data.src;
-      iframe.style.cssText = 'width:100%;height:100%;border:0;display:block;background:transparent';
-      // 和 YouTube 等影片網站的嵌入碼相同的權限（自動播放、加密影片、子母畫面、全螢幕…）
-      iframe.allow = IFRAME_ALLOW;
-      // 送出來源網站（YouTube 等嵌入的影片需要知道是哪個網站嵌入的，否則可能出現播放器設定錯誤）
-      iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+      const iframe = createWebFrame(data.src);
+      webKeys().watch(iframe); // iframe 裡按的快捷鍵轉給遊戲
       st.element.appendChild(iframe);
       data.iframe = iframe;
     } else if (data.html) {
@@ -244,6 +239,8 @@ export class WebPanel3DController {
     st.group.remove(st.hole);
     this.cssScene.remove(st.css);
     st.element.remove();
+    const iframe = this.world.get(e, WebPanel3D)?.iframe;
+    if (iframe) webKeys().unwatch(iframe);
     if (!removing && this.world.has(e, SceneObject)) this.world.remove(e, SceneObject);
     const data = this.world.get(e, WebPanel3D);
     if (data) {

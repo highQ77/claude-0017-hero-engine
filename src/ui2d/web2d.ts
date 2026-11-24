@@ -5,13 +5,19 @@
  */
 import type { RenderPlugin, ScreenHole } from '../render/RenderPlugin';
 import type { UI2D } from './UI2D';
-import { UIScrollView, type Rect, type UIElement } from './elements';
+import type { Rect, UIElement } from './elements';
+import { intersect, walkVisible } from './glass';
 import { num } from './draw';
 import { UIWeb } from './widgets/web';
+import { createWebFrame, setFrameVisible, webKeys } from './webFrames';
+import { createLogger } from '../core/Logger';
 
-/** iframe 的權限：和 YouTube 嵌入碼相同（自動播放、加密影片、子母畫面、全螢幕、陀螺儀、分享…） */
-const IFRAME_ALLOW =
-  'accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture; web-share';
+const log = createLogger('ui2d');
+
+/** 網頁元件被點到（或裡面取得焦點）：通知它和所有上層（視窗會移到最上層） */
+function pressedInside(el: UIElement): void {
+  for (let p: UIElement | null = el; p; p = p.parent) p.pressedInside?.();
+}
 
 /** 一個網頁元件的 HTML 元素 */
 interface WebBox {
@@ -19,18 +25,6 @@ interface WebBox {
   box: HTMLDivElement;
   /** 目前的內容（換 src、html 時重建） */
   key: string;
-}
-
-/** 兩個矩形的交集（沒有交集時寬或高是 0） */
-function intersect(a: Rect, b: Rect): Rect {
-  const x = Math.max(a.x, b.x);
-  const y = Math.max(a.y, b.y);
-  return {
-    x,
-    y,
-    width: Math.max(0, Math.min(a.x + a.width, b.x + b.width) - x),
-    height: Math.max(0, Math.min(a.y + a.height, b.y + b.height) - y),
-  };
 }
 
 /**
@@ -45,6 +39,9 @@ export class UIWebLayer {
   /** 滑鼠目前所在的網頁元件（這時畫布不接收滑鼠） */
   private active: UIWeb | null = null;
   private readonly cleanup: (() => void)[] = [];
+  /** 上一次檢查時取得焦點的元素（點 iframe 裡面時焦點會移到 iframe 上） */
+  private lastFocus: Element | null = null;
+  private warnedHoles = false;
 
   /**
    * @param ui 介面
@@ -63,39 +60,45 @@ export class UIWebLayer {
   /** 每次繪製前：網頁元素跟著元件的位置、可見性、裁切；更新畫面上的洞 */
   update(): void {
     const ui = this.ui;
-    const found: { el: UIWeb; rect: Rect; visible: Rect; opacity: number; clipped: boolean }[] = [];
-    if (ui.root) {
-      const visit = (el: UIElement, opacity: number, clip: Rect | null): void => {
-        if (!el.visible) return;
-        const o = opacity * (el.attrs.opacity !== undefined ? num(el.attrs.opacity, 1) : 1) * Math.max(0, el.alpha);
-        if (o <= 0.001) return;
-        if (el instanceof UIWeb) {
-          const rect = el.absoluteRect;
-          const visible = clip ? intersect(rect, clip) : rect;
-          if (visible.width > 0 && visible.height > 0)
-            found.push({
-              el,
-              rect,
-              visible,
-              opacity: o,
-              clipped: visible.width < rect.width || visible.height < rect.height,
-            });
-        }
-        const childClip =
-          el instanceof UIScrollView ? (clip ? intersect(clip, el.absoluteRect) : el.absoluteRect) : clip;
-        for (const c of el.children) visit(c, o, childClip);
-      };
-      visit(ui.root, 1, null);
+    const found: { el: UIWeb; rect: Rect; visible: Rect; opacity: number; clipped: boolean; order: number }[] = [];
+    walkVisible(ui, (el, o, clip, order) => {
+      if (!(el instanceof UIWeb)) return;
+      const rect = el.absoluteRect;
+      const visible = clip ? intersect(rect, clip) : rect;
+      if (visible.width > 0 && visible.height > 0)
+        found.push({
+          el,
+          rect,
+          visible,
+          opacity: o,
+          clipped: visible.width < rect.width || visible.height < rect.height,
+          order,
+        });
+    });
+    // 洞的數量有上限（RenderPlugin 的 maxScreenHoles）：超過時只顯示最上面的幾個（繪製順序最後的）
+    const max = this.render.maxScreenHoles;
+    if (found.length > max) {
+      if (!this.warnedHoles) {
+        this.warnedHoles = true;
+        log.warn(`同時顯示的網頁元件超過 ${max} 個，下面的先隱藏（RenderPlugin 的 maxScreenHoles 可以調高）`);
+      }
+      found.splice(0, found.length - max);
     }
+    const shown = new Set(found.map((f) => f.el));
     // 移除已經不在介面裡的元件；暫時看不到的（例如在別的分頁）只隱藏，iframe 的內容保留
     for (const [el, b] of this.boxes) {
       if (el.isDestroyed || el.ctx !== ui.root?.ctx) {
+        if (el.iframe) webKeys().unwatch(el.iframe);
         b.box.remove();
         this.boxes.delete(el);
         el.element = el.iframe = null;
         if (this.active === el) this.leave();
-      } else b.box.style.display = 'none';
+      } else if (!shown.has(el)) {
+        b.box.style.display = 'none';
+        setFrameVisible(el.iframe, false); // iframe 裡的 Hero 遊戲會暫停
+      }
     }
+    this.checkFocus();
     if (found.length === 0 && !this.layer) return;
     const layer = this.ensureLayer();
     const canvas = this.canvas;
@@ -116,11 +119,14 @@ export class UIWebLayer {
     const hx = this.render.size.width / Math.max(1, ui.size.width);
     const hy = this.render.size.height / Math.max(1, ui.size.height);
     const holes: ScreenHole[] = [];
-    for (const f of found) {
+    for (const [i, f] of found.entries()) {
       const b = this.boxOf(f.el, layer);
       const s = b.box.style;
       const radius = num(f.el.attrs.radius, 0);
       s.display = '';
+      // 上下順序跟著介面的繪製順序（後畫的在上面）：重疊的視窗，露出的才是上面那個的網頁
+      s.zIndex = String(i + 1);
+      setFrameVisible(f.el.iframe, true);
       s.left = `${f.rect.x * sx}px`;
       s.top = `${f.rect.y * sy}px`;
       s.width = `${f.rect.width}px`;
@@ -143,6 +149,7 @@ export class UIWebLayer {
         height: f.visible.height * hy,
         radius: f.clipped ? 0 : radius * hx,
         strength: f.opacity,
+        order: f.order, // 之後畫的毛玻璃蓋在網頁上時，那裡不挖洞（RenderPlugin 比較順序）
       });
     }
     const key = JSON.stringify(holes);
@@ -156,6 +163,7 @@ export class UIWebLayer {
   dispose(): void {
     for (const fn of this.cleanup.splice(0)) fn();
     for (const [el, b] of this.boxes) {
+      if (el.iframe) webKeys().unwatch(el.iframe);
       b.box.remove();
       el.element = el.iframe = null;
     }
@@ -180,6 +188,14 @@ export class UIWebLayer {
     // clip：不能被捲動（iframe 裡點錨點連結時，瀏覽器會連外層的捲動區域一起捲，網頁會移出洞外）
     Object.assign(layer.style, { position: 'fixed', overflow: 'clip', zIndex: '0', pointerEvents: 'none' });
     layer.addEventListener('scroll', () => layer.scrollTo(0, 0));
+    // 點到網頁元件（html 內容）：所在的視窗移到最上層（iframe 裡面的點擊看焦點，見 checkFocus）
+    layer.addEventListener(
+      'pointerdown',
+      (e) => {
+        for (const [el, b] of this.boxes) if (e.target instanceof Node && b.box.contains(e.target)) pressedInside(el);
+      },
+      true,
+    );
     canvas.parentElement?.insertBefore(layer, canvas);
     this.cleanup.push(() => layer.remove());
     // 畫布在上面（洞的地方透明，露出網頁）
@@ -229,6 +245,17 @@ export class UIWebLayer {
     this.canvas.style.pointerEvents = '';
   }
 
+  /** 焦點移到某個網頁元件的 iframe（點了 iframe 裡面）：所在的視窗移到最上層 */
+  private checkFocus(): void {
+    if (typeof document === 'undefined') return;
+    const focus = document.activeElement;
+    if (focus === this.lastFocus) return;
+    this.lastFocus = focus;
+    if (!focus) return;
+    // 只在滑鼠正在那個網頁上時才算「點了它」：網頁自己用程式取得焦點（例如載入時 focus 輸入框）不算
+    for (const [el, b] of this.boxes) if (b.box.contains(focus) && this.active === el) pressedInside(el);
+  }
+
   /** 元件的 HTML 元素（沒有就建立）；內容改變時重建 */
   private boxOf(el: UIWeb, layer: HTMLDivElement): WebBox {
     let b = this.boxes.get(el);
@@ -246,15 +273,12 @@ export class UIWebLayer {
     if (b.key !== key) {
       b.key = key;
       b.box.replaceChildren();
+      if (el.iframe) webKeys().unwatch(el.iframe);
       el.iframe = null;
       if (el.src) {
-        const iframe = document.createElement('iframe');
-        iframe.src = el.ctx.resolveUrl(el.src, el); // 和其他元件的 src 一樣：以介面檔所在的資料夾為準
-        iframe.style.cssText = 'width:100%;height:100%;border:0;display:block;background:transparent';
-        // 和 YouTube 等影片網站的嵌入碼相同的權限（自動播放、加密影片、子母畫面、全螢幕…）
-        iframe.allow = IFRAME_ALLOW;
-        // 送出來源網站（YouTube 等嵌入的影片需要知道是哪個網站嵌入的，否則可能出現播放器設定錯誤）
-        iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+        // 和其他元件的 src 一樣：以介面檔所在的資料夾為準
+        const iframe = createWebFrame(el.ctx.resolveUrl(el.src, el));
+        webKeys().watch(iframe); // iframe 裡按的快捷鍵轉給遊戲
         b.box.appendChild(iframe);
         el.iframe = iframe;
       } else if (el.html) b.box.innerHTML = el.html;

@@ -67,12 +67,15 @@ export {
   UIMinimap,
   UICanvas,
   UIWeb,
+  UITextInput,
   WIDGET_COMPONENTS,
   RARITY_COLORS,
 } from './widgets';
-export type { ToastOptions, DialogChoice, MinimapMarker as MinimapPoint } from './widgets';
+export type { ToastOptions, DialogChoice, MinimapMarker as MinimapPoint, UITextInputBridge } from './widgets';
 export type { WebGL2DRenderingContext, WebGL2DOptions, WebGL2DHiDPIOptions, ShaderFilter } from './widgets';
 export { ICONS, ICON_NAMES } from './icons';
+export { WebKeyForwarder, webKeys, setFrameVisible } from './webFrames';
+export type { HeroFrameMessage, HeroKeyMessage, HeroVisibilityMessage, WebKeyForwarding } from './webFrames';
 
 export type { OverlayPainter, PointerCapture } from './elements';
 export { MinimapPlugin, MinimapMarkerComponent as MinimapMarker } from './MinimapPlugin';

@@ -9,3 +9,4 @@ export type {
 } from './Input';
 export { InputPlugin, InputKey, INPUT_PRIORITY } from './InputPlugin';
 export type { InputPluginOptions } from './InputPlugin';
+export { canLockKeyboard, lockKeyboard, unlockKeyboard } from './keyboardLock';

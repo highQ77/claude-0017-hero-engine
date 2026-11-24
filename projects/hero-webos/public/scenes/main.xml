@@ -1,0 +1,11 @@
+<Scene format="hero-scene" version="1">
+  <Settings background="#070912"/>
+  <Entity id="camera" name="攝影機">
+    <Transform position="0 0 12"/>
+    <Camera fov="50"/>
+  </Entity>
+  <Entity id="sky-light" name="天空光">
+    <Transform position="0 1 0"/>
+    <Light kind="hemisphere" color="#b9c8ff" intensity="0.6" groundColor="#1a1030"/>
+  </Entity>
+</Scene>

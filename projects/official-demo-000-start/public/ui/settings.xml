@@ -69,6 +69,11 @@
             <UISlider min="0.25" max="2" step="0.25" value="1" showValue="true" suffix="x" onInput="setSpeed" flex="1"/>
           </UILayout>
           <UILayout style="row">
+            <UILabel style="rowLabel">玩家名稱</UILabel>
+            <!-- 文字輸入框：可以打中文（輸入法） -->
+            <UITextInput value="玩家" placeholder="輸入名稱" maxLength="12" flex="1"/>
+          </UILayout>
+          <UILayout style="row">
             <UILabel style="rowLabel">存檔空間</UILabel>
             <UIProgressBar value="62" flex="1" showText="true" textFormat="{value} / {max} MB"/>
           </UILayout>

@@ -383,6 +383,20 @@ export class UIElement {
   }
 
   /**
+   * 滑鼠在這個元件上的某一點時顯示的游標（選擇性；例如視窗的邊框顯示縮放游標）。
+   * 回傳 undefined 時用 cursor 屬性
+   * @param x 指標 X（介面座標）
+   * @param y 指標 Y（介面座標）
+   */
+  cursorAt?(x: number, y: number): string | undefined;
+
+  /**
+   * 滑鼠／手指在這個元件或它的子元件上按下時呼叫（不論是誰處理這次按下；由內往外每一層都會呼叫）。
+   * 例如視窗：點到視窗裡任何地方都移到最上層
+   */
+  pressedInside?(): void;
+
+  /**
    * 自訂繪製（選擇性）：在背景與邊框之後、子元件之前呼叫，
    * 讓自訂元件畫出圖表等內容。座標為介面座標（已換算像素比）。
    * @param ctx 2D 繪圖環境

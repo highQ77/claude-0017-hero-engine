@@ -78,6 +78,11 @@ export class Engine {
     if (this.config.pauseOnHidden && typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.onVisibilityChange);
     }
+    // 放在別人的網頁裡（iframe，例如 WebOS 的視窗、網頁元件 UIWeb／WebPanel3D）：
+    // 外層告訴我們看不到時（{ hero: 'visibility', visible: false }）也暫停
+    if (this.config.pauseOnHidden && typeof window !== 'undefined' && window.parent !== window) {
+      window.addEventListener('message', this.onHostMessage);
+    }
   }
 
   /** 目前的狀態 */
@@ -148,6 +153,7 @@ export class Engine {
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.onVisibilityChange);
     }
+    if (typeof window !== 'undefined') window.removeEventListener('message', this.onHostMessage);
     this.emit('destroy');
     this.listeners.clear();
     this.timers.clear();
@@ -251,12 +257,26 @@ export class Engine {
     if (this._state === 'destroyed') throw new Error('引擎已銷毀');
   }
 
+  /** 外層網頁說我們看不到（在 iframe 裡時） */
+  private hiddenByHost = false;
+
+  /** 分頁隱藏、或外層網頁說看不到：暫停；兩個都看得到時，繼續（只繼續自己暫停的） */
   private onVisibilityChange = (): void => {
-    if (document.hidden && this._state === 'running') {
+    const hidden = (typeof document !== 'undefined' && document.hidden) || this.hiddenByHost;
+    if (hidden && this._state === 'running') {
       this.pause();
       this.pausedByVisibility = true;
-    } else if (!document.hidden && this.pausedByVisibility) {
+    } else if (!hidden && this.pausedByVisibility) {
       this.resume();
     }
+  };
+
+  /** 外層網頁送來的訊息：{ hero: 'visibility', visible }（只接受外層網頁送的） */
+  private onHostMessage = (e: MessageEvent): void => {
+    if (e.source !== window.parent) return;
+    const data = e.data as { hero?: unknown; visible?: unknown } | null;
+    if (!data || typeof data !== 'object' || data.hero !== 'visibility' || typeof data.visible !== 'boolean') return;
+    this.hiddenByHost = !data.visible;
+    this.onVisibilityChange();
   };
 }

@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 import type { RenderPlugin, ScreenHole } from '../src/render/RenderPlugin';
-import { UI2D, UIWeb, measure } from '../src/ui2d';
+import { UI2D, UIWeb, type UIWindow, measure, type UIElement } from '../src/ui2d';
 import { UIWebLayer } from '../src/ui2d/web2d';
+import { collectBackdropBlur } from '../src/ui2d/glass';
 
 // Node 沒有網頁：最小的假元素、假畫布
 class FakeElement {
@@ -43,7 +44,7 @@ beforeAll(() => {
 });
 afterAll(() => vi.unstubAllGlobals());
 
-async function setup(xml: string) {
+async function setup(xml: string, maxScreenHoles = 8) {
   const ui = await UI2D.create({
     container: null,
     width: 800,
@@ -59,6 +60,7 @@ async function setup(xml: string) {
   const render = {
     renderer: { domElement: canvas },
     size: { width: 800, height: 600 },
+    maxScreenHoles,
     setScreenHoles: (h: ScreenHole[]) => holes.push(h.map((x) => ({ ...x }))),
   } as unknown as RenderPlugin;
   const layer = new UIWebLayer(ui, render);
@@ -102,7 +104,7 @@ describe('2D 介面的網頁元件（UIWeb）', () => {
     expect(box.style.width).toBe('300px');
     expect(box.style.background).toBe('#123456');
     expect((w.iframe as unknown as FakeElement).src).toMatch(/pages\/a\.html$/); // 網址以介面檔的資料夾為準
-    expect(holes.at(-1)).toEqual([{ x: 20, y: 20, width: 300, height: 200, radius: 8, strength: 1 }]);
+    expect(holes.at(-1)).toMatchObject([{ x: 20, y: 20, width: 300, height: 200, radius: 8, strength: 1 }]);
     // 畫布放到網頁層上面
     expect(canvas.style.zIndex).toBe('1');
     // 隱藏：元素保留（iframe 的內容不會不見）、洞移除
@@ -123,7 +125,7 @@ describe('2D 介面的網頁元件（UIWeb）', () => {
     layer.update();
     const box = ui.require<UIWeb>('w').element as unknown as FakeElement;
     expect(box.style.clipPath).toBe('inset(0px 0px 150px 0px)');
-    expect(holes.at(-1)).toEqual([{ x: 0, y: 0, width: 300, height: 100, radius: 0, strength: 1 }]);
+    expect(holes.at(-1)).toMatchObject([{ x: 0, y: 0, width: 300, height: 100, radius: 0, strength: 1 }]);
   });
 
   test('換內容：src 改成 html 時 iframe 拿掉', async () => {
@@ -135,5 +137,68 @@ describe('2D 介面的網頁元件（UIWeb）', () => {
     layer.update();
     expect(w.iframe).toBeNull();
     expect((w.element as unknown as FakeElement).innerHTML).toBe('<b>hi</b>');
+  });
+
+  test('上下順序跟著繪製順序（z-index）：視窗移到最上層時，它的網頁也在最上面', async () => {
+    const { ui, layer } = await setup(`<UI>
+      <UIWindow id="a" position="absolute" left="0" top="0" width="300" height="200"><UIWeb id="wa" html="a" width="200" height="100"/></UIWindow>
+      <UIWindow id="b" position="absolute" left="50" top="50" width="300" height="200"><UIWeb id="wb" html="b" width="200" height="100"/></UIWindow>
+    </UI>`);
+    layer.update();
+    const z = (id: string) => Number((ui.require<UIWeb>(id).element as unknown as FakeElement).style.zIndex);
+    expect(z('wb')).toBeGreaterThan(z('wa'));
+    ui.require<UIWindow>('a').bringToFront();
+    ui.layout();
+    layer.update();
+    expect(z('wa')).toBeGreaterThan(z('wb'));
+  });
+
+  test('超過洞的上限：只顯示最上面的幾個，其他的隱藏', async () => {
+    const webs = [0, 1, 2].map((i) => `<UIWeb id="w${i}" html="${i}" width="100" height="50"/>`).join('');
+    const { ui, layer, holes } = await setup(`<UI>${webs}</UI>`, 2);
+    layer.update();
+    const display = (id: string) => (ui.require<UIWeb>(id).element as unknown as FakeElement | null)?.style.display;
+    expect(holes.at(-1)?.length).toBe(2);
+    expect(display('w0')).toBeUndefined(); // 最下面的沒有建立
+    expect(display('w1')).toBe('');
+    expect(display('w2')).toBe('');
+  });
+
+  test('點到網頁元件所在的視窗：pressedInside 往上通知（視窗移到最上層）', async () => {
+    const { ui } = await setup(`<UI>
+      <UIWindow id="a" position="absolute" width="300" height="200"><UIWeb id="wa" html="a"/></UIWindow>
+      <UIWindow id="b" position="absolute" width="300" height="200"/>
+    </UI>`);
+    const a = ui.require<UIWindow>('a');
+    for (let p: UIElement | null = ui.require<UIWeb>('wa'); p; p = p.parent) p.pressedInside?.();
+    expect(a.parent!.children.at(-1)).toBe(a);
+  });
+});
+
+describe('毛玻璃（backdropBlur）', () => {
+  test('找出有 backdropBlur 的元件範圍、圓角、模糊半徑（最大的）；隱藏的不算；在列表裡被裁切', async () => {
+    const { ui } = await setup(`<UI padding="10" gap="10">
+      <UILayout id="a" width="200" height="100" radius="12" backdropBlur="20" background="rgba(255,255,255,0.2)"/>
+      <UILayout id="b" width="100" height="50" backdropBlur="30" opacity="0.5"/>
+      <UILayout id="c" width="100" height="50" backdropBlur="40" hidden="true"/>
+      <UIScrollView width="300" height="40"><UILayout width="300" height="200" backdropBlur="10"/></UIScrollView>
+    </UI>`);
+    const { regions, blur } = collectBackdropBlur(ui);
+    expect(blur).toBe(30);
+    expect(regions).toMatchObject([
+      { x: 10, y: 10, width: 200, height: 100, radius: 12, strength: 1 },
+      { x: 10, y: 120, width: 100, height: 50, radius: 0, strength: 0.5 },
+      { x: 10, y: 180, width: 300, height: 40, radius: 0, strength: 1 },
+    ]);
+  });
+
+  test('毛玻璃和網頁元件帶上繪製順序（後畫的比較大），合成時用來判斷誰蓋在上面', async () => {
+    const { ui, layer, holes } = await setup(`<UI>
+      <UIWeb id="w" html="x" width="200" height="100"/>
+      <UILayout width="100" height="50" backdropBlur="20"/>
+    </UI>`);
+    layer.update();
+    const glass = collectBackdropBlur(ui).regions[0];
+    expect(glass.order!).toBeGreaterThan(holes.at(-1)![0].order!);
   });
 });

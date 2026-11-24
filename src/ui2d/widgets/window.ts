@@ -2,11 +2,59 @@
 import { UIButton, UIElement, UILabel, UILayout, type Attrs, type PointerCapture, type UIContext } from '../elements';
 import { bool, num } from '../draw';
 
+/** 邊框上可以拖曳縮放的寬度（介面座標） */
+const EDGE = 6;
+/** 兩次按下標題列算雙擊的間隔（毫秒） */
+const DOUBLE_CLICK_MS = 350;
+
+/** 縮放的方向：上下左右各一個字母（例如 'se' 是右下角） */
+type ResizeEdge = '' | 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+
+const EDGE_CURSOR: Record<Exclude<ResizeEdge, ''>, string> = {
+  n: 'ns-resize',
+  s: 'ns-resize',
+  e: 'ew-resize',
+  w: 'ew-resize',
+  ne: 'nesw-resize',
+  sw: 'nesw-resize',
+  nw: 'nwse-resize',
+  se: 'nwse-resize',
+};
+
+/** 標題列上的小按鈕（最小化、最大化、關閉）共用的外觀 */
+function headerButton(ctx: UIContext, text: string, tooltip: string, hover: string): UIButton {
+  return new UIButton(
+    ctx,
+    'UIButton',
+    {
+      text,
+      width: '34',
+      height: '34',
+      padding: '0',
+      background: 'rgba(255,255,255,0.06)',
+      hoverBackground: hover,
+      fontSize: '16',
+      radius: '8',
+      color: '#dfe5d6',
+      shrink: '0',
+      tooltip,
+    },
+    text,
+  );
+}
+
 /**
  * 視窗：有標題列與關閉鈕的對話框，可以拖曳標題列移動（closable、draggable）。
- * 裡面寫的元件會放進內容區。關閉時觸發 close 事件。
+ * 裡面寫的元件會放進內容區。
+ *
+ * - resizable：拖曳邊框與四角改變大小（不小於 minWidth、minHeight）；觸發 resize 事件
+ * - minimizable：標題列有最小化鈕（隱藏視窗，觸發 minimize；open() 還原，觸發 restore）
+ * - maximizable：標題列有最大化鈕、雙擊標題列也可以（佔滿畫面；再按一次還原）；觸發 maximize／restore
+ * - raiseOnClick（預設 true）：點到視窗裡任何地方（包含網頁元件 UIWeb 裡面）就移到最上層（position="absolute" 的視窗）；觸發 front
+ * 事件：open、close、move、resize、minimize、maximize、restore、front
  * @example
- * <UIWindow id="settings" title="設定" position="absolute" left="40" top="40" width="320">
+ * <UIWindow id="notes" title="記事本" position="absolute" left="40" top="40" width="420" height="300"
+ *           resizable="true" minimizable="true" maximizable="true">
  *   <UILabel>內容</UILabel>
  * </UIWindow>
  */
@@ -15,10 +63,19 @@ export class UIWindow extends UIElement {
   readonly header: UILayout;
   /** 標題文字 */
   readonly titleLabel: UILabel;
+  /** 最小化鈕（minimizable 時顯示） */
+  readonly minimizeButton: UIButton;
+  /** 最大化／還原鈕（maximizable 時顯示） */
+  readonly maximizeButton: UIButton;
   /** 關閉鈕 */
   readonly closeButton: UIButton;
   /** 內容區 */
   readonly body: UILayout;
+  /** 最大化之前的位置與大小（還原用；沒有最大化時是 null） */
+  private restoreState: { offsetX: number; offsetY: number; width?: string; height?: string } | null = null;
+  private _minimized = false;
+  /** 上一次在標題列按下的時間（判斷雙擊） */
+  private lastHeaderDown = 0;
 
   /**
    * @param ctx 所屬介面的環境（排版引擎、樣式、圖片載入…；UI2D 建立元件時給）
@@ -34,29 +91,18 @@ export class UIWindow extends UIElement {
       padding: '7 8 7 16',
       gap: '8',
     });
-    this.titleLabel = new UILabel(ctx, 'UILabel', { fontSize: '16', fontWeight: 'bold' }, raw.title ?? '');
-    // 關閉鈕：至少 34×34，看得出是按鈕（點擊範圍夠大，不會誤點到標題列）
-    this.closeButton = new UIButton(
-      ctx,
-      'UIButton',
-      {
-        text: '✕',
-        width: '34',
-        height: '34',
-        padding: '0',
-        background: 'rgba(255,255,255,0.06)',
-        hoverBackground: 'rgba(255,107,107,0.22)',
-        pressedBackground: 'rgba(255,107,107,0.36)',
-        fontSize: '16',
-        radius: '8',
-        color: '#dfe5d6',
-        shrink: '0',
-        tooltip: '關閉（Esc）',
-      },
-      '✕',
-    );
+    this.titleLabel = new UILabel(ctx, 'UILabel', { fontSize: '16', fontWeight: 'bold', flex: '1' }, raw.title ?? '');
+    // 標題列的按鈕：至少 34×34，看得出是按鈕（點擊範圍夠大，不會誤點到標題列）
+    this.minimizeButton = headerButton(ctx, '—', '最小化', 'rgba(255,255,255,0.14)');
+    this.maximizeButton = headerButton(ctx, '□', '最大化', 'rgba(255,255,255,0.14)');
+    this.closeButton = headerButton(ctx, '✕', '關閉（Esc）', 'rgba(255,107,107,0.22)');
+    this.closeButton.raw.pressedBackground = 'rgba(255,107,107,0.36)';
+    this.minimizeButton.on('click', () => this.minimize());
+    this.maximizeButton.on('click', () => this.toggleMaximize());
     this.closeButton.on('click', () => this.close());
     this.header.add(this.titleLabel);
+    this.header.add(this.minimizeButton);
+    this.header.add(this.maximizeButton);
     this.header.add(this.closeButton);
     this.body = new UILayout(ctx, 'UIWindowBody', { dir: 'v', padding: '4 16 16', gap: '10', grow: '1' });
     this.add(this.header);
@@ -75,6 +121,10 @@ export class UIWindow extends UIElement {
       color: '#ffffff',
       closable: 'true',
       draggable: 'true',
+      resizable: 'false',
+      minimizable: 'false',
+      maximizable: 'false',
+      raiseOnClick: 'true',
     };
   }
 
@@ -91,13 +141,29 @@ export class UIWindow extends UIElement {
     this.header.raw.radius = String(r);
     this.titleLabel.raw.color = a.titleColor ?? a.color ?? '#ffffff';
     this.closeButton.raw.hidden = bool(a.closable) ? 'false' : 'true';
+    this.minimizeButton.raw.hidden = bool(a.minimizable) ? 'false' : 'true';
+    this.maximizeButton.raw.hidden = bool(a.maximizable) ? 'false' : 'true';
     if (this.titleLabel.text !== (a.title ?? '')) this.titleLabel.setText(a.title ?? '');
   }
 
-  /** 打開（顯示） */
+  /** 是否最大化中 */
+  get maximized(): boolean {
+    return this.restoreState !== null;
+  }
+
+  /** 是否最小化中（隱藏，open() 還原） */
+  get minimized(): boolean {
+    return this._minimized;
+  }
+
+  /** 打開（顯示）；最小化中的視窗會還原（觸發 restore） */
   open(): void {
     if (this.visible) return;
     this.visible = true;
+    if (this._minimized) {
+      this._minimized = false;
+      this.emit('restore');
+    }
     this.emit('open');
   }
 
@@ -105,20 +171,109 @@ export class UIWindow extends UIElement {
   close(): void {
     if (!this.visible) return;
     this.visible = false;
+    this._minimized = false;
     this.emit('close');
   }
 
+  /** 最小化：隱藏視窗（觸發 minimize；open() 還原） */
+  minimize(): void {
+    if (!this.visible) return;
+    this.visible = false;
+    this._minimized = true;
+    this.emit('minimize');
+  }
+
+  /** 最大化：佔滿整個介面（觸發 maximize）；再呼叫 restore() 還原 */
+  maximize(): void {
+    if (this.restoreState) return;
+    const vp = this.ctx.viewport?.();
+    if (!vp) return;
+    this.restoreState = {
+      offsetX: this.offsetX,
+      offsetY: this.offsetY,
+      width: this.raw.width,
+      height: this.raw.height,
+    };
+    // 不含位移時的位置：把位移設成讓左上角對齊畫面左上角
+    const r = this.absoluteRect;
+    this.offsetX -= r.x;
+    this.offsetY -= r.y;
+    this.maximizeButton.setText('❐');
+    this.maximizeButton.raw.tooltip = '還原';
+    this.set('width', vp.width).set('height', vp.height);
+    this.emit('maximize');
+  }
+
+  /** 還原最大化（觸發 restore） */
+  restore(): void {
+    const s = this.restoreState;
+    if (!s) return;
+    this.restoreState = null;
+    this.offsetX = s.offsetX;
+    this.offsetY = s.offsetY;
+    this.maximizeButton.setText('□');
+    this.maximizeButton.raw.tooltip = '最大化';
+    this.set('width', s.width ?? null).set('height', s.height ?? null);
+    this.emit('restore');
+  }
+
+  /** 最大化／還原切換 */
+  toggleMaximize(): void {
+    if (this.restoreState) this.restore();
+    else this.maximize();
+  }
+
   /**
-   * 拖曳標題列移動（不改變排版，只改位移；不會被拖出畫面）
+   * 移到最上層（同一層裡最後畫）：只對 position="absolute" 的視窗有效（不改變其他元件的排版）。
+   * 觸發 front 事件
+   */
+  bringToFront(): void {
+    const p = this.parent;
+    if (!p || p.children.at(-1) === this || this.attrs.position !== 'absolute') return;
+    p.add(this);
+    this.ctx.requestLayout();
+    this.emit('front');
+  }
+
+  /** 點到視窗裡任何地方：移到最上層（raiseOnClick） */
+  override pressedInside(): void {
+    if (bool(this.attrs.raiseOnClick)) this.bringToFront();
+  }
+
+  /**
+   * 邊框上顯示縮放游標（resizable 時）
+   * @param x 指標 X（介面座標）
+   * @param y 指標 Y（介面座標）
+   */
+  override cursorAt(x: number, y: number): string | undefined {
+    const edge = this.edgeAt(x, y);
+    return edge ? EDGE_CURSOR[edge] : undefined;
+  }
+
+  /**
+   * 按下：邊框縮放（resizable）、標題列拖曳移動（draggable）、雙擊標題列最大化（maximizable）
    * @param px 指標 X（介面座標）
    * @param py 指標 Y（介面座標）
    */
   override pointerDown(px: number, py: number): PointerCapture | null {
-    if (!bool(this.attrs.draggable)) return null;
+    const edge = this.edgeAt(px, py);
+    if (edge) return this.resizeCapture(edge, px, py);
     const h = this.header.absoluteRect;
-    const c = this.closeButton.absoluteRect;
     if (px < h.x || px > h.x + h.width || py < h.y || py > h.y + h.height) return null;
-    if (this.closeButton.visible && px >= c.x && px <= c.x + c.width && py >= c.y && py <= c.y + c.height) return null;
+    for (const b of [this.closeButton, this.minimizeButton, this.maximizeButton]) {
+      const c = b.absoluteRect;
+      if (b.visible && px >= c.x && px <= c.x + c.width && py >= c.y && py <= c.y + c.height) return null;
+    }
+    // 雙擊標題列：最大化／還原
+    const now = performance.now();
+    if (bool(this.attrs.maximizable) && now - this.lastHeaderDown < DOUBLE_CLICK_MS) {
+      this.lastHeaderDown = 0;
+      this.toggleMaximize();
+      return null;
+    }
+    this.lastHeaderDown = now;
+    // 最大化中不能拖曳（先還原）
+    if (!bool(this.attrs.draggable) || this.restoreState) return null;
     const start = { x: this.offsetX, y: this.offsetY, px, py };
     return {
       move: (x, y) => {
@@ -143,5 +298,57 @@ export class UIWindow extends UIElement {
 
   override get interactive(): boolean {
     return true;
+  }
+
+  // ───────── 內部 ─────────
+
+  /** 這一點在哪個邊框上（resizable、沒有最大化時） */
+  private edgeAt(x: number, y: number): ResizeEdge {
+    if (!bool(this.attrs.resizable) || this.restoreState) return '';
+    const r = this.absoluteRect;
+    if (x < r.x - EDGE || x > r.x + r.width + EDGE || y < r.y - EDGE || y > r.y + r.height + EDGE) return '';
+    const n = y <= r.y + EDGE;
+    const s = y >= r.y + r.height - EDGE;
+    const w = x <= r.x + EDGE;
+    const e = x >= r.x + r.width - EDGE;
+    return `${n ? 'n' : s ? 's' : ''}${w ? 'w' : e ? 'e' : ''}` as ResizeEdge;
+  }
+
+  /** 拖曳邊框縮放：右、下邊改大小；左、上邊同時移動位置（不小於 minWidth、minHeight） */
+  private resizeCapture(edge: ResizeEdge, px: number, py: number): PointerCapture {
+    const start = {
+      x: this.offsetX,
+      y: this.offsetY,
+      w: this.layout.width,
+      h: this.layout.height,
+      px,
+      py,
+    };
+    const minW = num(this.attrs.minWidth, 220);
+    const minH = num(this.attrs.minHeight, 120);
+    // 最後的大小（排版在之後才更新，放開時用這個回報）
+    const size = { width: start.w, height: start.h };
+    return {
+      move: (x, y) => {
+        const dx = x - start.px;
+        const dy = y - start.py;
+        let w = start.w;
+        let h = start.h;
+        if (edge.includes('e')) w = Math.max(minW, start.w + dx);
+        if (edge.includes('s')) h = Math.max(minH, start.h + dy);
+        if (edge.includes('w')) {
+          w = Math.max(minW, start.w - dx);
+          this.offsetX = start.x + (start.w - w);
+        }
+        if (edge.includes('n')) {
+          h = Math.max(minH, start.h - dy);
+          this.offsetY = start.y + (start.h - h);
+        }
+        size.width = Math.round(w);
+        size.height = Math.round(h);
+        this.set('width', size.width).set('height', size.height);
+      },
+      up: () => this.emit('resize', { value: { ...size } }),
+    };
   }
 }

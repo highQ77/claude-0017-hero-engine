@@ -14,6 +14,9 @@ import type { UIWeb } from './widgets/web';
 import { type UITextureCopier, UITextureRenderer } from './UITexture';
 import { UIKey } from './keys';
 import { UIWebLayer } from './web2d';
+import { BackdropBlurSync } from './glass';
+import { DomTextInputBridge } from './textInputBridge';
+import { UITextInput } from './widgets/textInput';
 export { UIKey } from './keys';
 
 /** 介面疊加圖層的順序（越大越上面） */
@@ -341,6 +344,19 @@ export class UIPlugin implements Plugin {
         render.onBeforeDraw(() => web.update()),
         () => web.dispose(),
       );
+      // 毛玻璃（backdropBlur 屬性）：每次繪製前把範圍交給繪製外掛
+      const glass = new BackdropBlurSync(ui, render);
+      this.cleanup.push(
+        render.onBeforeDraw(() => glass.update()),
+        () => render.setBackdropBlur([]),
+      );
+      // 文字輸入框（<UITextInput>）的鍵盤輸入：看不見的 <input> 接收（輸入法可以打中文）
+      const bridge = new DomTextInputBridge(ui, () => render.renderer.domElement as HTMLCanvasElement);
+      UITextInput.bridge = bridge;
+      this.cleanup.push(() => {
+        if (UITextInput.bridge === bridge) UITextInput.bridge = null;
+        bridge.dispose();
+      });
     }
   }
 

@@ -561,12 +561,15 @@ export class PostProcessingPlugin implements Plugin {
           u.bokeh,
         ) as ShaderNode;
         owned.push(node as ShaderNode);
-        color = node;
+        // 景深只處理顏色；alpha 沿用景深前的畫面（景深的輸出沒有保留 alpha：3D 網頁面板挖的洞會變成黑色）
+        color = vec4((node as ShaderNode).rgb, color.a);
       } else if (name === 'bloom') {
         const node = bloom(color, s.bloom.strength, s.bloom.radius, s.bloom.threshold);
         chain.bloom = node;
         owned.push(node);
-        color = color.add(node);
+        // 只加顏色、保留原本的 alpha（直接相加的話，光暈的 alpha 也會加上去：
+        // 3D 網頁面板挖的洞（alpha 0）會變成不透明的黑色）
+        color = vec4(color.rgb.add((node as ShaderNode).rgb), color.a);
       } else if (name === 'output') {
         // 色調映射、轉成 sRGB：之後的效果處理的是畫面上的顏色
         color = renderOutput(color);

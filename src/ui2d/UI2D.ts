@@ -857,12 +857,16 @@ export class UI2D {
     });
   }
 
+  /** 最後一次指標的位置（介面座標；cursorAt 用） */
+  private pointerX = 0;
+  private pointerY = 0;
+
   /** 滑鼠所在位置應該顯示的游標 */
   get cursor(): string {
     if (this.drag?.moved || this.sliderDrag) return 'grabbing';
     const h = this.hover;
     if (!h || (h instanceof UIButton && h.disabled)) return '';
-    return h.attrs.cursor ?? 'pointer';
+    return h.cursorAt?.(this.pointerX, this.pointerY) ?? h.attrs.cursor ?? 'pointer';
   }
 
   // ───────── 互動（引擎自己判斷點到哪個元件） ─────────
@@ -956,6 +960,10 @@ export class UI2D {
    * @param y Y（介面座標，CSS 像素）
    */
   handlePointer(type: 'down' | 'move' | 'up' | 'leave', x: number, y: number): boolean {
+    if (type !== 'leave') {
+      this.pointerX = x;
+      this.pointerY = y;
+    }
     if (type !== 'move') this.hideTooltip();
     if (type === 'leave') this.setHoverTarget(null);
     // 上一次的拖曳沒收到放開（例如在視窗外放開）：先結束它，這次的按下照常處理
@@ -1019,6 +1027,8 @@ export class UI2D {
     }
     if (type === 'down') {
       if (!hit) return false;
+      // 由內往外通知「在裡面按下了」（視窗：移到最上層）
+      for (let el: UIElement | null = hit; el; el = el.parent) el.pressedInside?.();
       this.pressed = this.interactiveAt(hit);
       const capture = this.pressed?.pointerDown?.(x, y) ?? null;
       if (capture) {

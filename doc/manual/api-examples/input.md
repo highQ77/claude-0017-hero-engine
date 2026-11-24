@@ -233,3 +233,33 @@ engine.on('update', () => {
 console.log('在畫面上按滑鼠的左、中、右鍵');
 engine.start();
 ```
+
+## canLockKeyboard
+這個瀏覽器支援鍵盤鎖定嗎（Chrome、Edge 支援；全螢幕時才有效）。
+
+```ts
+console.log('支援鍵盤鎖定：', canLockKeyboard());
+```
+
+## lockKeyboard
+鎖定鍵盤：全螢幕時 Esc、Tab、Ctrl+W 這類按鍵交給遊戲（不給瀏覽器、系統）。回傳是否成功；不支援時回傳 false。
+
+```ts
+ui.loadString(`<UI align="center" justify="center"><UIButton text="全螢幕並鎖定 Esc、Tab" onClick="go"/></UI>`);
+ui.setHandlers({
+  go: async () => {
+    await document.documentElement.requestFullscreen();
+    console.log('鎖定成功：', await lockKeyboard(['Escape', 'Tab']));
+  },
+});
+engine.start();
+```
+
+## unlockKeyboard
+解除鍵盤鎖定（離開全螢幕時瀏覽器也會自動解除）。
+
+```ts
+await lockKeyboard(['Escape']);
+unlockKeyboard();
+console.log('已解除鍵盤鎖定');
+```

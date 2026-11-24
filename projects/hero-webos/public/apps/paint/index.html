@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="UTF-8"><title>小畫家</title>
+<link rel="stylesheet" href="../app.css">
+<style>
+  body { display: flex; flex-direction: column; }
+  .swatch { width: 26px; height: 26px; border-radius: 50%; border: 3px solid transparent; padding: 0; }
+  .swatch.on { border-color: #1d2230; }
+  canvas { flex: 1; display: block; background: #fff; cursor: crosshair; touch-action: none; }
+  input[type=range] { width: 90px; }
+</style></head>
+<body>
+  <div class="bar" id="bar">
+    <span class="muted">筆刷</span><input id="size" type="range" min="2" max="40" value="8">
+    <span class="grow"></span>
+    <button id="clear">清除</button>
+    <button id="save" class="primary">存成圖片</button>
+  </div>
+  <canvas id="c"></canvas>
+<script>
+  const colors = ['#1d2230', '#ff5c7a', '#ffb547', '#3dd68c', '#4f7cff', '#a67bff', '#ffffff'];
+  const bar = document.getElementById('bar');
+  let color = colors[0];
+  for (const c of colors.reverse()) {
+    const b = document.createElement('button');
+    b.className = 'swatch' + (c === color ? ' on' : '');
+    b.style.background = c;
+    if (c === '#ffffff') b.style.boxShadow = 'inset 0 0 0 1px #ccd';
+    b.onclick = () => { color = c; document.querySelectorAll('.swatch').forEach((s) => s.classList.toggle('on', s === b)); };
+    bar.prepend(b);
+  }
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const fit = () => {
+    const data = canvas.width ? ctx.getImageData(0, 0, canvas.width, canvas.height) : null;
+    const r = canvas.getBoundingClientRect();
+    canvas.width = Math.max(1, r.width * devicePixelRatio);
+    canvas.height = Math.max(1, r.height * devicePixelRatio);
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    if (data) ctx.putImageData(data, 0, 0);
+  };
+  new ResizeObserver(fit).observe(canvas);
+  let last = null;
+  const pos = (e) => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * devicePixelRatio, (e.clientY - r.top) * devicePixelRatio]; };
+  canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); last = pos(e); draw(e); });
+  canvas.addEventListener('pointermove', (e) => last && draw(e));
+  addEventListener('pointerup', () => (last = null));
+  function draw(e) {
+    const p = pos(e);
+    ctx.strokeStyle = color; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.lineWidth = document.getElementById('size').value * devicePixelRatio;
+    ctx.beginPath(); ctx.moveTo(...last); ctx.lineTo(...p); ctx.stroke();
+    last = p;
+  }
+  document.getElementById('clear').onclick = () => { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height); };
+  document.getElementById('save').onclick = () => { const a = document.createElement('a'); a.href = canvas.toDataURL('image/png'); a.download = '畫作.png'; a.click(); };
+</script>
+</body></html>

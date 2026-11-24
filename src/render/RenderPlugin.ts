@@ -10,12 +10,16 @@ import {
   max,
   min,
   screenUV,
+  select,
+  step,
   texture as textureNode,
   uniform,
   uniformArray,
+  vec2,
   vec4,
 } from 'three/tsl';
 import { type ShaderNode, tsl } from './tsl';
+import { gaussianBlur } from 'three/examples/jsm/tsl/display/GaussianBlurNode.js';
 import type { Engine, Plugin } from '../core/Engine';
 import { createLogger } from '../core/Logger';
 import type { EcsPlugin, Entity, World } from '../ecs';
@@ -42,18 +46,40 @@ const _quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
  * 把介面疊到畫面的顏色上。shown：畫面上的顏色（已經轉成 sRGB）；ui：介面的緩衝區（線性、預乘 alpha）。
  * 介面先還原顏色、轉成 sRGB、再乘回 alpha，在 sRGB 空間混合（和一般網頁的半透明混合一樣）
  */
-function compositeOverlay(shown: ShaderNode, ui: THREE.Texture, holes?: ScreenHoleUniforms): ShaderNode {
-  const { sRGBTransferOETF } = tsl;
+function compositeOverlay(
+  shown: ShaderNode,
+  ui: THREE.Texture,
+  holes?: ScreenHoleUniforms,
+  glass?: { regions: ScreenHoleUniforms; blurred: ShaderNode },
+): ShaderNode {
+  const { sRGBTransferOETF, mix } = tsl;
   const u = textureNode(ui, screenUV);
   const uiRgb = sRGBTransferOETF(u.rgb.div(max(u.a, 1e-5))).mul(u.a);
   const inv = u.a.oneMinus();
+  // 毛玻璃（setBackdropBlur）：這些範圍裡，介面後面的 3D 畫面改用模糊過的；介面半透明的底色疊在上面
+  const g = glass ? regionMask(glass.regions) : null;
+  if (glass && g) shown = mix(shown, glass.blurred, g.x);
   // 畫面上的洞（setScreenHoles）：3D 畫面在洞裡變透明（預乘 alpha：顏色和 alpha 一起乘），露出畫布下面的網頁元素；
   // 介面照常疊在上面（介面自己在洞的範圍裡清掉了它下面的東西，之後畫的元件仍會蓋住網頁）
-  const s = holes ? shown.mul(holeMask(holes).oneMinus()) : shown;
+  let s = shown;
+  if (holes) {
+    const h = regionMask(holes);
+    // 毛玻璃比洞晚畫（蓋在網頁上面）的地方不挖洞：顯示模糊的 3D 畫面（沒有毛玻璃時 g.y 是 -1）
+    const amount = g ? h.x.mul(step(g.y, h.y)) : h.x;
+    s = shown.mul(amount.oneMinus());
+  }
   return vec4(uiRgb.add(s.rgb.mul(inv)), u.a.add(s.a.mul(inv)));
 }
 
-/** 最多幾個畫面上的洞 */
+/** 毛玻璃範圍的上限（setBackdropBlur） */
+export const MAX_BACKDROP_BLUR = 16;
+
+/** 毛玻璃：模糊核的 sigma（固定；模糊的程度用取樣間距調整，不用重建著色器） */
+const GLASS_SIGMA = 4;
+/** 毛玻璃：模糊在幾分之一的解析度做（越小越省、也越模糊） */
+const GLASS_SCALE = 0.25;
+
+/** 畫面上的洞的預設上限（RenderOptions.maxScreenHoles 可以調整） */
 export const MAX_SCREEN_HOLES = 8;
 
 /**
@@ -73,6 +99,11 @@ export interface ScreenHole {
   radius?: number;
   /** 透明的程度（0～1，預設 1：完全透明；淡入淡出時用） */
   strength?: number;
+  /**
+   * 繪製順序（越大越晚畫，預設 0）。洞和毛玻璃重疊時比較：毛玻璃比較晚畫（蓋在網頁上面）的地方不挖洞，
+   * 改顯示模糊的 3D 畫面（引擎模糊不到畫布下面的網頁）
+   */
+  order?: number;
 }
 
 /** 洞的著色器參數（節點）與它們的數值（每幀改數值，不用重建著色器） */
@@ -96,9 +127,9 @@ interface ScreenHoleUniforms {
 }
 
 /** 建立洞的著色器參數 */
-function createHoleUniforms(): ScreenHoleUniforms {
-  const rectValues = Array.from({ length: MAX_SCREEN_HOLES }, () => new THREE.Vector4());
-  const paramValues = Array.from({ length: MAX_SCREEN_HOLES }, () => new THREE.Vector4());
+function createHoleUniforms(max: number): ScreenHoleUniforms {
+  const rectValues = Array.from({ length: max }, () => new THREE.Vector4());
+  const paramValues = Array.from({ length: max }, () => new THREE.Vector4());
   const sizeValue = new THREE.Vector2(1, 1);
   const count = uniform(0, 'int');
   return {
@@ -113,11 +144,15 @@ function createHoleUniforms(): ScreenHoleUniforms {
   };
 }
 
-/** 這個像素在洞裡的程度（0～1；圓角矩形的距離場，邊緣有一個像素的反鋸齒） */
-function holeMask(h: ScreenHoleUniforms): ShaderNode {
+/**
+ * 這個像素在範圍裡的程度（x：0～1；圓角矩形的距離場，邊緣有一個像素的反鋸齒），
+ * 以及蓋住這個像素的範圍裡最晚畫的繪製順序（y；沒有時 -1）
+ */
+function regionMask(h: ScreenHoleUniforms): ShaderNode {
   return Fn(() => {
     const p = screenUV.mul(h.size);
     const m = float(0).toVar();
+    const top = float(-1).toVar();
     Loop(h.count, ({ i }: { i: ShaderNode }) => {
       const r = h.rects.element(i) as ShaderNode;
       const k = h.params.element(i) as ShaderNode;
@@ -125,9 +160,11 @@ function holeMask(h: ScreenHoleUniforms): ShaderNode {
       const d = length(max(q, 0))
         .add(min(max(q.x, q.y), 0))
         .sub(k.x);
-      m.assign(max(m, clamp(float(0.5).sub(d), 0, 1).mul(k.y)));
+      const a = clamp(float(0.5).sub(d), 0, 1).mul(k.y);
+      m.assign(max(m, a));
+      top.assign(select(a.greaterThan(0.01) as ShaderNode, max(top, k.z), top));
     });
-    return m;
+    return vec2(m, top);
   })() as ShaderNode;
 }
 const log = createLogger('render');
@@ -192,6 +229,11 @@ export interface RaycastHit {
 export interface RenderOptions {
   /** 畫布放在哪個元素裡，預設 document.body（此時尺寸跟隨視窗） */
   container?: HTMLElement;
+  /**
+   * 畫面上的洞最多幾個（setScreenHoles；2D 介面的 <UIWeb> 同時顯示的數量），預設 8，最多 64。
+   * 每個像素都要檢查每個洞，數量越多介面合成越慢（只在有洞時）
+   */
+  maxScreenHoles?: number;
   /** 使用既有的畫布 */
   canvas?: HTMLCanvasElement;
   /** 自行提供繪製器（例如設定不同的 WebGPURenderer，或測試用的替身） */
@@ -272,7 +314,13 @@ export class RenderPlugin implements Plugin {
   /** 接管繪製的外掛自己疊介面時，介面先畫到這裡 */
   private overlayFrame: { target: THREE.RenderTarget; compositor: OverlayCompositor } | null = null;
   /** 畫面上的洞（setScreenHoles）：介面合成時 3D 畫面變透明的地方 */
-  private readonly holes: ScreenHoleUniforms = createHoleUniforms();
+  private readonly holes: ScreenHoleUniforms;
+  /** 毛玻璃的範圍（setBackdropBlur） */
+  private readonly glass: ScreenHoleUniforms = createHoleUniforms(MAX_BACKDROP_BLUR);
+  /** 毛玻璃的取樣間距（模糊半徑） */
+  private readonly glassSpread = uniform(1);
+  /** 目前有沒有毛玻璃（沒有時不做模糊，不花時間） */
+  private glassActive = false;
   private adaptive: AdaptiveResolution | null = null;
   /** MeshRenderer 用描述建立的幾何、材質（共用、自動釋放） */
   readonly resources = new RenderResources();
@@ -319,6 +367,12 @@ export class RenderPlugin implements Plugin {
    */
   constructor(options: RenderOptions = {}) {
     this.options = { ...RenderPlugin.defaults, ...options };
+    this.holes = createHoleUniforms(this.maxScreenHoles);
+  }
+
+  /** 畫面上的洞最多幾個（RenderOptions.maxScreenHoles，預設 8） */
+  get maxScreenHoles(): number {
+    return Math.min(64, Math.max(1, Math.floor(this.options.maxScreenHoles ?? MAX_SCREEN_HOLES)));
   }
 
   /** three.js 繪製器（進階用途）：WebGPURenderer */
@@ -797,6 +851,7 @@ export class RenderPlugin implements Plugin {
     const renderer = this.renderer;
     for (const listener of [...this.beforeDrawListeners]) listener();
     this.holes.sizeValue.set(this.width, this.height);
+    this.glass.sizeValue.set(this.width, this.height);
     const camera = this.activeCameraObject;
     if (this.debug.object.parent !== this.scene) this.scene.add(this.debug.object);
     this.debug._beforeDraw();
@@ -843,12 +898,12 @@ export class RenderPlugin implements Plugin {
 
   /**
    * 設定畫面上的洞：介面（疊加圖層）合成時，3D 畫面在這些範圍裡變透明，露出畫布下面的 HTML 元素；
-   * 介面照常疊在上面。2D 介面的 <UIWeb>（網頁元件）用它；最多 MAX_SCREEN_HOLES 個，多的忽略。
+   * 介面照常疊在上面。2D 介面的 <UIWeb>（網頁元件）用它；最多 maxScreenHoles 個，多的忽略。
    * 只在有疊加圖層（介面）時有效；下一次繪製時生效。
    * @param holes 洞的範圍（CSS 像素，畫布左上角為原點）；空陣列表示沒有洞
    */
   setScreenHoles(holes: readonly ScreenHole[]): void {
-    const n = Math.min(holes.length, MAX_SCREEN_HOLES);
+    const n = Math.min(holes.length, this.holes.rectValues.length);
     const rects = this.holes.rectValues;
     const params = this.holes.paramValues;
     for (let i = 0; i < n; i++) {
@@ -856,9 +911,44 @@ export class RenderPlugin implements Plugin {
       const hw = Math.max(0, h.width) / 2;
       const hh = Math.max(0, h.height) / 2;
       rects[i].set(h.x + hw, h.y + hh, hw, hh);
-      params[i].set(Math.min(h.radius ?? 0, hw, hh), Math.min(1, Math.max(0, h.strength ?? 1)), 0, 0);
+      params[i].set(Math.min(h.radius ?? 0, hw, hh), Math.min(1, Math.max(0, h.strength ?? 1)), h.order ?? 0, 0);
     }
     this.holes.countValue.value = n;
+  }
+
+  /**
+   * 設定毛玻璃的範圍：介面（疊加圖層）合成時，這些範圍裡介面後面的 3D 畫面變模糊（介面半透明的底色疊在上面）。
+   * 2D 介面元件的 backdropBlur 屬性用它；最多 MAX_BACKDROP_BLUR 個，多的忽略。下一次繪製時生效。
+   * 只模糊 3D 畫面（同一層介面裡、在它下面的元件不會被模糊）；有後製時模糊的是後製之後的畫面。
+   * @param regions 範圍（CSS 像素，畫布左上角為原點；radius 圓角、strength 0～1 模糊的程度）；空陣列表示關閉
+   * @param blur 模糊半徑（CSS 像素，預設 20）
+   */
+  setBackdropBlur(regions: readonly ScreenHole[], blur = 20): void {
+    const n = Math.min(regions.length, MAX_BACKDROP_BLUR);
+    for (let i = 0; i < n; i++) {
+      const h = regions[i];
+      const hw = Math.max(0, h.width) / 2;
+      const hh = Math.max(0, h.height) / 2;
+      this.glass.rectValues[i].set(h.x + hw, h.y + hh, hw, hh);
+      this.glass.paramValues[i].set(
+        Math.min(h.radius ?? 0, hw, hh),
+        Math.min(1, Math.max(0, h.strength ?? 1)),
+        h.order ?? 0,
+        0,
+      );
+    }
+    this.glass.countValue.value = n;
+    // 模糊在 1/4 解析度做：取樣間距換算成那個解析度的像素
+    (this.glassSpread as unknown as { value: number }).value = Math.max(
+      0.1,
+      (blur * GLASS_SCALE * this.pixelRatioValue) / GLASS_SIGMA,
+    );
+    this.glassActive = n > 0;
+  }
+
+  /** 繪製器的像素比（毛玻璃換算用） */
+  private get pixelRatioValue(): number {
+    return this._renderer?.getPixelRatio() ?? 1;
   }
 
   /** 有沒有疊加圖層（介面等） */
@@ -906,17 +996,36 @@ export class RenderPlugin implements Plugin {
     let o = this.overlayFrame;
     if (!o) {
       const target = new THREE.RenderTarget(size.x, size.y, { type: THREE.HalfFloatType, depthBuffer: false });
-      o = this.overlayFrame = {
-        target,
-        compositor: {
-          key: `ui${target.texture.id}`,
-          composite: (color: ShaderNode) => compositeOverlay(color, target.texture, this.holes),
-        },
-      };
+      o = this.overlayFrame = { target, compositor: this.makeCompositor(target, false) };
     }
+    // 毛玻璃開關改變：換一個合成方式（key 不同，後製會重建；沒有毛玻璃時不做模糊）
+    if (o.compositor.key.endsWith('g') !== this.glassActive)
+      o.compositor = this.makeCompositor(o.target, this.glassActive);
     if (o.target.width !== size.x || o.target.height !== size.y) o.target.setSize(size.x, size.y);
     this.drawOverlaysInto(o.target);
     return o.compositor;
+  }
+
+  /** 後製最後一步疊介面的方式（glass：加上毛玻璃，要多模糊一次畫面） */
+  private makeCompositor(target: THREE.RenderTarget, glass: boolean): OverlayCompositor {
+    return {
+      key: `ui${target.texture.id}${glass ? 'g' : ''}`,
+      composite: (color: ShaderNode) =>
+        compositeOverlay(
+          color,
+          target.texture,
+          this.holes,
+          glass ? { regions: this.glass, blurred: this.blurNode(color) } : undefined,
+        ),
+    };
+  }
+
+  /** 把畫面模糊（毛玻璃用）：低解析度的高斯模糊，用螢幕座標取樣 */
+  private blurNode(color: ShaderNode): ShaderNode {
+    const blur = gaussianBlur(color, this.glassSpread, GLASS_SIGMA, { resolutionScale: GLASS_SCALE }) as unknown as {
+      getTextureNode(): ShaderNode;
+    };
+    return blur.getTextureNode().sample(screenUV) as ShaderNode;
   }
 
   /** 有沒有要畫的額外畫面（CameraViewport） */
@@ -960,7 +1069,8 @@ export class RenderPlugin implements Plugin {
     renderer.setRenderTarget(null);
     this.drawOverlaysInto(f.ui);
     const toneMapping = renderer.toneMapping;
-    const key = `${encoded ? 'encoded' : toneMapping}`;
+    const glass = this.glassActive;
+    const key = `${encoded ? 'encoded' : toneMapping}${glass ? '|glass' : ''}`;
     let quad = f.quads.get(key);
     if (!quad) {
       const { renderOutput } = tsl;
@@ -968,8 +1078,16 @@ export class RenderPlugin implements Plugin {
       material.outputNode = Fn(() => {
         const sceneColor = textureNode(frame.texture, screenUV);
         // 3D 畫面：色調映射（曝光由繪製器每幀讀）＋ 轉成 sRGB；後製已經做過的就不再轉
-        const shown = encoded ? sceneColor : renderOutput(sceneColor, toneMapping, THREE.SRGBColorSpace);
-        return compositeOverlay(shown, f.ui.texture, this.holes);
+        const toShown = (c: ShaderNode) => (encoded ? c : renderOutput(c, toneMapping, THREE.SRGBColorSpace));
+        const shown = toShown(sceneColor);
+        // 毛玻璃：模糊 3D 畫面（只在有毛玻璃時做）
+        const blurred = glass ? toShown(this.blurNode(textureNode(frame.texture))) : null;
+        return compositeOverlay(
+          shown,
+          f.ui.texture,
+          this.holes,
+          blurred ? { regions: this.glass, blurred } : undefined,
+        );
       })();
       quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
       quad.frustumCulled = false;
