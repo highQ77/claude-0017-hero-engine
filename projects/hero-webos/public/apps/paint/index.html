@@ -1,10 +1,12 @@
 <!doctype html>
 <html lang="zh-Hant"><head><meta charset="UTF-8"><title>小畫家</title>
+<script src="../theme.js"></script>
 <link rel="stylesheet" href="../app.css">
 <style>
   body { display: flex; flex-direction: column; }
   .swatch { width: 26px; height: 26px; border-radius: 50%; border: 3px solid transparent; padding: 0; }
-  .swatch.on { border-color: #1d2230; }
+  .swatch { min-height: 0; border-radius: 50% !important; }
+  .swatch.on { border-color: var(--fg1); }
   canvas { flex: 1; display: block; background: #fff; cursor: crosshair; touch-action: none; }
   input[type=range] { width: 90px; }
 </style></head>
@@ -12,7 +14,7 @@
   <div class="bar" id="bar">
     <span class="muted">筆刷</span><input id="size" type="range" min="2" max="40" value="8">
     <span class="grow"></span>
-    <button id="clear">清除</button>
+    <button id="clear" class="subtle">清除</button>
     <button id="save" class="primary">存成圖片</button>
   </div>
   <canvas id="c"></canvas>
@@ -24,7 +26,7 @@
     const b = document.createElement('button');
     b.className = 'swatch' + (c === color ? ' on' : '');
     b.style.background = c;
-    if (c === '#ffffff') b.style.boxShadow = 'inset 0 0 0 1px #ccd';
+    if (c === '#ffffff' || c === '#1d2230') b.style.boxShadow = 'inset 0 0 0 1px rgba(255,255,255,0.35)';
     b.onclick = () => { color = c; document.querySelectorAll('.swatch').forEach((s) => s.classList.toggle('on', s === b)); };
     bar.prepend(b);
   }

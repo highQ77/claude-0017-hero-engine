@@ -9,6 +9,7 @@ import {
   length,
   max,
   min,
+  rtt,
   screenUV,
   select,
   step,
@@ -60,13 +61,12 @@ function compositeOverlay(
   const g = glass ? regionMask(glass.regions) : null;
   if (glass && g) shown = mix(shown, glass.blurred, g.x);
   // 畫面上的洞（setScreenHoles）：3D 畫面在洞裡變透明（預乘 alpha：顏色和 alpha 一起乘），露出畫布下面的網頁元素；
-  // 介面照常疊在上面（介面自己在洞的範圍裡清掉了它下面的東西，之後畫的元件仍會蓋住網頁）
+  // 介面照常疊在上面（介面自己在洞的範圍裡清掉了它下面的東西，之後畫的元件仍會蓋住網頁）。
+  // 毛玻璃蓋在網頁上時照樣挖洞：網頁由瀏覽器模糊（2D 介面的網頁層在那裡放一塊 CSS backdrop-filter）
   let s = shown;
   if (holes) {
     const h = regionMask(holes);
-    // 毛玻璃比洞晚畫（蓋在網頁上面）的地方不挖洞：顯示模糊的 3D 畫面（沒有毛玻璃時 g.y 是 -1）
-    const amount = g ? h.x.mul(step(g.y, h.y)) : h.x;
-    s = shown.mul(amount.oneMinus());
+    s = shown.mul(h.x.oneMinus());
   }
   return vec4(uiRgb.add(s.rgb.mul(inv)), u.a.add(s.a.mul(inv)));
 }
@@ -76,8 +76,22 @@ export const MAX_BACKDROP_BLUR = 16;
 
 /** 毛玻璃：模糊核的 sigma（固定；模糊的程度用取樣間距調整，不用重建著色器） */
 const GLASS_SIGMA = 4;
-/** 毛玻璃：模糊在幾分之一的解析度做（越小越省、也越模糊） */
-const GLASS_SCALE = 0.25;
+/**
+ * 毛玻璃：模糊在幾分之一的解析度做（越小越省、也越模糊）。
+ * 實測（WebKit、2 倍像素比）：1/4 每幀約 3 ms，1/8 約 1 ms，模糊半徑 20 以上看不出差別
+ */
+const GLASS_SCALE = 0.125;
+/** 毛玻璃逐層累積（setBackdropLayers）的解析度：很模糊，用更低的解析度就夠 */
+const BACKDROP_SCALE = 0.125;
+/**
+ * 毛玻璃逐層模糊：最上面幾個毛玻璃圖層各自模糊「它下面的所有東西」；更下面的毛玻璃共用一份
+ * （大多被上面的蓋住，看不出差別）。結構固定：開關視窗不用重建著色器，成本也不隨視窗數量增加
+ */
+const BACKDROP_STOPS = 4;
+/** 每一段最多疊幾張圖層的貼圖（一次處理裡取樣；多的從最下面的開始省略） */
+const BACKDROP_GROUP = 6;
+/** 段數：最下面一段（第一個毛玻璃之下）＋下面的毛玻璃共用的一段＋每個最上面的毛玻璃一段 */
+const BACKDROP_STAGES = BACKDROP_STOPS + 1;
 
 /** 畫面上的洞的預設上限（RenderOptions.maxScreenHoles 可以調整） */
 export const MAX_SCREEN_HOLES = 8;
@@ -167,6 +181,111 @@ function regionMask(h: ScreenHoleUniforms): ShaderNode {
     return vec2(m, top);
   })() as ShaderNode;
 }
+/**
+ * 這個像素被「繪製順序比 order 晚」的洞蓋住的程度（0～1）。
+ * 分層繪製的介面用：洞（網頁）比這一層晚畫時，這一層在洞裡不顯示（和整張畫在一起時網頁清掉它下面的東西一樣）
+ */
+function holeCoverAbove(h: ScreenHoleUniforms, order: ShaderNode): ShaderNode {
+  return Fn(() => {
+    const p = screenUV.mul(h.size);
+    const m = float(0).toVar();
+    Loop(h.count, ({ i }: { i: ShaderNode }) => {
+      const r = h.rects.element(i) as ShaderNode;
+      const k = h.params.element(i) as ShaderNode;
+      const q = abs(p.sub(r.xy)).sub(r.zw).add(k.x);
+      const d = length(max(q, 0))
+        .add(min(max(q.x, q.y), 0))
+        .sub(k.x);
+      const a = clamp(float(0.5).sub(d), 0, 1)
+        .mul(k.y)
+        .mul(step(order.add(0.5), k.z));
+      m.assign(max(m, a));
+    });
+    return m;
+  })() as ShaderNode;
+}
+
+/** 蓋住這個像素、最晚畫的那個範圍的 params.w（沒有時 0；毛玻璃用第幾段的模糊） */
+function topRegionW(h: ScreenHoleUniforms): ShaderNode {
+  return Fn(() => {
+    const p = screenUV.mul(h.size);
+    const top = float(-1).toVar();
+    const w = float(0).toVar();
+    Loop(h.count, ({ i }: { i: ShaderNode }) => {
+      const r = h.rects.element(i) as ShaderNode;
+      const k = h.params.element(i) as ShaderNode;
+      const q = abs(p.sub(r.xy)).sub(r.zw).add(k.x);
+      const d = length(max(q, 0))
+        .add(min(max(q.x, q.y), 0))
+        .sub(k.x);
+      const hit = d.lessThan(0.5).and(k.z.greaterThan(top));
+      w.assign(select(hit as ShaderNode, k.w, w));
+      top.assign(select(hit as ShaderNode, k.z, top));
+    });
+    return w;
+  })() as ShaderNode;
+}
+
+/** 這個像素被「繪製順序在 (lo, hi] 之間」的範圍蓋住的程度（0～1；毛玻璃分給各介面圖層用） */
+function rangeCover(h: ScreenHoleUniforms, lo: ShaderNode, hi: ShaderNode): ShaderNode {
+  return Fn(() => {
+    const p = screenUV.mul(h.size);
+    const m = float(0).toVar();
+    Loop(h.count, ({ i }: { i: ShaderNode }) => {
+      const r = h.rects.element(i) as ShaderNode;
+      const k = h.params.element(i) as ShaderNode;
+      const q = abs(p.sub(r.xy)).sub(r.zw).add(k.x);
+      const d = length(max(q, 0))
+        .add(min(max(q.x, q.y), 0))
+        .sub(k.x);
+      const inRange = step(lo.add(0.5), k.z).mul(step(k.z, hi.add(0.5)));
+      m.assign(max(m, clamp(float(0.5).sub(d), 0, 1).mul(inRange)));
+    });
+    return m;
+  })() as ShaderNode;
+}
+
+/**
+ * 毛玻璃後面的介面圖層（RenderPlugin.setBackdropLayers）：介面分層繪製時，每一層的貼圖與它在畫面上的位置。
+ * 毛玻璃模糊的是「3D 畫面＋比它早畫的所有圖層」
+ */
+export interface BackdropLayer {
+  /** 圖層的貼圖（2D 畫布的貼圖：上下翻轉、未預乘 alpha） */
+  texture: THREE.Texture;
+  /** 貼圖在畫面上的範圍（CSS 像素） */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** 透明度 */
+  opacity: number;
+  /** 這一層最後畫的東西的繪製順序 */
+  order: number;
+}
+
+/** 一段裡的一張圖層貼圖的著色器參數（數值每幀更新，不用重建著色器） */
+interface BackdropSlot {
+  /** 目前的貼圖 */
+  texture: THREE.Texture;
+  /** 著色器裡取樣這張貼圖的節點（換貼圖時一起改） */
+  nodes: { value: THREE.Texture }[];
+  /** 貼圖在畫面上的範圍（CSS 像素） */
+  rect: { value: THREE.Vector4 } & ShaderNode;
+  opacity: { value: number } & ShaderNode;
+  /** 這一層最後畫的東西的繪製順序（比它晚畫的網頁的位置不疊） */
+  hi: { value: number } & ShaderNode;
+}
+
+/** 一段：先在前一段的毛玻璃範圍填上前一段的模糊，再疊上這一段的圖層 */
+interface BackdropStage {
+  slots: BackdropSlot[];
+  /** 前一段的模糊要填進哪些毛玻璃（繪製順序在 (lo, hi] 之間的） */
+  mixLo: { value: number } & ShaderNode;
+  mixHi: { value: number } & ShaderNode;
+}
+
+const EMPTY_TEXTURE = new THREE.Texture();
+
 const log = createLogger('render');
 
 /**
@@ -321,6 +440,20 @@ export class RenderPlugin implements Plugin {
   private readonly glassSpread = uniform(1);
   /** 目前有沒有毛玻璃（沒有時不做模糊，不花時間） */
   private glassActive = false;
+  /** 毛玻璃後面的介面圖層（依繪製順序；空的時候只模糊 3D 畫面） */
+  private backdropLayers: BackdropLayer[] = [];
+  /** 逐層模糊每一段的著色器參數（固定 BACKDROP_STAGES 段） */
+  private readonly backdropStages: BackdropStage[] = Array.from({ length: BACKDROP_STAGES }, () => ({
+    slots: Array.from({ length: BACKDROP_GROUP }, () => ({
+      texture: EMPTY_TEXTURE,
+      nodes: [],
+      rect: uniform(new THREE.Vector4()) as unknown as BackdropSlot['rect'],
+      opacity: uniform(0) as unknown as BackdropSlot['opacity'],
+      hi: uniform(2e9) as unknown as BackdropSlot['hi'],
+    })),
+    mixLo: uniform(2e9) as unknown as BackdropStage['mixLo'],
+    mixHi: uniform(2e9) as unknown as BackdropStage['mixHi'],
+  }));
   private adaptive: AdaptiveResolution | null = null;
   /** MeshRenderer 用描述建立的幾何、材質（共用、自動釋放） */
   readonly resources = new RenderResources();
@@ -563,6 +696,17 @@ export class RenderPlugin implements Plugin {
   /** 3D 場景相對於畫布的解析度比例（1 = 一樣清晰） */
   get renderScale(): number {
     return this._scale;
+  }
+
+  /**
+   * 固定 3D 場景的解析度比例（0.1～1；介面維持畫布的解析度，一樣清晰）。
+   * 畫面很柔和、不需要細節時（例如漸層的桌布）調低可以省下大量繪製成本；開啟動態解析度時由它自動調整
+   */
+  set renderScale(value: number) {
+    const v = Math.min(1, Math.max(0.1, value));
+    if (v === this._scale) return;
+    this._scale = v;
+    for (const listener of [...this.resizeListeners]) listener(this.width, this.height); // 通知後製重新配置緩衝區
   }
 
   /** 動態解析度（沒有開啟時為 null） */
@@ -917,9 +1061,27 @@ export class RenderPlugin implements Plugin {
   }
 
   /**
+   * 著色器節點：這個像素被「繪製順序比 order 晚」的洞（setScreenHoles）蓋住的程度（0～1）。
+   * 介面分層繪製時，下面的圖層在網頁的位置要變透明（網頁比它晚畫）
+   * @param order 這一層最後畫的東西的繪製順序（uniform 節點）
+   */
+  screenHoleCoverAbove(order: ShaderNode): ShaderNode {
+    return holeCoverAbove(this.holes, order);
+  }
+
+  /**
+   * 著色器節點：這個像素被「繪製順序比 order 晚」的毛玻璃（setBackdropBlur）蓋住的程度（0～1）。
+   * 介面圖層在比它晚畫的毛玻璃下面要變透明，只顯示模糊過的（setBackdropLayers）
+   * @param order 這一層最後畫的東西的繪製順序（uniform 節點）
+   */
+  screenGlassCoverAbove(order: ShaderNode): ShaderNode {
+    return holeCoverAbove(this.glass, order);
+  }
+
+  /**
    * 設定毛玻璃的範圍：介面（疊加圖層）合成時，這些範圍裡介面後面的 3D 畫面變模糊（介面半透明的底色疊在上面）。
    * 2D 介面元件的 backdropBlur 屬性用它；最多 MAX_BACKDROP_BLUR 個，多的忽略。下一次繪製時生效。
-   * 只模糊 3D 畫面（同一層介面裡、在它下面的元件不會被模糊）；有後製時模糊的是後製之後的畫面。
+   * 模糊 3D 畫面（介面分層繪製時，連下面的介面圖層一起，見 setBackdropLayers）；有後製時模糊的是後製之後的畫面。
    * @param regions 範圍（CSS 像素，畫布左上角為原點；radius 圓角、strength 0～1 模糊的程度）；空陣列表示關閉
    * @param blur 模糊半徑（CSS 像素，預設 20）
    */
@@ -938,12 +1100,137 @@ export class RenderPlugin implements Plugin {
       );
     }
     this.glass.countValue.value = n;
-    // 模糊在 1/4 解析度做：取樣間距換算成那個解析度的像素
+    this.updateBackdrop();
+    // 模糊在低解析度做：取樣間距換算成那個解析度的像素
     (this.glassSpread as unknown as { value: number }).value = Math.max(
       0.1,
       (blur * GLASS_SCALE * this.pixelRatioValue) / GLASS_SIGMA,
     );
     this.glassActive = n > 0;
+  }
+
+  /**
+   * 毛玻璃後面的介面圖層（2D 介面分層繪製時每幀設定）：每個毛玻璃模糊「3D 畫面＋比它早畫的所有圖層」，
+   * 例如視窗蓋在另一個視窗、桌面圖示上，下面的東西都會變模糊。空陣列：只模糊 3D 畫面。
+   * 圖層數量、哪幾層有毛玻璃改變時才重建著色器；位置、透明度、貼圖只改數值
+   * @param layers 依繪製順序
+   */
+  setBackdropLayers(layers: readonly BackdropLayer[]): void {
+    this.backdropLayers = [...layers];
+    this.updateBackdrop();
+  }
+
+  /**
+   * 依目前的圖層與毛玻璃分段（每幀，只改數值）：
+   * 第 0 段＝第一個毛玻璃圖層之下；第 1 段＝下面的毛玻璃圖層（共用第 0 段的模糊）；
+   * 之後每段的最後是最上面的毛玻璃之一（用前一段累積的畫面模糊）。
+   * 每個毛玻璃範圍記下要用第幾段的模糊（params.w）
+   */
+  private updateBackdrop(): void {
+    const layers = this.backdropLayers;
+    const g = this.glass;
+    const count = g.countValue.value;
+    // 每一層的繪製順序範圍 (lo, hi]，與裡面有沒有毛玻璃
+    const lo: number[] = [];
+    let prev = -1;
+    for (const l of layers) {
+      lo.push(prev);
+      prev = Math.max(prev, l.order);
+    }
+    const hasGlass = layers.map((l, i) => {
+      for (let r = 0; r < count; r++) {
+        const o = g.paramValues[r].z;
+        if (o > lo[i] && o <= l.order) return true;
+      }
+      return false;
+    });
+    const glassIdx = hasGlass.flatMap((h, i) => (h ? [i] : []));
+    const stops = glassIdx.slice(-BACKDROP_STOPS);
+    const firstGlass = glassIdx[0] ?? layers.length;
+    // 每一段的圖層範圍 [from, to)，與要填進前一段模糊的毛玻璃範圍
+    const bounds: { from: number; to: number; mix: [number, number] | null }[] = [
+      { from: 0, to: firstGlass, mix: null },
+      { from: firstGlass, to: stops[0] ?? firstGlass, mix: null },
+    ];
+    if (bounds[1].to > bounds[1].from) bounds[1].mix = [lo[bounds[1].from], lo[bounds[1].to]];
+    for (let j = 1; j < BACKDROP_STOPS; j++) {
+      const a = stops[j - 1];
+      const b = stops[j];
+      if (a === undefined || b === undefined) bounds.push({ from: 0, to: 0, mix: null });
+      else bounds.push({ from: a, to: b, mix: [lo[a], layers[a].order] });
+    }
+    bounds.forEach((bd, si) => {
+      const st = this.backdropStages[si];
+      st.mixLo.value = bd.mix ? bd.mix[0] : 2e9;
+      st.mixHi.value = bd.mix ? bd.mix[1] : 2e9;
+      // 圖層太多時省略最下面的（保留最靠近上面的 BACKDROP_GROUP 張）
+      const from = Math.max(bd.from, bd.to - BACKDROP_GROUP);
+      st.slots.forEach((slot, k) => {
+        const l = layers[from + k];
+        const use = l && from + k < bd.to;
+        const tex = use ? l.texture : EMPTY_TEXTURE;
+        if (slot.texture !== tex) {
+          slot.texture = tex;
+          for (const n of slot.nodes) n.value = tex;
+        }
+        slot.opacity.value = use ? l.opacity : 0;
+        if (use) slot.rect.value.set(l.x, l.y, l.width, l.height);
+        slot.hi.value = use ? l.order : 2e9;
+      });
+    });
+    // 每個毛玻璃用第幾段的模糊：最上面的毛玻璃 → 它前面那一段；下面的毛玻璃 → 第 0 段
+    for (let r = 0; r < count; r++) {
+      const o = g.paramValues[r].z;
+      const i = layers.findIndex((l, k) => o > lo[k] && o <= l.order);
+      const j = stops.indexOf(i);
+      g.paramValues[r].w = j >= 0 ? j + 1 : 0;
+    }
+  }
+
+  /** 著色器的結構（固定）；"" 表示沒有分層，只模糊 3D 畫面 */
+  private get backdropKey(): string {
+    return this.backdropLayers.length && this.glassActive ? 'stages' : '';
+  }
+
+  /**
+   * 毛玻璃看到的模糊畫面（低解析度逐段累積）：每一段先在前一段的毛玻璃範圍填上前一段的模糊，
+   * 再一次疊上這一段的圖層，然後模糊。每個毛玻璃從它那一段的模糊取樣（params.w）
+   * @param color 3D 畫面的顏色
+   * @param srgb color 是不是已經轉成 sRGB（後製最後輸出時是）
+   * @param key backdropKey
+   */
+  private backdropNode(color: ShaderNode, srgb: boolean, key: string): ShaderNode {
+    if (!key) return this.blurNode(color);
+    const { mix, sRGBTransferOETF } = tsl;
+    const low = (n: ShaderNode): ShaderNode =>
+      (rtt(n) as unknown as { setResolutionScale(s: number): ShaderNode }).setResolutionScale(BACKDROP_SCALE);
+    const at = (t: ShaderNode): ShaderNode => (t as unknown as { sample(uv: ShaderNode): ShaderNode }).sample(screenUV);
+    const p = screenUV.mul(this.holes.size);
+    let input: ShaderNode = vec4(color.rgb, 1);
+    const blurred: ShaderNode[] = [];
+    this.backdropStages.forEach((st, si) => {
+      let col = (si === 0 ? input : at(input)).rgb as ShaderNode;
+      if (si > 0) col = mix(col, blurred[si - 1].rgb, rangeCover(this.glass, st.mixLo, st.mixHi));
+      for (const slot of st.slots) {
+        // 貼圖在畫面上的位置換算成貼圖座標（貼圖上下翻轉）
+        const uv = p.sub(slot.rect.xy).div(max(slot.rect.zw, vec2(1, 1)));
+        const inside = step(0, uv.x).mul(step(uv.x, 1)).mul(step(0, uv.y)).mul(step(uv.y, 1));
+        const ts = textureNode(slot.texture, vec2(uv.x, uv.y.oneMinus())) as ShaderNode;
+        // 換貼圖時一起改（後製可能留著較早建立的那一份著色器：保留最近幾份的節點）
+        slot.nodes.push(ts as unknown as { value: THREE.Texture });
+        if (slot.nodes.length > 16) slot.nodes.splice(0, slot.nodes.length - 16);
+        const a = ts.a.mul(slot.opacity).mul(inside).mul(holeCoverAbove(this.holes, slot.hi).oneMinus());
+        col = mix(col, srgb ? sRGBTransferOETF(ts.rgb) : ts.rgb, a);
+      }
+      input = low(vec4(col, 1));
+      blurred.push(this.blurNode(input, BACKDROP_SCALE));
+    });
+    // 每個像素：最上面那個毛玻璃要的那一段
+    const w = topRegionW(this.glass);
+    let out = blurred[blurred.length - 1];
+    for (let si = blurred.length - 2; si >= 0; si--)
+      out = select(w.lessThan(si + 0.5) as ShaderNode, blurred[si], out) as ShaderNode;
+    return out;
   }
 
   /** 繪製器的像素比（毛玻璃換算用） */
@@ -996,33 +1283,43 @@ export class RenderPlugin implements Plugin {
     let o = this.overlayFrame;
     if (!o) {
       const target = new THREE.RenderTarget(size.x, size.y, { type: THREE.HalfFloatType, depthBuffer: false });
-      o = this.overlayFrame = { target, compositor: this.makeCompositor(target, false) };
+      o = this.overlayFrame = { target, compositor: this.makeCompositor(target, false, '') };
     }
     // 毛玻璃開關改變：換一個合成方式（key 不同，後製會重建；沒有毛玻璃時不做模糊）
-    if (o.compositor.key.endsWith('g') !== this.glassActive)
-      o.compositor = this.makeCompositor(o.target, this.glassActive);
+    const want = this.compositorKey(o.target, this.glassActive, this.backdropKey);
+    if (o.compositor.key !== want) o.compositor = this.makeCompositor(o.target, this.glassActive, this.backdropKey);
     if (o.target.width !== size.x || o.target.height !== size.y) o.target.setSize(size.x, size.y);
     this.drawOverlaysInto(o.target);
     return o.compositor;
   }
 
   /** 後製最後一步疊介面的方式（glass：加上毛玻璃，要多模糊一次畫面） */
-  private makeCompositor(target: THREE.RenderTarget, glass: boolean): OverlayCompositor {
+  private makeCompositor(target: THREE.RenderTarget, glass: boolean, backdrop: string): OverlayCompositor {
     return {
-      key: `ui${target.texture.id}${glass ? 'g' : ''}`,
+      key: this.compositorKey(target, glass, backdrop),
       composite: (color: ShaderNode) =>
         compositeOverlay(
           color,
           target.texture,
           this.holes,
-          glass ? { regions: this.glass, blurred: this.blurNode(color) } : undefined,
+          glass ? { regions: this.glass, blurred: this.backdropNode(color, true, backdrop) } : undefined,
         ),
     };
   }
 
+  private compositorKey(target: THREE.RenderTarget, glass: boolean, backdrop: string): string {
+    return `ui${target.texture.id}${glass ? 'g' : ''}${glass && backdrop ? `|${backdrop}` : ''}`;
+  }
+
   /** 把畫面模糊（毛玻璃用）：低解析度的高斯模糊，用螢幕座標取樣 */
-  private blurNode(color: ShaderNode): ShaderNode {
-    const blur = gaussianBlur(color, this.glassSpread, GLASS_SIGMA, { resolutionScale: GLASS_SCALE }) as unknown as {
+  private blurNode(color: ShaderNode, scale = GLASS_SCALE): ShaderNode {
+    // 取樣間距是以 GLASS_SCALE 換算的：解析度不同時跟著調整，模糊的範圍才一樣
+    const spread = scale === GLASS_SCALE ? this.glassSpread : (this.glassSpread as ShaderNode).mul(scale / GLASS_SCALE);
+    // 不是貼圖的節點（例如後製輸出的顏色）：先在低解析度轉成貼圖（否則會先以全解析度轉一次，多一次全螢幕的處理）
+    const src = (color as unknown as { isTextureNode?: boolean }).isTextureNode
+      ? color
+      : (rtt(color) as unknown as { setResolutionScale(s: number): ShaderNode }).setResolutionScale(scale);
+    const blur = gaussianBlur(src, spread, GLASS_SIGMA, { resolutionScale: scale }) as unknown as {
       getTextureNode(): ShaderNode;
     };
     return blur.getTextureNode().sample(screenUV) as ShaderNode;
@@ -1070,7 +1367,8 @@ export class RenderPlugin implements Plugin {
     this.drawOverlaysInto(f.ui);
     const toneMapping = renderer.toneMapping;
     const glass = this.glassActive;
-    const key = `${encoded ? 'encoded' : toneMapping}${glass ? '|glass' : ''}`;
+    const backdrop = glass ? this.backdropKey : '';
+    const key = `${encoded ? 'encoded' : toneMapping}${glass ? '|glass' : ''}${backdrop ? `|${backdrop}` : ''}`;
     let quad = f.quads.get(key);
     if (!quad) {
       const { renderOutput } = tsl;
@@ -1081,7 +1379,9 @@ export class RenderPlugin implements Plugin {
         const toShown = (c: ShaderNode) => (encoded ? c : renderOutput(c, toneMapping, THREE.SRGBColorSpace));
         const shown = toShown(sceneColor);
         // 毛玻璃：模糊 3D 畫面（只在有毛玻璃時做）
-        const blurred = glass ? toShown(this.blurNode(textureNode(frame.texture))) : null;
+        const blurred = glass
+          ? toShown(this.backdropNode(textureNode(frame.texture, screenUV), false, backdrop))
+          : null;
         return compositeOverlay(
           shown,
           f.ui.texture,

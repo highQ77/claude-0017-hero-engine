@@ -2,28 +2,32 @@
  * 外殼：桌面圖示、開始選單、工作列、時鐘。依應用程式清單（apps.ts）建立元件，跟著視窗管理更新。
  */
 import type { UI2D, UIElement, UILabel, UITextInput } from '@engine/ui2d';
-import { APPS, type AppDef, searchApps } from './apps';
+import { animate, easeIn, easeOutBack, setPose } from './anim';
+import { APPS, type AppDef, appUrl, searchApps } from './apps';
+import { onTheme, theme } from './theme';
 import type { WindowManager } from './wm';
 
 /** 雙擊的間隔（毫秒） */
 const DOUBLE_CLICK_MS = 400;
 
 /**
- * 一個圖示格：大圖示＋名稱
+ * 一個圖示格：圖示＋名稱
  * @param ui 介面
  * @param app 應用程式
- * @param dark 名稱用淺色字加陰影（桌面上）
+ * @param kind desktop（桌面上：名稱有陰影）或 menu（開始選單裡）
  */
-function tile(ui: UI2D, app: AppDef): UIElement {
-  const box = ui.createElement('UILayout', { style: 'tile' });
-  box.add(ui.createElement('UILabel', { style: 'tileIcon' }, app.icon));
-  box.add(ui.createElement('UILabel', { style: 'tileName' }, app.name));
+function tile(ui: UI2D, app: AppDef, kind: 'desktop' | 'menu'): UIElement {
+  const box = ui.createElement('UILayout', { style: kind === 'desktop' ? 'tile' : 'menuTile' });
+  box.add(ui.createElement('UIImage', { style: kind === 'desktop' ? 'tileIcon' : 'menuIcon', src: appUrl(app.icon) }));
+  box.add(ui.createElement('UILabel', { style: kind === 'desktop' ? 'tileName' : 'menuName' }, app.name));
   return box;
 }
 
 export class Shell {
   private menuOpen = false;
   private shownApps: AppDef[] = APPS;
+  /** 工作列上的按鈕（應用程式 id → 按鈕；最小化的動畫飛到這裡） */
+  private readonly dockItems = new Map<string, UIElement>();
 
   /**
    * @param ui 介面
@@ -36,6 +40,16 @@ export class Shell {
     this.buildDesktop();
     this.buildMenuApps(APPS);
     wm.onChange(() => this.buildTaskbar());
+    onTheme(() => {
+      this.buildTaskbar();
+      this.markStart();
+    });
+    wm.dockPoint = (id) => {
+      const el = this.dockItems.get(id);
+      if (!el) return null;
+      const r = el.absoluteRect;
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    };
     this.buildTaskbar();
     ui.setHandlers({
       toggleMenu: () => this.setMenu(!this.menuOpen),
@@ -61,20 +75,37 @@ export class Shell {
   }
 
   /**
-   * 打開、關閉開始選單
+   * 打開、關閉開始選單（從工作列往上浮出、淡入；關閉時往下沉、淡出）
    * @param open 要不要打開
    */
   setMenu(open: boolean): void {
     if (this.menuOpen === open) return;
     this.menuOpen = open;
-    this.ui.require('startMenu').set('hidden', open ? 'false' : 'true');
+    const menu = this.ui.require('startMenu');
     this.ui.require('menuBackdrop').set('hidden', open ? 'false' : 'true');
+    this.markStart();
     const search = this.ui.require<UITextInput>('search');
     if (open) {
       search.setValue('');
-      this.buildMenuApps(APPS);
+      if (this.shownApps !== APPS) this.buildMenuApps(APPS);
+      setPose(menu, { alpha: 0, scale: 0.96, y: 18 });
+      menu.set('hidden', 'false');
+      void animate(menu, { alpha: 1, scale: 1, y: 0 }, 240, easeOutBack);
       search.focus();
-    } else search.blur();
+    } else {
+      search.blur();
+      void animate(menu, { alpha: 0, scale: 0.97, y: 12 }, 140, easeIn).then(() => {
+        if (!this.menuOpen) menu.set('hidden', 'true');
+      });
+    }
+  }
+
+  /** 開始按鈕：選單打開時有底色與小記號 */
+  private markStart(): void {
+    const t = theme();
+    const open = this.menuOpen;
+    this.ui.require('startDot').set('background', open ? t.dockMark.active : 'rgba(0,0,0,0)');
+    this.ui.require('startButton').set('background', open ? t.colors.subtleHover : 'rgba(0,0,0,0)');
   }
 
   // ───────── 建立元件 ─────────
@@ -83,7 +114,7 @@ export class Shell {
   private buildDesktop(): void {
     const box = this.ui.require('desktopIcons');
     for (const app of APPS) {
-      const t = tile(this.ui, app);
+      const t = tile(this.ui, app, 'desktop');
       let last = 0;
       t.on('click', () => {
         const now = performance.now();
@@ -114,33 +145,52 @@ export class Shell {
       );
     }
     for (const app of apps) {
-      const t = tile(this.ui, app);
+      const t = tile(this.ui, app, 'menu');
       t.on('click', () => this.launch(app.id));
       box.add(t);
     }
     this.ui.requestLayout();
   }
 
-  /** 工作列：開著的應用程式（點一下：最上層的最小化，其他的移到最上層）；最上層的有亮色底 */
+  /**
+   * 工作列：開著的應用程式（點一下：最上層的最小化，其他的移到最上層）。
+   * 圖示下面的記號：Fluent 是小橫條（強調色的長條是最上層的視窗），Apple 是小圓點（開著的應用程式）
+   */
   private buildTaskbar(): void {
     const box = this.ui.require('taskApps');
-    for (const c of [...box.children]) c.destroy();
     const active = this.wm.active;
+    // 已經關掉的移除
+    for (const [id, el] of this.dockItems)
+      if (!this.wm.windows.has(id)) {
+        el.destroy();
+        this.dockItems.delete(id);
+      }
+    // 選單列（Apple）：目前最上層的應用程式名稱
+    this.ui.get<UILabel>('menuAppName')?.setText(active?.app.name ?? 'Hero WebOS');
     for (const [id, w] of this.wm.windows) {
-      const on = active === w;
+      let item = this.dockItems.get(id);
+      if (!item) {
+        item = this.ui.createElement('UILayout', { style: 'dock' });
+        item.add(this.ui.createElement('UIImage', { style: 'dockIcon', src: appUrl(w.app.icon) }));
+        item.add(this.ui.createElement('UILayout', { style: 'dockPill' }));
+        item.on('click', () => this.wm.toggle(id));
+        box.add(item);
+        this.dockItems.set(id, item);
+      }
       const minimized = !w.win.visible;
-      const b = this.ui.createElement('UIButton', {
-        style: 'dock',
-        text: w.app.icon,
-        tooltip: minimized ? `${w.app.name}（已最小化）` : w.app.name,
-        background: on ? 'rgba(130,170,255,0.35)' : 'rgba(255,255,255,0.06)',
-        border: on ? '1 rgba(170,200,255,0.7)' : '0',
-        opacity: minimized ? '0.6' : '1',
-      });
-      b.on('click', () => this.wm.toggle(id));
-      box.add(b);
+      item.set('tooltip', minimized ? `${w.app.name}（已最小化）` : w.app.name);
+      // Fluent：最上層的視窗有底色、下面是強調色的長條，其他開著的是灰色的短條；Apple：開著的下面有小圓點
+      const on = active === w;
+      const mark = theme().dockMark;
+      item.set(
+        'background',
+        on && (theme().design === 'fluent' || theme().design === 'carbon')
+          ? theme().colors.subtleHover
+          : 'rgba(0,0,0,0)',
+      );
+      item.children[1].set('width', on ? mark.activeWidth : mark.width);
+      item.children[1].set('background', on ? mark.active : mark.open);
     }
-    this.ui.requestLayout();
   }
 
   /** 時鐘：時:分 與 月/日（星期） */
@@ -148,7 +198,15 @@ export class Shell {
     const now = new Date();
     const pad = (n: number) => String(n).padStart(2, '0');
     const week = '日一二三四五六'[now.getDay()];
-    this.ui.get<UILabel>('clock')?.setText(`${pad(now.getHours())}:${pad(now.getMinutes())}`);
-    this.ui.get<UILabel>('date')?.setText(`${now.getMonth() + 1}/${now.getDate()}（${week}）`);
+    const time = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    const date = `${now.getMonth() + 1}/${now.getDate()}（${week}）`;
+    const clock = this.ui.get<UILabel>('clock');
+    const day = this.ui.get<UILabel>('date');
+    if (clock && clock.text !== time) clock.setText(time);
+    if (day && day.text !== date) day.setText(date);
+    // 選單列（Apple）：11月25日 週三 09:30
+    const bar = this.ui.get<UILabel>('menuClock');
+    const full = `${now.getMonth() + 1}月${now.getDate()}日 週${week}  ${time}`;
+    if (bar && bar.text !== full) bar.setText(full);
   }
 }

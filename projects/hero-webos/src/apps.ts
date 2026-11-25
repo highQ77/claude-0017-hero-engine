@@ -11,14 +11,12 @@ export interface AppDef {
   id: string;
   /** 名稱 */
   name: string;
-  /** 圖示（emoji） */
+  /** 圖示（圖片網址，相對於網站根目錄；public/icons/） */
   icon: string;
   /** 搜尋用的關鍵字（名稱以外） */
   keywords?: string;
   /** 網頁應用程式的網址（相對於網站根目錄） */
   url?: string;
-  /** 網頁的背景色（載入前顯示） */
-  background?: string;
   /** 用引擎介面畫的應用程式：在視窗的內容區建立元件 */
   native?: (body: UIElement, ui: UI2D) => void;
   /** 預設的視窗大小 */
@@ -37,53 +35,66 @@ export const APPS: AppDef[] = [
   {
     id: 'notes',
     name: '記事本',
-    icon: '📝',
+    icon: 'icons/notes.svg',
     keywords: 'notes 文字 筆記',
     url: 'apps/notes/index.html',
-    background: '#ffffff',
     width: 520,
     height: 420,
   },
   {
     id: 'calc',
     name: '計算機',
-    icon: '🧮',
+    icon: 'icons/calc.svg',
     keywords: 'calculator 計算',
     url: 'apps/calc/index.html',
-    background: '#eef1f8',
     width: 320,
     height: 460,
   },
   {
     id: 'paint',
     name: '小畫家',
-    icon: '🎨',
+    icon: 'icons/paint.svg',
     keywords: 'paint 繪圖 畫',
     url: 'apps/paint/index.html',
-    background: '#ffffff',
     width: 640,
     height: 480,
   },
   {
     id: 'video',
     name: '影片',
-    icon: '🎬',
+    icon: 'icons/video.svg',
     keywords: 'video youtube 播放',
     url: 'apps/video/index.html',
-    background: '#0f1220',
     width: 720,
     height: 470,
   },
   {
+    id: 'browser',
+    name: '瀏覽器',
+    icon: 'icons/browser.svg',
+    keywords: 'browser 網頁 網址 上網 搜尋 維基百科',
+    url: 'apps/browser/index.html',
+    width: 900,
+    height: 600,
+  },
+  {
     id: 'settings',
     name: '設定',
-    icon: '⚙️',
-    keywords: 'settings 桌布 主題 毛玻璃',
-    width: 420,
-    height: 340,
+    icon: 'icons/settings.svg',
+    keywords: 'settings 桌布 主題 毛玻璃 全螢幕',
+    width: 600,
+    height: 540,
     resizable: false,
   },
-  { id: 'about', name: '關於本機', icon: 'ℹ️', keywords: 'about 系統 版本', width: 400, height: 330, resizable: false },
+  {
+    id: 'about',
+    name: '關於本機',
+    icon: 'icons/about.svg',
+    keywords: 'about 系統 版本',
+    width: 460,
+    height: 360,
+    resizable: false,
+  },
 ];
 
 /**

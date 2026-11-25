@@ -1,5 +1,15 @@
 /** 進階介面元件：視窗 */
-import { UIButton, UIElement, UILabel, UILayout, type Attrs, type PointerCapture, type UIContext } from '../elements';
+import {
+  UIButton,
+  UIElement,
+  UIImage,
+  UILabel,
+  UILayout,
+  inkReach,
+  type Attrs,
+  type PointerCapture,
+  type UIContext,
+} from '../elements';
 import { bool, num } from '../draw';
 
 /** 邊框上可以拖曳縮放的寬度（介面座標） */
@@ -49,8 +59,16 @@ function headerButton(ctx: UIContext, text: string, tooltip: string, hover: stri
  *
  * - resizable：拖曳邊框與四角改變大小（不小於 minWidth、minHeight）；觸發 resize 事件
  * - minimizable：標題列有最小化鈕（隱藏視窗，觸發 minimize；open() 還原，觸發 restore）
- * - maximizable：標題列有最大化鈕、雙擊標題列也可以（佔滿畫面；再按一次還原）；觸發 maximize／restore
+ * - maximizable：標題列有最大化鈕、雙擊標題列也可以（佔滿所在的範圍：父元件，沒有時整個介面；再按一次還原）；觸發 maximize／restore
  * - raiseOnClick（預設 true）：點到視窗裡任何地方（包含網頁元件 UIWeb 裡面）就移到最上層（position="absolute" 的視窗）；觸發 front
+ * - headerHeight：標題列的高度（像素）；按鈕、標題文字跟著縮放（沒寫時是原本的大小，約 48）
+ * - icon：標題前面的小圖示（圖片網址）
+ * - buttonBackground：標題列按鈕平常的背景（預設淡淡的白色）
+ * - buttonWidth、buttonRadius：標題列按鈕的寬度與圓角（例如 Fluent 風格：寬 46、圓角 0、高度和標題列一樣）
+ * - buttonHoverBackground、closeHoverBackground、buttonColor：按鈕滑鼠移入的背景（關閉鈕另外設定）與文字顏色
+ * - titleFontSize、titleFontWeight：標題文字的大小與粗細
+ * - controls="mac"：紅黃綠三個圓點在左邊、標題置中（macOS 的樣子）；預設是右邊的按鈕
+ * - 關閉、最小化的動畫：設定 hideAnimation（例如淡出縮小），動畫結束時呼叫 done 才真的隱藏
  * 事件：open、close、move、resize、minimize、maximize、restore、front
  * @example
  * <UIWindow id="notes" title="記事本" position="absolute" left="40" top="40" width="420" height="300"
@@ -63,6 +81,19 @@ export class UIWindow extends UIElement {
   readonly header: UILayout;
   /** 標題文字 */
   readonly titleLabel: UILabel;
+  /** 標題前面的小圖示（icon 屬性；沒有時隱藏） */
+  readonly iconImage: UIImage;
+  /**
+   * 關閉、最小化之前的動畫（選擇性）：kind 是 'close' 或 'minimize'，動畫結束時呼叫 done 才真的隱藏。
+   * 動畫進行中再呼叫一次 close()、minimize() 不會重複
+   */
+  hideAnimation: ((kind: 'close' | 'minimize', done: () => void) => void) | null = null;
+  /** 正在播放關閉、最小化的動畫 */
+  private hiding = false;
+  /** controls="mac" 時標題右邊的空白（和左邊的圓點一樣寬，標題才會置中） */
+  private readonly macSpacer: UILayout;
+  /** 目前標題列是不是 mac 的排法 */
+  private macOrder = false;
   /** 最小化鈕（minimizable 時顯示） */
   readonly minimizeButton: UIButton;
   /** 最大化／還原鈕（maximizable 時顯示） */
@@ -92,6 +123,7 @@ export class UIWindow extends UIElement {
       gap: '8',
     });
     this.titleLabel = new UILabel(ctx, 'UILabel', { fontSize: '16', fontWeight: 'bold', flex: '1' }, raw.title ?? '');
+    this.iconImage = new UIImage(ctx, 'UIImage', { width: '18', height: '18', shrink: '0', hidden: 'true' });
     // 標題列的按鈕：至少 34×34，看得出是按鈕（點擊範圍夠大，不會誤點到標題列）
     this.minimizeButton = headerButton(ctx, '—', '最小化', 'rgba(255,255,255,0.14)');
     this.maximizeButton = headerButton(ctx, '□', '最大化', 'rgba(255,255,255,0.14)');
@@ -100,6 +132,8 @@ export class UIWindow extends UIElement {
     this.minimizeButton.on('click', () => this.minimize());
     this.maximizeButton.on('click', () => this.toggleMaximize());
     this.closeButton.on('click', () => this.close());
+    this.macSpacer = new UILayout(ctx, 'UILayout', { hidden: 'true', shrink: '0' });
+    this.header.add(this.iconImage);
     this.header.add(this.titleLabel);
     this.header.add(this.minimizeButton);
     this.header.add(this.maximizeButton);
@@ -144,6 +178,103 @@ export class UIWindow extends UIElement {
     this.minimizeButton.raw.hidden = bool(a.minimizable) ? 'false' : 'true';
     this.maximizeButton.raw.hidden = bool(a.maximizable) ? 'false' : 'true';
     if (this.titleLabel.text !== (a.title ?? '')) this.titleLabel.setText(a.title ?? '');
+    // 標題列高度：按鈕、文字、圖示、間距跟著縮放
+    const hh = num(a.headerHeight, 0);
+    const buttons = [this.minimizeButton, this.maximizeButton, this.closeButton];
+    if (hh > 0) {
+      const b = Math.max(18, Math.round(hh - 10));
+      this.header.raw.height = String(hh);
+      this.header.raw.padding = `0 ${Math.round((hh - b) / 2 + 1)} 0 ${Math.round(hh * 0.38)}`;
+      this.header.raw.gap = String(Math.max(4, Math.round(hh * 0.18)));
+      this.titleLabel.raw.fontSize = String(Math.min(16, Math.max(11, Math.round(hh * 0.4))));
+      for (const btn of buttons) {
+        btn.raw.width = btn.raw.height = String(b);
+        btn.raw.fontSize = String(Math.max(10, Math.round(b * 0.5)));
+        btn.raw.radius = String(Math.round(b * 0.32));
+      }
+      this.iconImage.raw.width = this.iconImage.raw.height = String(Math.round(hh * 0.5));
+    }
+    if (a.buttonBackground !== undefined) for (const btn of buttons) btn.raw.background = a.buttonBackground;
+    // 長方形的按鈕（Fluent）：寬度另外指定時，高度和標題列一樣、靠右貼齊
+    if (a.buttonWidth !== undefined) {
+      for (const btn of buttons) {
+        btn.raw.width = a.buttonWidth;
+        if (hh > 0) btn.raw.height = String(hh);
+      }
+      if (hh > 0) this.header.raw.padding = `0 0 0 ${Math.round(hh * 0.38)}`;
+      this.header.raw.gap = '0';
+      // 按鈕之間不留空，圖示和標題之間留一點
+      this.titleLabel.raw.padding = `0 0 0 ${a.icon ? Math.max(6, Math.round(hh * 0.3)) : 0}`;
+    }
+    if (a.titleFontSize !== undefined) this.titleLabel.raw.fontSize = a.titleFontSize;
+    if (a.titleFontWeight !== undefined) this.titleLabel.raw.fontWeight = a.titleFontWeight;
+    if (a.buttonRadius !== undefined) for (const btn of buttons) btn.raw.radius = a.buttonRadius;
+    if (a.buttonColor !== undefined) for (const btn of buttons) btn.raw.color = a.buttonColor;
+    if (a.buttonHoverBackground !== undefined) {
+      this.minimizeButton.raw.hoverBackground = this.maximizeButton.raw.hoverBackground = a.buttonHoverBackground;
+    }
+    if (a.closeHoverBackground !== undefined) {
+      this.closeButton.raw.hoverBackground = a.closeHoverBackground;
+      this.closeButton.raw.pressedBackground = a.closeHoverBackground;
+    }
+    if (a.icon) {
+      this.iconImage.raw.src = a.icon;
+      this.iconImage.raw.hidden = 'false';
+    } else this.iconImage.raw.hidden = 'true';
+    this.resolveMacControls(buttons, hh);
+  }
+
+  /** controls="mac"：紅黃綠圓點在左邊（關閉、最小化、最大化），標題置中，不顯示圖示 */
+  private resolveMacControls(buttons: UIButton[], hh: number): void {
+    const mac = this.attrs.controls === 'mac';
+    if (mac !== this.macOrder) {
+      this.macOrder = mac;
+      const h = this.header;
+      for (const c of [...h.children]) h.removeChild(c);
+      const order = mac
+        ? [this.closeButton, this.minimizeButton, this.maximizeButton, this.iconImage, this.titleLabel, this.macSpacer]
+        : [this.iconImage, this.titleLabel, this.minimizeButton, this.maximizeButton, this.closeButton, this.macSpacer];
+      for (const c of order) h.add(c);
+    }
+    if (!mac) {
+      this.macSpacer.raw.hidden = 'true';
+      // 從 mac 的排法換回來：拿掉圓點的外觀（其他屬性前面已經依視窗的屬性重新設定）
+      for (const b of buttons) {
+        delete b.raw.border;
+        if (b.raw.fontSize === '1') b.raw.fontSize = '16';
+        if (b !== this.closeButton)
+          b.raw.pressedBackground = this.attrs.buttonHoverBackground ?? 'rgba(255,255,255,0.2)';
+      }
+      delete this.titleLabel.raw.textAlign;
+      return;
+    }
+    const colors = ['#ff5f57', '#febc2e', '#28c840'];
+    [this.closeButton, this.minimizeButton, this.maximizeButton].forEach((b, i) => {
+      Object.assign(b.raw, {
+        width: '12',
+        height: '12',
+        radius: '6',
+        padding: '0',
+        fontSize: '1',
+        color: 'rgba(0,0,0,0)',
+        background: colors[i],
+        hoverBackground: colors[i],
+        pressedBackground: colors[i],
+        border: '1 rgba(0,0,0,0.12)',
+      });
+    });
+    void buttons;
+    const h = this.header.raw;
+    if (hh > 0) h.height = String(hh);
+    h.padding = '0 14';
+    h.gap = '8';
+    this.iconImage.raw.hidden = 'true';
+    this.titleLabel.raw.textAlign = 'center';
+    this.titleLabel.raw.padding = '0';
+    // 右邊空出和左邊圓點一樣寬，標題才會在正中間
+    const visible = [this.closeButton, this.minimizeButton, this.maximizeButton].filter((b) => b.raw.hidden !== 'true');
+    this.macSpacer.raw.hidden = 'false';
+    this.macSpacer.raw.width = String(Math.max(0, visible.length * 20 - 8));
   }
 
   /** 是否最大化中 */
@@ -167,41 +298,72 @@ export class UIWindow extends UIElement {
     this.emit('open');
   }
 
-  /** 關閉（隱藏，觸發 close 事件） */
+  /** 關閉（隱藏，觸發 close 事件；有 hideAnimation 時先播動畫） */
   close(): void {
-    if (!this.visible) return;
-    this.visible = false;
-    this._minimized = false;
-    this.emit('close');
+    if (!this.visible || this.hiding) return;
+    this.hideThen('close', () => {
+      this.visible = false;
+      this._minimized = false;
+      this.emit('close');
+    });
   }
 
-  /** 最小化：隱藏視窗（觸發 minimize；open() 還原） */
+  /** 最小化：隱藏視窗（觸發 minimize；open() 還原；有 hideAnimation 時先播動畫） */
   minimize(): void {
-    if (!this.visible) return;
-    this.visible = false;
-    this._minimized = true;
-    this.emit('minimize');
+    if (!this.visible || this.hiding) return;
+    this.hideThen('minimize', () => {
+      this.visible = false;
+      this._minimized = true;
+      this.emit('minimize');
+    });
+  }
+
+  /** 先播放隱藏的動畫（有設定時），結束後才隱藏 */
+  private hideThen(kind: 'close' | 'minimize', hide: () => void): void {
+    const anim = this.hideAnimation;
+    if (!anim) {
+      hide();
+      return;
+    }
+    this.hiding = true;
+    let called = false;
+    anim(kind, () => {
+      if (called) return;
+      called = true;
+      this.hiding = false;
+      if (!this.isDestroyed && this.visible) hide();
+    });
   }
 
   /** 最大化：佔滿整個介面（觸發 maximize）；再呼叫 restore() 還原 */
   maximize(): void {
     if (this.restoreState) return;
-    const vp = this.ctx.viewport?.();
-    if (!vp) return;
+    const area = this.area();
+    if (!area) return;
     this.restoreState = {
       offsetX: this.offsetX,
       offsetY: this.offsetY,
       width: this.raw.width,
       height: this.raw.height,
     };
-    // 不含位移時的位置：把位移設成讓左上角對齊畫面左上角
+    // 佔滿視窗所在的範圍（父元件；例如扣掉選單列、工作列的區域）：位移設成讓左上角對齊那個範圍
     const r = this.absoluteRect;
-    this.offsetX -= r.x;
-    this.offsetY -= r.y;
+    this.offsetX += area.x - r.x;
+    this.offsetY += area.y - r.y;
     this.maximizeButton.setText('❐');
     this.maximizeButton.raw.tooltip = '還原';
-    this.set('width', vp.width).set('height', vp.height);
+    this.set('width', area.width).set('height', area.height);
     this.emit('maximize');
+  }
+
+  /**
+   * 視窗可以佔用的範圍（最大化的大小、拖曳的上緣）：父元件的範圍；沒有父元件或父元件沒有大小時是整個介面
+   */
+  private area(): { x: number; y: number; width: number; height: number } | null {
+    const p = this.parent;
+    if (p && p.layout.width > 0 && p.layout.height > 0) return p.absoluteRect;
+    const vp = this.ctx.viewport?.();
+    return vp ? { x: 0, y: 0, width: vp.width, height: vp.height } : null;
   }
 
   /** 還原最大化（觸發 restore） */
@@ -279,18 +441,23 @@ export class UIWindow extends UIElement {
       move: (x, y) => {
         const vp = this.ctx.viewport?.() ?? { width: Infinity, height: Infinity };
         const base = this.absoluteRect;
-        this.ctx.damage?.(this, 40);
         let ox = start.x + x - start.px;
         let oy = start.y + y - start.py;
-        // 標題列至少留 40px 在畫面內
+        // 標題列至少留 40px 在畫面內；上緣不超過視窗所在的範圍（不會躲到選單列下面）
         const bx = base.x - this.offsetX;
         const by = base.y - this.offsetY;
+        const top = this.area()?.y ?? 0;
         ox = Math.min(vp.width - 40 - bx, Math.max(40 - base.width - bx, ox));
-        oy = Math.min(vp.height - 30 - by, Math.max(-by, oy));
+        oy = Math.min(vp.height - 30 - by, Math.max(top - by, oy));
+        if (ox === this.offsetX && oy === this.offsetY) return;
         this.offsetX = ox;
         this.offsetY = oy;
-        this.ctx.damage?.(this, 40);
-        this.ctx.invalidate?.();
+        // 分層繪製的視窗（layer="true"）只移動貼圖；其他的重畫原本與新的位置
+        if (this.ctx.moved) this.ctx.moved(this, base, Math.max(40, inkReach(this.attrs)));
+        else {
+          this.ctx.damage?.(this, 40);
+          this.ctx.invalidate?.();
+        }
       },
       up: () => this.emit('move', { value: { x: this.offsetX, y: this.offsetY } }),
     };
@@ -298,6 +465,20 @@ export class UIWindow extends UIElement {
 
   override get interactive(): boolean {
     return true;
+  }
+
+  /** 縮放用的邊框在視窗外面也抓得到 */
+  override get hitMargin(): number {
+    return bool(this.attrs.resizable) && !this.restoreState ? EDGE : 0;
+  }
+
+  /**
+   * 邊框（縮放）一定算視窗：底下是網頁元件（UIWeb）時，滑鼠事件才不會被網頁拿走
+   * @param x 指標 X（介面座標）
+   * @param y 指標 Y（介面座標）
+   */
+  override hitsSelfAt(x: number, y: number): boolean {
+    return this.edgeAt(x, y) !== '';
   }
 
   // ───────── 內部 ─────────
@@ -328,6 +509,7 @@ export class UIWindow extends UIElement {
     const minH = num(this.attrs.minHeight, 120);
     // 最後的大小（排版在之後才更新，放開時用這個回報）
     const size = { width: start.w, height: start.h };
+    this.liveResize = true;
     return {
       move: (x, y) => {
         const dx = x - start.px;
@@ -348,7 +530,13 @@ export class UIWindow extends UIElement {
         size.height = Math.round(h);
         this.set('width', size.width).set('height', size.height);
       },
-      up: () => this.emit('resize', { value: { ...size } }),
+      up: () => {
+        // 縮放結束：圖層改回原本的解析度，重畫一次清晰的
+        this.liveResize = false;
+        this.ctx.damage?.(this);
+        this.ctx.invalidate?.();
+        this.emit('resize', { value: { ...size } });
+      },
     };
   }
 }

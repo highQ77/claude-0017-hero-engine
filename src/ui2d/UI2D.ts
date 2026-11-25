@@ -16,6 +16,7 @@ import {
   UILayout,
   UIList,
   UIScrollView,
+  inkReach,
   type Attrs,
   type ComponentConstructor,
   type OverlayPainter,
@@ -279,11 +280,22 @@ export class UI2D {
     moved: boolean;
   } | null = null;
   private renderScheduled = false;
+  /** 圖層移動、縮放、淡入淡出了（不用重畫，但顯示層要更新圖層的位置） */
+  private compositeDirty = false;
   /** 局部重畫：需要重畫的範圍；damageAll 為 true 時整張重畫 */
   private damageRects: Rect[] = [];
   private damageAll = true;
   /** 上一次排版的元件位置（比對哪些元件移動了） */
   private prevRects = new Map<UIElement, Rect>();
+  /**
+   * 分層繪製（layer="true" 的元件畫在自己的貼圖上）：每個圖層要重畫的範圍（圖層自己的座標：
+   * 元件的左上角是 0, 0）；null 表示整個重畫。顯示層用 consumeLayerDamage 取出
+   */
+  private layerDamage = new Map<UIElement, Rect[] | null>();
+  /** 上一次排版時：每個元件所在的圖層、父元件與在父元件裡的順序（分層繪製時比對用） */
+  private prevPlace = new Map<UIElement, { layer: UIElement | null; parent: UIElement | null; index: number }>();
+  /** 上一次排版時有幾個圖層（有圖層時改用分層的方式判斷要重畫哪裡） */
+  private layerCount = 0;
   /** 展開中的下拉選單 */
   private openSelect: UISelect | null = null;
   /** 在下拉選單上按下的選項（放開時在同一個選項上才算選取） */
@@ -298,6 +310,8 @@ export class UI2D {
   private viewport = { width: 0, height: 0 };
   private activeBreakpoints: string[] = [];
   private styles = new Map<string, Attrs>();
+  /** 程式設定的樣式（setStyle；蓋過 XML 的同名 <UIStyle>，重新載入介面後仍然有效） */
+  private readonly styleOverrides = new Map<string, Attrs>();
   /** XML 裡 <UISkin for="UIButton" …/> 定義的外觀 */
   private docSkins = new Map<string, Attrs>();
   /** 合併後的外觀快取（全域或這份介面的外觀改變時重算） */
@@ -364,6 +378,7 @@ export class UI2D {
       requestLayout: (reapply) => this.requestLayout(reapply),
       invalidate: () => this.scheduleRender(),
       damage: (el, pad) => this.damage(el, pad),
+      moved: (el, before, pad) => this.moved(el, before, pad),
       openPopup: (select) => this.setOpenSelect(select && this.openSelect === select ? null : select),
       blankNode: yoga.Node.create(),
       animate: (el) => this.animate(el),
@@ -476,6 +491,8 @@ export class UI2D {
     this.overlays.clear();
     this.damageAll = true;
     this.prevRects = new Map();
+    this.prevPlace = new Map();
+    this.layerDamage = new Map();
     this.unknownComponents = [];
     this.baseUrl = baseUrl;
     this.styles = new Map();
@@ -483,6 +500,7 @@ export class UI2D {
     this.mergedSkins = null;
     this.docTree = tree;
     this.collectStyles(tree);
+    this.applyStyleOverrides();
     const root = this.withIncludeChain(sourceUrl, () => this.build(tree));
     this.root = root;
     this.needsReapply = true;
@@ -763,6 +781,26 @@ export class UI2D {
   }
 
   /**
+   * 設定（或取代）一個樣式：和 XML 的 <UIStyle name="…"> 一樣，用了這個樣式的元件會重新套用。
+   * 例如切換主題時一次換掉所有按鈕、圖示格的外觀。null 移除（回到 XML 寫的）
+   * @param name 樣式名稱
+   * @param attrs 屬性
+   * @example ui.setStyle('card', { background: '#ffffff', radius: '8' })
+   */
+  setStyle(name: string, attrs: Attrs | null): void {
+    if (attrs) this.styleOverrides.set(name, { ...attrs });
+    else this.styleOverrides.delete(name);
+    if (attrs) this.styles.set(name, { ...attrs });
+    else if (this.docTree) this.restyle();
+    this.requestLayout(true);
+  }
+
+  /** 程式設定的樣式蓋過 XML 的 */
+  private applyStyleOverrides(): void {
+    for (const [name, attrs] of this.styleOverrides) this.styles.set(name, { ...attrs });
+  }
+
+  /**
    * 這份介面的外觀（不含全域），改了之後會重新套用
    * @param tag 元件的 XML 標籤
    * @param attrs 預設屬性
@@ -804,6 +842,25 @@ export class UI2D {
   }
 
   /**
+   * 互動狀態（滑鼠移入、按下）改變時重畫元件。圖層本身（例如視窗）的外觀通常不受狀態影響：
+   * 沒有 hoverBackground、pressedBackground 時不用重畫整個圖層（按下標題列拖曳時不會重畫視窗）
+   */
+  private invalidateState(...elements: (UIElement | null | undefined)[]): void {
+    for (const el of elements) {
+      if (!el) continue;
+      if (
+        this.layerOf(el) !== el ||
+        ['hoverBackground', 'pressedBackground', 'hoverBgImage', 'pressedBgImage'].some(
+          (k) => el.attrs[k] !== undefined,
+        )
+      )
+        this.damage(el);
+    }
+    // 不帶元件的 invalidate() 是整張重畫：這裡只要求更新畫面
+    this.scheduleRender();
+  }
+
+  /**
    * 標記元件範圍需要重畫（目前位置與上一次排版的位置都算）
    * @param el 元件
    * @param pad 額外的邊界（陰影、提示，像素）
@@ -811,9 +868,84 @@ export class UI2D {
   damage(el: UIElement, pad = 16): void {
     if (this.damageAll) return;
     pad = Math.max(pad, el.paintBleed);
+    const layer = this.layerOf(el);
+    if (layer) {
+      this.damageInLayer(layer, el, Math.max(pad, inkReach(el.attrs)));
+      return;
+    }
     this.damageRects.push(expand(el.absoluteRect, pad));
     const prev = this.prevRects.get(el);
     if (prev) this.damageRects.push(expand(prev, pad));
+  }
+
+  /**
+   * 元件只是移動了（offsetX、offsetY、scale、alpha 改變，外觀不變；例如拖曳視窗、開關視窗的動畫）。
+   * 分層繪製的元件（layer="true"）只移動它的圖層、不用重畫；其他元件重畫原本與新的位置
+   * @param el 元件
+   * @param before 移動前的位置（absoluteRect；縮放過的話是縮放前的範圍）
+   * @param pad 額外的邊界（陰影，像素）
+   */
+  moved(el: UIElement, before?: Rect, pad = 16): void {
+    if (this.layerOf(el) === el) {
+      this.compositeDirty = true;
+      this.scheduleRender();
+      return;
+    }
+    if (!this.damageAll) {
+      // 縮放大於 1 時畫的範圍比元件大
+      const grow = Math.max(0, el.scale - 1);
+      const p = Math.max(pad, el.paintBleed);
+      const r = el.absoluteRect;
+      this.damageRects.push(expand(r, p + (Math.max(r.width, r.height) * grow) / 2));
+      if (before) this.damageRects.push(expand(before, p + (Math.max(before.width, before.height) * grow) / 2));
+    }
+    this.scheduleRender();
+  }
+
+  /**
+   * 元件所在的圖層（分層繪製：最外層的 layer="true" 元件；在捲動列表裡的不分層）。
+   * 顯示層不支援分層、或元件不在圖層裡時是 null
+   * @param el 元件
+   */
+  layerOf(el: UIElement): UIElement | null {
+    if (!this.renderer?.layered) return null;
+    let layer: UIElement | null = null;
+    for (let p: UIElement | null = el; p; p = p.parent) {
+      if (p instanceof UIScrollView && p !== el) layer = null;
+      if (isLayerElement(p)) layer = p;
+    }
+    return layer;
+  }
+
+  /**
+   * 顯示層呼叫：取出各圖層要重畫的範圍（圖層自己的座標；null 表示整個重畫）。
+   * 要在 consumeDamage 之前呼叫（整張重畫時所有圖層都要重畫，回傳 null）
+   */
+  consumeLayerDamage(): Map<UIElement, Rect[] | null> | null {
+    const out = this.layerDamage;
+    this.layerDamage = new Map();
+    return this.damageAll ? null : out;
+  }
+
+  /** 標記圖層裡的元件要重畫（換算成圖層自己的座標；目前與上一次排版的位置都算） */
+  private damageInLayer(layer: UIElement, el: UIElement, pad: number): void {
+    if (el === layer) {
+      this.layerDamage.set(layer, null);
+      this.scheduleRender();
+      return;
+    }
+    let list = this.layerDamage.get(layer);
+    if (list === null) return; // 已經要整個重畫
+    if (!list) this.layerDamage.set(layer, (list = []));
+    const o = layer.absoluteRect;
+    const r = el.absoluteRect;
+    list.push(expand({ x: r.x - o.x, y: r.y - o.y, width: r.width, height: r.height }, pad));
+    const prev = this.prevRects.get(el);
+    const prevLayer = this.prevRects.get(layer);
+    if (prev && prevLayer)
+      list.push(
+        expand({ x: prev.x - prevLayer.x, y: prev.y - prevLayer.y, width: prev.width, height: prev.height }, pad),
+      );
   }
 
   /**
@@ -853,6 +985,9 @@ export class UI2D {
     this.renderScheduled = true;
     queueMicrotask(() => {
       this.renderScheduled = false;
+      // 排版在排隊：排版完會畫（現在畫的話，大小還是舊的，排版後又要整個重畫一次）
+      if (this.scheduled) return;
+      this.compositeDirty = false;
       this.renderer?.render();
     });
   }
@@ -887,6 +1022,15 @@ export class UI2D {
       const ex = ox + el.layout.x + el.offsetX;
       const ey = oy + el.layout.y + el.offsetY;
       const inside = x >= ex && y >= ey && x <= ex + el.layout.width && y <= ey + el.layout.height;
+      // 元件自己要的範圍（視窗的邊框，可以在外面一點）：算它自己，不往裡面找
+      if (el.hitsSelfAt) {
+        const m = el.hitMargin;
+        const near = x >= ex - m && y >= ey - m && x <= ex + el.layout.width + m && y <= ey + el.layout.height + m;
+        if (near && el.hitsSelfAt(x, y)) {
+          found = el;
+          return;
+        }
+      }
       const bg = el.attrs.background;
       const bgImage = el.attrs.bgImage;
       if (
@@ -948,9 +1092,9 @@ export class UI2D {
     if (this.hover) {
       const old = this.hover;
       this.hover = null;
-      this.invalidate(old);
+      this.invalidateState(old);
     }
-    this.invalidate(pressed);
+    this.invalidateState(pressed);
   }
 
   /**
@@ -980,7 +1124,7 @@ export class UI2D {
         this.capture = null;
         this.pressed = null;
         capture.up(x, y, this.hitTest(x, y));
-        this.invalidate(pressed);
+        this.invalidateState(pressed);
         return true;
       }
       if (type === 'leave') return true;
@@ -991,7 +1135,7 @@ export class UI2D {
       if (this.hover) {
         const old = this.hover;
         this.hover = null;
-        this.invalidate(old);
+        this.invalidateState(old);
       }
       return false;
     }
@@ -1020,7 +1164,7 @@ export class UI2D {
       if (hover !== this.hover) {
         const old = this.hover;
         this.hover = hover;
-        this.invalidate(old, hover);
+        this.invalidateState(old, hover);
       }
       this.trackTooltip(hit, x, y);
       return hit !== null;
@@ -1034,7 +1178,7 @@ export class UI2D {
       if (capture) {
         this.capture = capture;
         this.drag = null;
-        this.invalidate(this.pressed);
+        this.invalidateState(this.pressed);
         return true;
       }
       if (this.pressed instanceof UISlider) {
@@ -1051,7 +1195,7 @@ export class UI2D {
       }
       const list = this.listAt(hit);
       this.drag = list ? { list, x, y, scrollLeft: list.scrollLeft, scrollTop: list.scrollTop, moved: false } : null;
-      this.invalidate(this.pressed);
+      this.invalidateState(this.pressed);
       return true;
     }
     // up
@@ -1068,7 +1212,7 @@ export class UI2D {
     this.pressed = null;
     this.drag = null;
     if (pressed && this.interactiveAt(hit) === pressed) pressed.emit('click');
-    this.invalidate(pressed);
+    this.invalidateState(pressed);
     return wasActive || hit !== null;
   }
 
@@ -1198,7 +1342,8 @@ export class UI2D {
       tip.wait -= dt;
       if (tip.wait <= 0) this.showTooltip(tip);
     }
-    if (this.damageAll || this.damageRects.length) this.scheduleRender();
+    if (this.damageAll || this.damageRects.length || this.layerDamage.size || this.compositeDirty)
+      this.scheduleRender();
   }
 
   /** 有動畫中的元件或等待顯示的浮動說明 */
@@ -1378,6 +1523,10 @@ export class UI2D {
 
   /** 比對這次與上次排版的位置：移動或改變大小的元件要重畫；結構改變（新增、移除）則整張重畫 */
   private trackMovedElements(root: UIElement): void {
+    if (this.renderer?.layered) {
+      this.trackMovedLayered(root);
+      return;
+    }
     const rects = new Map<UIElement, Rect>();
     let structural = false;
     root.walk((el) => {
@@ -1391,6 +1540,97 @@ export class UI2D {
     });
     if (structural || rects.size !== this.prevRects.size) this.damageAll = true;
     this.prevRects = rects;
+  }
+
+  /**
+   * 分層繪製時的比對：
+   * - 圖層（layer="true"）本身移動：不用重畫（顯示層移動它的貼圖）；大小改變由顯示層自己判斷
+   * - 圖層裡的元件：比對它在圖層裡的位置，改變時只重畫那個圖層的那一塊
+   * - 隱藏中的圖層不比對（最小化再還原時不用重畫）
+   * - 新增、移除、換順序的元件：只重畫它的範圍（不是整張重畫；開關視窗不會重畫其他視窗）
+   */
+  private trackMovedLayered(root: UIElement): void {
+    const rects = new Map<UIElement, Rect>();
+    const place = new Map<UIElement, { layer: UIElement | null; parent: UIElement | null; index: number }>();
+    let layers = 0;
+    const visit = (el: UIElement, layer: UIElement | null, inScroll: boolean, hidden: boolean, index: number) => {
+      const isLayer = !layer && !inScroll && isLayerElement(el);
+      const own = isLayer ? el : layer;
+      if (isLayer) layers++;
+      const hide = hidden || !el.visible;
+      const r = el.absoluteRect;
+      const p = this.prevRects.get(el);
+      const pp = this.prevPlace.get(el);
+      if (own && hide) {
+        // 隱藏中的圖層：保留上一次的位置（還原時比對不出差別，不用重畫）
+        rects.set(el, p ?? r);
+        place.set(el, pp ?? { layer: own, parent: el.parent, index });
+      } else if (!isLayer && isInkless(el)) {
+        // 什麼都不畫的容器（沒有背景、框線、陰影）：出現、消失、移動都不用重畫它的範圍（子元件各自比對）
+        rects.set(el, r);
+        place.set(el, { layer: own, parent: el.parent, index });
+      } else {
+        rects.set(el, r);
+        place.set(el, { layer: own, parent: el.parent, index });
+        const pad = Math.max(16, el.paintBleed, inkReach(el.attrs));
+        if (!p || !pp) {
+          // 新的元件
+          if (isLayer) this.layerDamage.set(el, null);
+          else if (own) this.damageInLayer(own, el, pad);
+          else this.damageRects.push(expand(r, pad));
+        } else if (pp.layer !== own) {
+          // 移進或移出圖層：兩邊都重畫
+          if (pp.layer && pp.layer !== el) this.damageRects.push(expand(p, pad));
+          if (isLayer) this.layerDamage.set(el, null);
+          else if (own) this.damageInLayer(own, el, pad);
+          else this.damageRects.push(expand(p, pad), expand(r, pad));
+        } else if (isLayer) {
+          // 圖層本身移動、換順序：不用重畫
+        } else if (own) {
+          const o = rects.get(own)!;
+          const po = this.prevRects.get(own);
+          const moved =
+            !po ||
+            p.x - po.x !== r.x - o.x ||
+            p.y - po.y !== r.y - o.y ||
+            p.width !== r.width ||
+            p.height !== r.height ||
+            pp.parent !== el.parent ||
+            pp.index !== index;
+          if (moved) this.damageInLayer(own, el, pad);
+        } else if (
+          p.x !== r.x ||
+          p.y !== r.y ||
+          p.width !== r.width ||
+          p.height !== r.height ||
+          pp.parent !== el.parent ||
+          pp.index !== index
+        ) {
+          this.damageRects.push(expand(p, pad), expand(r, pad));
+        }
+      }
+      const scroll = inScroll || el instanceof UIScrollView;
+      el.children.forEach((c, i) => visit(c, own, scroll, hide, i));
+    };
+    visit(root, null, false, false, 0);
+    // 移除的元件：不在圖層裡的要重畫原本的位置（整個圖層被移除時，顯示層拿掉它的貼圖就好）
+    for (const [el, p] of this.prevRects) {
+      if (rects.has(el)) continue;
+      const pp = this.prevPlace.get(el);
+      if (isInkless(el)) continue;
+      if (!pp?.layer) this.damageRects.push(expand(p, Math.max(16, inkReach(el.attrs))));
+      else if (pp.layer !== el && rects.has(pp.layer)) {
+        const po = this.prevRects.get(pp.layer);
+        let list = this.layerDamage.get(pp.layer);
+        if (po && list !== null) {
+          if (!list) this.layerDamage.set(pp.layer, (list = []));
+          list.push(expand({ x: p.x - po.x, y: p.y - po.y, width: p.width, height: p.height }, 16));
+        }
+      }
+    }
+    this.prevRects = rects;
+    this.prevPlace = place;
+    this.layerCount = layers;
   }
 
   /**
@@ -1472,8 +1712,17 @@ export class UI2D {
     if (!root) return;
     if (this.needsReapply) {
       this.needsReapply = false;
-      this.damageAll = true;
+      // 有圖層時：比對每個元件的屬性，只重畫改變的（整張重畫會連所有圖層一起重畫）
+      const before = this.layerCount > 0 && this.renderer?.layered ? new Map<UIElement, Attrs>() : null;
+      if (before) root.walk((el) => before.set(el, el.attrs));
+      else this.damageAll = true;
       root.walk((el) => el.resolve());
+      if (before)
+        root.walk((el) => {
+          const b = before.get(el);
+          if (b && !sameAttrs(b, el.attrs) && !(isInkless(el, b) && isInkless(el)))
+            this.damage(el, Math.max(inkReach(b), inkReach(el.attrs)));
+        });
       root.walk((el) => el.applyLayout());
       root.walk((el) => el instanceof UIScrollView && el.constrainChildren());
       root.walk((el) => el instanceof UIStackView && el.fitPages());
@@ -1607,6 +1856,7 @@ export class UI2D {
       this.docSkins = new Map();
       this.mergedSkins = null;
       this.collectStyles(this.docTree);
+      this.applyStyleOverrides();
     }
     for (const [layer, tree] of this.layerTrees) {
       if (layer.isDestroyed) {
@@ -1888,6 +2138,44 @@ function interpolate(node: XmlNode, item: unknown, index: number): XmlNode {
 }
 
 /** 把範圍往外擴大（涵蓋陰影、邊框） */
+/** 是不是分層繪製的元件（layer="true"） */
+function isLayerElement(el: UIElement): boolean {
+  const v = el.attrs.layer;
+  return v !== undefined && v !== 'false' && v !== '0';
+}
+
+/** 外觀屬性：有任何一個時，元件自己會畫東西 */
+const INK_ATTRS = [
+  'background',
+  'border',
+  'shadow',
+  'bgImage',
+  'hoverBackground',
+  'pressedBackground',
+  'hoverBgImage',
+  'pressedBgImage',
+  'disabledBackground',
+];
+
+/** 什麼都不畫的容器（UILayout，沒有背景、框線、陰影、背景圖） */
+function isInkless(el: UIElement, a: Attrs = el.attrs): boolean {
+  if (el.type !== 'UILayout' || el.isEmptyContainer) return false;
+  for (const k of INK_ATTRS) {
+    const v = a[k];
+    if (v !== undefined && v !== '' && v !== 'none' && v !== 'transparent' && v !== '0') return false;
+  }
+  return true;
+}
+
+/** 兩份屬性是不是一樣 */
+function sameAttrs(a: Attrs, b: Attrs): boolean {
+  if (a === b) return true;
+  const ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  for (const k of ka) if (a[k] !== b[k]) return false;
+  return true;
+}
+
 function expand(r: Rect, pad: number): Rect {
   return { x: r.x - pad, y: r.y - pad, width: r.width + pad * 2, height: r.height + pad * 2 };
 }

@@ -1,16 +1,30 @@
 <!doctype html>
 <html lang="zh-Hant"><head><meta charset="UTF-8"><title>計算機</title>
+<script src="../theme.js"></script>
 <link rel="stylesheet" href="../app.css">
 <style>
-  body { display: flex; flex-direction: column; padding: 14px; gap: 12px; background: #eef1f8; }
-  #screen { background: #fff; border-radius: 14px; padding: 12px 16px; text-align: right; min-height: 86px; }
-  #expr { color: #7a8299; font-size: 14px; min-height: 20px; word-break: break-all; }
-  #value { font-size: 36px; font-weight: 600; word-break: break-all; }
-  #keys { flex: 1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
-  #keys button { font-size: 20px; border-radius: 12px; background: #fff; }
-  #keys button:hover { background: #e9edf8; }
-  #keys .op { background: #dfe6ff; color: #2f4fc4; }
-  #keys .eq { background: #4f7cff; color: #fff; }
+  /* 按鍵的顏色跟著主題：Apple 是橘色的運算鍵，Fluent 是強調色的等號 */
+  :root[data-design=apple][data-mode=dark] { --key: #505053; --key-hover: #5f5f62; --fn: #3d3d40; --fn-hover: #4a4a4d; --op: #ff9f0a; --op-hover: #ffb23d; --op-fg: #fff; --eq: #ff9f0a; --eq-hover: #ffb23d; --eq-fg: #fff; --key-radius: 8px; --key-gap: 4px; }
+  :root[data-design=apple][data-mode=light] { --key: #ffffff; --key-hover: #f2f2f2; --fn: #e3e3e8; --fn-hover: #d8d8de; --op: #ff9f0a; --op-hover: #ffb23d; --op-fg: #fff; --eq: #ff9f0a; --eq-hover: #ffb23d; --eq-fg: #fff; --key-radius: 8px; --key-gap: 4px; }
+  :root[data-design=fluent][data-mode=dark] { --key: #3b3b3b; --key-hover: #363636; --fn: #323232; --fn-hover: #2d2d2d; --op: #323232; --op-hover: #2d2d2d; --op-fg: #fff; --eq: #4cc2ff; --eq-hover: #48b1e8; --eq-fg: #000; --key-radius: 4px; --key-gap: 2px; }
+  :root[data-design=fluent][data-mode=light] { --key: #ffffff; --key-hover: #f6f6f6; --fn: #f9f9f9; --fn-hover: #f0f0f0; --op: #f9f9f9; --op-hover: #f0f0f0; --op-fg: #1a1a1a; --eq: #0067c0; --eq-hover: #1975c5; --eq-fg: #fff; --key-radius: 4px; --key-gap: 2px; }
+  :root[data-design=material][data-mode=dark] { --key: #36343b; --key-hover: #403d45; --fn: #4a4458; --fn-hover: #554f64; --op: #4f378b; --op-hover: #5b4397; --op-fg: #eaddff; --eq: #d0bcff; --eq-hover: #dccbff; --eq-fg: #381e72; --key-radius: 22px; --key-gap: 6px; }
+  :root[data-design=material][data-mode=light] { --key: #fef7ff; --key-hover: #f3edf7; --fn: #e8def8; --fn-hover: #ddd2ee; --op: #eaddff; --op-hover: #ddccfa; --op-fg: #21005d; --eq: #6750a4; --eq-hover: #7965af; --eq-fg: #ffffff; --key-radius: 22px; --key-gap: 6px; }
+  :root[data-design=carbon][data-mode=dark] { --key: #262626; --key-hover: #333333; --fn: #393939; --fn-hover: #474747; --op: #393939; --op-hover: #474747; --op-fg: #f4f4f4; --eq: #0f62fe; --eq-hover: #0050e6; --eq-fg: #ffffff; --key-radius: 0px; --key-gap: 1px; }
+  :root[data-design=carbon][data-mode=light] { --key: #ffffff; --key-hover: #e8e8e8; --fn: #e0e0e0; --fn-hover: #d1d1d1; --op: #e0e0e0; --op-hover: #d1d1d1; --op-fg: #161616; --eq: #0f62fe; --eq-hover: #0050e6; --eq-fg: #ffffff; --key-radius: 0px; --key-gap: 1px; }
+  body { display: flex; flex-direction: column; padding: 6px; gap: 6px; background: var(--bg-base); }
+  #screen { padding: 8px 14px 4px; text-align: right; min-height: 96px; }
+  #expr { color: var(--fg3); font-size: 14px; min-height: 20px; word-break: break-all; }
+  #value { font-size: 42px; line-height: 56px; font-weight: 500; word-break: break-all; }
+  #keys { flex: 1; display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--key-gap); }
+  #keys button { min-height: 0; padding: 0; text-align: center; font-size: 18px; font-weight: 400; color: var(--fg1); border: 1px solid color-mix(in srgb, var(--fg1) 6%, transparent); border-radius: var(--key-radius); background: var(--key); box-shadow: none; }
+  #keys button:hover { background: var(--key-hover); }
+  #keys .op { background: var(--op); color: var(--op-fg); font-size: 20px; }
+  #keys .op:hover { background: var(--op-hover); }
+  #keys .fn { background: var(--fn); }
+  #keys .fn:hover { background: var(--fn-hover); }
+  #keys .eq { background: var(--eq); color: var(--eq-fg); border-color: transparent; }
+  #keys .eq:hover { background: var(--eq-hover); }
 </style></head>
 <body>
   <div id="screen"><div id="expr"></div><div id="value">0</div></div>
@@ -46,6 +60,7 @@
     b.textContent = k;
     if (k in ops) b.className = 'op';
     if (k === '=') b.className = 'eq';
+    if (k === 'C' || k === '⌫' || k === '%') b.className = 'fn';
     b.onclick = () => press(k);
     box.appendChild(b);
   }

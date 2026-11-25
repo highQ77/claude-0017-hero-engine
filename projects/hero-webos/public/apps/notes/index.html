@@ -1,14 +1,15 @@
 <!doctype html>
 <html lang="zh-Hant"><head><meta charset="UTF-8"><title>記事本</title>
+<script src="../theme.js"></script>
 <link rel="stylesheet" href="../app.css">
 <style>
   body { display: flex; flex-direction: column; }
-  textarea { flex: 1; border: 0; outline: none; resize: none; padding: 16px 18px; font: inherit; font-size: 16px; line-height: 1.7; background: #fff; color: #1d2230; }
+  textarea { flex: 1; border: 0 !important; outline: none; resize: none; padding: 16px 18px; font: inherit; font-size: 15px; line-height: 1.7; background: var(--bg-layer); color: var(--fg1); border-radius: 0; box-shadow: none !important; }
 </style></head>
 <body>
   <div class="bar">
-    <button id="new">新文件</button>
-    <button id="download">下載 .txt</button>
+    <button id="new" class="subtle">新文件</button>
+    <button id="download" class="subtle">下載 .txt</button>
     <span class="grow"></span>
     <span id="status" class="muted">已自動儲存</span>
   </div>

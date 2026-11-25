@@ -1,17 +1,161 @@
-/* Hero WebOS 內建應用程式共用的樣式 */
+/*
+ * Hero WebOS 內建應用程式共用的樣式。外觀跟著 WebOS 的設定（theme.js 在 <html> 標記）：
+ * - data-design="apple"：macOS 的樣子（SF 字型、圓角 6、按鈕有細框與陰影、焦點是外圈的光暈）
+ * - data-design="fluent"：Fluent 2（Segoe UI、圓角 4、輸入框的下框線在取得焦點時變成品牌色）
+ * - data-design="material"：Material 3（Roboto、膠囊形按鈕、外框輸入框、紫色色調）
+ * - data-design="carbon"：Carbon（IBM Plex Sans、方角、輸入框只有下框線、藍色 #0f62fe）
+ * - data-mode="light" / "dark"：淺色、深色
+ * 數值和 src/theme.ts 一致。
+ */
+
+/* ───────── Apple ───────── */
+:root, :root[data-design=apple] {
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Helvetica Neue", sans-serif;
+  --radius: 6px;
+}
+:root, :root[data-design=apple][data-mode=dark] {
+  color-scheme: dark;
+  --fg1: #f5f5f7; --fg2: rgba(235,235,245,0.78); --fg3: rgba(235,235,245,0.55);
+  --brand: #0a84ff; --brand-bg: #0a84ff; --brand-bg-hover: #2e95ff; --brand-bg-pressed: #0a6fd6; --focus-ring: rgba(10,132,255,0.5);
+  --bg-base: #242426; --bg-layer: #1e1e20;
+  --control: #5b5b5f; --control-hover: #66666a; --control-pressed: #4c4c50; --stroke: transparent; --stroke-subtle: rgba(255,255,255,0.08);
+  --input-border: rgba(255,255,255,0.12); --subtle-hover: rgba(255,255,255,0.1);
+  --warn-bg: #4a3b12; --warn-stroke: #5e4c1c;
+}
+:root[data-design=apple][data-mode=light] {
+  color-scheme: light;
+  --fg1: #1d1d1f; --fg2: rgba(60,60,67,0.85); --fg3: rgba(60,60,67,0.6);
+  --brand: #007aff; --brand-bg: #007aff; --brand-bg-hover: #1a85ff; --brand-bg-pressed: #0062cc; --focus-ring: rgba(0,122,255,0.35);
+  --bg-base: #f5f5f7; --bg-layer: #ffffff;
+  --control: #ffffff; --control-hover: #f3f3f3; --control-pressed: #e6e6e6; --stroke: rgba(0,0,0,0.12); --stroke-subtle: rgba(0,0,0,0.08);
+  --input-border: rgba(0,0,0,0.15); --subtle-hover: rgba(0,0,0,0.06);
+  --warn-bg: #fff4d6; --warn-stroke: #f0dea6;
+}
+
+/* ───────── Fluent 2 ───────── */
+:root[data-design=fluent] {
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif;
+  --radius: 4px;
+}
+:root[data-design=fluent][data-mode=dark] {
+  color-scheme: dark;
+  --fg1: #ffffff; --fg2: #d6d6d6; --fg3: #adadad;
+  --brand: #479ef5; --brand-bg: #115ea3; --brand-bg-hover: #0f6cbd; --brand-bg-pressed: #0c3b5e; --focus-ring: transparent;
+  --bg-base: #202020; --bg-layer: #272727;
+  --control: #2d2d2d; --control-hover: #323232; --control-pressed: #272727; --stroke: #3d3d3d; --stroke-subtle: #2e2e2e;
+  --input-border: #3d3d3d; --input-underline: #8a8a8a; --subtle-hover: rgba(255,255,255,0.06);
+  --warn-bg: #433519; --warn-stroke: #5c4a22;
+}
+:root[data-design=fluent][data-mode=light] {
+  color-scheme: light;
+  --fg1: #242424; --fg2: #424242; --fg3: #616161;
+  --brand: #0f6cbd; --brand-bg: #0f6cbd; --brand-bg-hover: #115ea3; --brand-bg-pressed: #0c3b5e; --focus-ring: transparent;
+  --bg-base: #f3f3f3; --bg-layer: #ffffff;
+  --control: #ffffff; --control-hover: #f5f5f5; --control-pressed: #e0e0e0; --stroke: #d1d1d1; --stroke-subtle: #e0e0e0;
+  --input-border: #d1d1d1; --input-underline: #616161; --subtle-hover: rgba(0,0,0,0.05);
+  --warn-bg: #fff4ce; --warn-stroke: #f2e2a6;
+}
+
+/* ───────── Material 3 ───────── */
+:root[data-design=material] {
+  --font: "Google Sans", Roboto, "Noto Sans TC", system-ui, -apple-system, "PingFang TC", sans-serif;
+  --radius: 20px;
+}
+:root[data-design=material][data-mode=dark] {
+  color-scheme: dark;
+  --fg1: #e6e0e9; --fg2: #cac4d0; --fg3: #938f99;
+  --brand: #d0bcff; --brand-bg: #d0bcff; --brand-fg: #381e72; --brand-bg-hover: #dccbff; --brand-bg-pressed: #c4abff; --focus-ring: transparent;
+  --bg-base: #211f26; --bg-layer: #2b2930;
+  --control: #4a4458; --control-fg: #e8def8; --control-hover: #554f64; --control-pressed: #5e586e; --stroke: transparent; --stroke-subtle: #49454f;
+  --input-border: #938f99; --subtle-hover: rgba(230,224,233,0.08);
+  --warn-bg: #4a3c1a; --warn-stroke: #5e4c22;
+}
+:root[data-design=material][data-mode=light] {
+  color-scheme: light;
+  --fg1: #1d1b20; --fg2: #49454f; --fg3: #79747e;
+  --brand: #6750a4; --brand-bg: #6750a4; --brand-fg: #ffffff; --brand-bg-hover: #7965af; --brand-bg-pressed: #5a4596; --focus-ring: transparent;
+  --bg-base: #f3edf7; --bg-layer: #fef7ff;
+  --control: #e8def8; --control-fg: #1d192b; --control-hover: #ddd2ee; --control-pressed: #d3c8e4; --stroke: transparent; --stroke-subtle: #cac4d0;
+  --input-border: #79747e; --subtle-hover: rgba(29,27,32,0.08);
+  --warn-bg: #fff1d6; --warn-stroke: #efdcae;
+}
+
+/* ───────── Carbon ───────── */
+:root[data-design=carbon] {
+  --font: "IBM Plex Sans", "Helvetica Neue", Arial, system-ui, "PingFang TC", "Microsoft JhengHei", sans-serif;
+  --radius: 0px;
+}
+:root[data-design=carbon][data-mode=dark] {
+  color-scheme: dark;
+  --fg1: #f4f4f4; --fg2: #c6c6c6; --fg3: #8d8d8d;
+  --brand: #78a9ff; --brand-bg: #0f62fe; --brand-bg-hover: #0050e6; --brand-bg-pressed: #002d9c; --focus-ring: #ffffff;
+  --bg-base: #161616; --bg-layer: #262626;
+  --control: #393939; --control-hover: #474747; --control-pressed: #6f6f6f; --stroke: transparent; --stroke-subtle: #393939;
+  --input-border: transparent; --input-underline: #6f6f6f; --subtle-hover: rgba(141,141,141,0.16);
+  --warn-bg: #3d3523; --warn-stroke: #f1c21b;
+}
+:root[data-design=carbon][data-mode=light] {
+  color-scheme: light;
+  --fg1: #161616; --fg2: #525252; --fg3: #6f6f6f;
+  --brand: #0f62fe; --brand-bg: #0f62fe; --brand-bg-hover: #0050e6; --brand-bg-pressed: #002d9c; --focus-ring: #0f62fe;
+  --bg-base: #ffffff; --bg-layer: #f4f4f4;
+  --control: #e0e0e0; --control-hover: #d1d1d1; --control-pressed: #c6c6c6; --stroke: transparent; --stroke-subtle: #e0e0e0;
+  --input-border: transparent; --input-underline: #8d8d8d; --subtle-hover: rgba(141,141,141,0.12);
+  --warn-bg: #fcf4d6; --warn-stroke: #f1c21b;
+}
+
+/* ───────── 共用 ───────── */
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
-body {
-  font-family: -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
-  font-size: 15px; color: #1d2230; background: #f6f7fb;
-}
+body { font-family: var(--font); font-size: 14px; line-height: 20px; color: var(--fg1); background: var(--bg-base); }
+:root[data-design=apple] body { font-size: 13px; line-height: 18px; }
+
+/* 按鈕：一般／primary（強調色）／subtle（透明） */
 button {
-  font: inherit; border: 0; border-radius: 10px; padding: 8px 14px; cursor: pointer;
-  background: #e7eaf3; color: #1d2230;
+  font: inherit; min-height: 28px; padding: 4px 12px; cursor: pointer;
+  border: 1px solid var(--stroke); border-radius: var(--radius); background: var(--control); color: var(--fg1);
 }
-button:hover { background: #dbe0ee; }
-button.primary { background: #4f7cff; color: #fff; }
-button.primary:hover { background: #3f6cf0; }
-.bar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: #eef0f7; border-bottom: 1px solid #e0e4ef; }
+:root[data-design=fluent] button { font-weight: 600; min-height: 32px; padding: 5px 12px; }
+:root[data-design=apple][data-mode=light] button { box-shadow: 0 1px 1px rgba(0,0,0,0.08); }
+button:hover { background: var(--control-hover); }
+button:active { background: var(--control-pressed); }
+button.primary { background: var(--brand-bg); border-color: transparent; color: #fff; }
+button.primary:hover { background: var(--brand-bg-hover); }
+button.primary:active { background: var(--brand-bg-pressed); }
+button.subtle { background: transparent; border-color: transparent; box-shadow: none; }
+/* Material 3：膠囊形；一般按鈕是色調（tonal）按鈕 */
+:root[data-design=material] button { min-height: 40px; padding: 8px 20px; border: 0; font-weight: 500; color: var(--control-fg); }
+:root[data-design=material] button.primary { color: var(--brand-fg); }
+:root[data-design=material] button.subtle { color: var(--brand); }
+/* Carbon：方角、比較高，文字靠左 */
+:root[data-design=carbon] button { min-height: 40px; padding: 0 16px; border: 0; font-weight: 400; text-align: left; }
+:root[data-design=carbon] button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+button.subtle:hover { background: var(--subtle-hover); }
+button:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+
+/* 輸入框：Apple 是外圈光暈、Fluent 是下框線變成品牌色 */
+input[type=text], input:not([type]), textarea {
+  font: inherit; color: var(--fg1); background: var(--bg-layer);
+  border: 1px solid var(--input-border); border-radius: var(--radius);
+}
+input:focus, textarea:focus { outline: none; }
+:root[data-design=apple] input:focus, :root[data-design=apple] textarea:focus { box-shadow: 0 0 0 3px var(--focus-ring); border-color: var(--brand); }
+:root[data-design=fluent] input[type=text], :root[data-design=fluent] input:not([type]) { border-bottom-color: var(--input-underline); }
+:root[data-design=fluent] input:focus { border-bottom: 2px solid var(--brand); }
+/* Material 3：外框輸入框，焦點時框線 2 px 的主色 */
+:root[data-design=material] input[type=text], :root[data-design=material] input:not([type]) { border-radius: 4px; background: transparent; }
+:root[data-design=material] input:focus { border: 2px solid var(--brand); }
+/* Carbon：只有下框線，焦點時整圈 2 px 的藍色 */
+:root[data-design=carbon] input[type=text], :root[data-design=carbon] input:not([type]) { background: var(--bg-layer); border: 0; border-bottom: 1px solid var(--input-underline); }
+:root[data-design=carbon] input:focus { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+input[type=range] { accent-color: var(--brand); }
+
+/* 工具列 */
+.bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--bg-base); border-bottom: 1px solid var(--stroke-subtle); }
 .grow { flex: 1; }
-.muted { color: #7a8299; font-size: 13px; }
+.muted { color: var(--fg3); font-size: 12px; line-height: 16px; }
+
+/* 捲軸（細） */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--fg1) 28%, transparent); border-radius: 5px; border: 3px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-track { background: transparent; }

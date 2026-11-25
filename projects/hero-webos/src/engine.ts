@@ -20,7 +20,7 @@ import { AudioPlugin } from '@engine/audio';
 import { UIPlugin } from '@engine/ui2d';
 import { InputPlugin } from '@engine/input';
 // 預設關閉的外掛：取消註解時連同下面安裝的那一行
-// import { ShaderPlugin } from '@engine/shaders';
+import { ShaderPlugin } from '@engine/shaders';
 import { PostProcessingPlugin } from '@engine/postfx';
 // import { Text3DPlugin } from '@engine/text3d';
 // import { PhysicsPlugin } from '@engine/physics';
@@ -41,8 +41,9 @@ function use<T extends Plugin>(plugin: T): T {
 /** 實體、元件、系統：ecs.each(…)、ecs.addSystem(…) */
 export const ecs = use(new EcsPlugin());
 /** 自訂著色器（溶解、全像投影…）：shaders.define(…) */
-// export const shaderPlugin = use(new ShaderPlugin());
-// export const shaders = shaderPlugin.library;
+// 桌布的流動漸層（src/wallpaper.ts）
+export const shaderPlugin = use(new ShaderPlugin());
+export const shaders = shaderPlugin.library;
 /** 父子關係、Transform、場景管理 */
 export const scenePlugin = use(new ScenePlugin());
 /** 場景管理：scenes.register(…)、scenes.load('…') */
@@ -55,10 +56,9 @@ export const hierarchy = scenePlugin.hierarchy;
  */
 export const render = use(new RenderPlugin({ background: 0x070912 }));
 /** 後製特效：光暈、暗角、調色（postfx.settings.bloom.strength = 1）。裝了之後畫面會套用色調映射（預設 ACES），色調會和沒裝時不同 */
-// 泛光做桌布光球的光暈：門檻 0（每種顏色都一樣發光）；毛玻璃、網頁的洞在有後製時也正常
-export const postfx = use(
-  new PostProcessingPlugin({ bloom: { enabled: true, strength: 0.9, radius: 0.95, threshold: 0 } }),
-);
+// 不開任何效果，只用它的繪製路徑：最後輸出時順便疊上介面（少一次全螢幕的合成，Safari 從約 36 幀回到 60 幀）。
+// 桌布的顏色已經是最後的顏色，不做色調映射
+export const postfx = use(new PostProcessingPlugin({ toneMapping: 'none' }));
 /** 資源載入：模型（Model 元件）、貼圖、音效檔 */
 export const assetPlugin = use(new AssetPlugin());
 /** 資源管理：assets.load('models/tree.glb')、assets.get(…) */
@@ -89,7 +89,8 @@ export const audio = audioPlugin.audio;
 /** 3D 空間裡的網頁（WebPanel3D 元件：iframe 或 HTML；網頁層在畫布下面，畫布挖洞露出網頁） */
 // export const web3d = use(new Web3DPlugin());
 /** 2D 介面（public/ui 的介面檔） */
-export const uiPlugin = use(await UIPlugin.create({ scene: 'ui/desktop.xml' }));
+// 介面檔（ui/desktop.xml）由 main.ts 在套用主題的樣式之後才載入（介面檔只有結構，外觀來自 src/theme.ts）
+export const uiPlugin = use(await UIPlugin.create());
 /** 介面：ui.setHandlers({ … })、ui.get<UILabel>('id')、ui.toast(…) */
 export const ui = uiPlugin.ui;
 /** 鍵盤、滑鼠、手把、觸控（放在最後：指標座標以畫布為準，點到介面的不會傳給遊戲） */

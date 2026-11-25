@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- 扁平風格：純色、沒有漸層與陰影 -->
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="#8A63F5"/>
+  <path d="M64 26c-21 0-38 15-38 34 0 18 15 31 30 31 6 0 7-4 6-8-1-5 2-9 8-9h9c12 0 21-8 21-19 0-16-16-29-36-29z" fill="#FFFFFF"/>
+  <circle cx="46" cy="56" r="7" fill="#FF5A6E"/>
+  <circle cx="58" cy="40" r="7" fill="#FFB43C"/>
+  <circle cx="76" cy="40" r="7" fill="#2FCB7E"/>
+  <circle cx="88" cy="56" r="7" fill="#3E8BFF"/>
+</svg>

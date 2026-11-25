@@ -6,8 +6,8 @@ import type { EcsPlugin, World } from '../ecs';
 import type { RenderPlugin } from '../render/RenderPlugin';
 import type { ScreenFader, UIRenderer } from './CanvasRenderer';
 import { UI2D, type UI2DOptions } from './UI2D';
-import { UIPainter, type Context2D } from './UIPainter';
-import { UIScrollView, type UICanvasLayers, type UIElement } from './elements';
+import { UIPainter, parseShadow, type Context2D } from './UIPainter';
+import { UIScrollView, type Rect, type UICanvasLayers, type UIElement } from './elements';
 import { num } from './draw';
 import { UICanvas } from './widgets/canvas';
 import type { UIWeb } from './widgets/web';
@@ -86,6 +86,13 @@ function nullContext(): Context2D {
   }) as unknown as Context2D;
 }
 
+/** 元件還在這棵介面樹裡嗎 */
+function isInTree(el: UIElement, root: UIElement): boolean {
+  let p: UIElement | null = el;
+  while (p.parent) p = p.parent;
+  return p === root;
+}
+
 /** 畫布分層的四邊形（所有畫布共用一個平面） */
 const LAYER_PLANE = new THREE.PlaneGeometry(1, 1);
 
@@ -123,7 +130,7 @@ function createLayerMesh(texture: THREE.Texture, encoded: boolean): CanvasLayerM
   const mesh = new THREE.Mesh(LAYER_PLANE, material) as unknown as CanvasLayerMesh;
   mesh.userData = { size, radius, scale, opacity };
   mesh.frustumCulled = false;
-  mesh.renderOrder = 1; // 介面之上
+  mesh.renderOrder = 100000; // 介面（含分層繪製的每一層）之上
   return mesh;
 }
 
@@ -131,6 +138,129 @@ function createLayerMesh(texture: THREE.Texture, encoded: boolean): CanvasLayerM
 export interface UIPluginOptions extends Omit<UI2DOptions, 'container' | 'renderer'> {
   /** 建立時就載入的介面檔 */
   scene?: string;
+}
+
+/** 介面圖層的四邊形的著色器參數 */
+interface UILayerUniforms {
+  /** 透明度（圖層元件與上層的 opacity、alpha） */
+  opacity: { value: number };
+  /** 這一層最後畫的東西的繪製順序（比它晚畫的網頁的位置，這一層不顯示） */
+  order: { value: number };
+  /** 1：這一層包含在毛玻璃的模糊裡，比它晚畫的毛玻璃下面不顯示（只看得到模糊過的） */
+  underGlass: { value: number };
+}
+
+/**
+ * 介面圖層的材質：畫布貼圖 × 透明度；比這一層晚畫的網頁（畫面上的洞）的位置變透明
+ * （整張畫在一起時，網頁元件會清掉它下面畫的東西；分層之後下面的圖層要在這裡挖掉）
+ */
+function createUILayerMaterial(
+  texture: THREE.Texture,
+  render3d: RenderPlugin,
+): { material: THREE.Material; uniforms: UILayerUniforms } {
+  const { float, texture: textureNode, uniform, vec4 } = tsl;
+  const opacity = uniform(1);
+  const order = uniform(1e9);
+  const underGlass = uniform(1);
+  const c = textureNode(texture);
+  const { max } = tsl;
+  const cover = max(render3d.screenHoleCoverAbove(order), render3d.screenGlassCoverAbove(order).mul(underGlass));
+  const material = new MeshBasicNodeMaterial({ transparent: true, depthTest: false, depthWrite: false });
+  material.toneMapped = false;
+  material.colorNode = vec4(c.rgb, c.a.mul(opacity).mul(float(1).sub(cover)));
+  return {
+    material,
+    uniforms: {
+      opacity: opacity as unknown as { value: number },
+      order: order as unknown as { value: number },
+      underGlass: underGlass as unknown as { value: number },
+    },
+  };
+}
+
+/** 圖層陰影的著色器參數 */
+interface ShadowUniforms {
+  /** 四邊形的大小（介面像素，沒有縮放前） */
+  size: { value: THREE.Vector2 };
+  /** 陰影的矩形：中心相對四邊形中心的位移、半寬半高 */
+  rect: { value: THREE.Vector4 };
+  /** 圓角、模糊 */
+  shape: { value: THREE.Vector2 };
+  /** 顏色（線性）與透明度 */
+  color: { value: THREE.Vector4 };
+  opacity: { value: number };
+  order: { value: number };
+}
+
+/**
+ * 圖層的陰影（GPU 畫）：圓角矩形的距離場，邊緣柔化成模糊的樣子。
+ * 和 2D 畫布的 shadowBlur 一樣：模糊 b 的陰影從邊緣往內外各 b 漸變。網頁、毛玻璃的遮擋和圖層一樣
+ */
+function createShadowMaterial(render3d: RenderPlugin): { material: THREE.Material; uniforms: ShadowUniforms } {
+  const { abs, clamp, float, length, max, min, smoothstep, uniform, uv, vec2, vec4 } = tsl;
+  const size = uniform(new THREE.Vector2(1, 1));
+  const rect = uniform(new THREE.Vector4());
+  const shape = uniform(new THREE.Vector2());
+  const color = uniform(new THREE.Vector4(0, 0, 0, 0.4));
+  const opacity = uniform(1);
+  const order = uniform(1e9);
+  // 四邊形裡的像素位置（左上原點）→ 相對陰影矩形中心
+  const p = vec2(uv().x, uv().y.oneMinus()).mul(size).sub(size.mul(0.5)).sub(rect.xy);
+  const q = abs(p).sub(rect.zw).add(shape.x);
+  const d = length(max(q, 0))
+    .add(min(max(q.x, q.y), 0))
+    .sub(shape.x);
+  const blur = max(shape.y, float(0.5));
+  const a = float(1).sub(smoothstep(blur.negate(), blur, d));
+  const cover = max(render3d.screenHoleCoverAbove(order), render3d.screenGlassCoverAbove(order));
+  const material = new MeshBasicNodeMaterial({ transparent: true, depthTest: false, depthWrite: false });
+  material.toneMapped = false;
+  material.colorNode = vec4(color.xyz, clamp(a.mul(color.w).mul(opacity).mul(float(1).sub(cover)), 0, 1));
+  return {
+    material,
+    uniforms: {
+      size: size as unknown as ShadowUniforms['size'],
+      rect: rect as unknown as ShadowUniforms['rect'],
+      shape: shape as unknown as ShadowUniforms['shape'],
+      color: color as unknown as ShadowUniforms['color'],
+      opacity: opacity as unknown as ShadowUniforms['opacity'],
+      order: order as unknown as ShadowUniforms['order'],
+    },
+  };
+}
+
+const _shadowColor = new THREE.Color();
+
+/** 是不是分層繪製的元件（layer="true"） */
+function isLayerElement(el: UIElement): boolean {
+  const v = el.attrs.layer;
+  return v !== undefined && v !== 'false' && v !== '0';
+}
+
+/** 圖層的畫布大小以這個大小（CSS 像素）為單位往上取：改變大小時不用每次重新配置 */
+const LAYER_STEP = 64;
+
+/** 一個介面圖層：layer="true" 的元件，或兩個圖層之間的其他介面（自己的畫布、貼圖與四邊形） */
+interface UILayerTarget {
+  target: UITextureRenderer;
+  mesh: THREE.Mesh;
+  uniforms: UILayerUniforms;
+  /** 還沒處理的重畫範圍（隱藏中累積；畫布自己的 CSS 像素）：undefined 沒有、null 整張 */
+  pending: Rect[] | null | undefined;
+  /** 圖層元件上次畫的大小（改變時整張重畫） */
+  size?: { width: number; height: number; margin: number };
+  /** 畫布的大小（CSS 像素，往上取到 LAYER_STEP 的倍數） */
+  alloc?: { width: number; height: number };
+  /** 貼圖在畫面上的範圍與透明度（毛玻璃逐層模糊用） */
+  screen?: { x: number; y: number; width: number; height: number; opacity: number };
+  /** 圖層的陰影（GPU 畫；元件有 shadow 屬性時才有） */
+  shadow?: { mesh: THREE.Mesh; uniforms: ShadowUniforms };
+}
+
+/** 這次繪製的分層：圖層元件與它們之間的介面（依繪製順序） */
+interface LayerPlan {
+  layers: { el: UIElement; opacity: number; minOrder: number; maxOrder: number }[];
+  segments: { members: UIElement[]; visible: boolean; maxOrder: number }[];
 }
 
 /**
@@ -149,6 +279,20 @@ class EngineUIRenderer implements UIRenderer {
   private readonly layers = new Map<UICanvas, CanvasLayerMesh>();
   /** 檢查畫布上面有沒有東西用（只走訪、不畫） */
   private readonly probe = new UIPainter(() => undefined);
+  /** 支援分層繪製（layer="true" 的元件畫在自己的貼圖上） */
+  readonly layered = true;
+  /** 分層繪製用的繪圖器 */
+  private painter: UIPainter | null = null;
+  /** 分層繪製：圖層元件 → 它的貼圖與四邊形 */
+  private readonly uiLayers = new Map<UIElement, UILayerTarget>();
+  /** 分層繪製：圖層之間的介面用的貼圖（另外還有原本的 target 與 quad） */
+  private readonly segmentPool: UILayerTarget[] = [];
+  /** 原本的 target 與 quad（分層時當作其中一段；材質換成會挖掉網頁位置的） */
+  private main: UILayerTarget | null = null;
+  private plainMain: THREE.Material | null = null;
+  /** 圖層之間的元件上次畫在哪一張貼圖（換到別張時兩張都整張重畫） */
+  private memberOf = new WeakMap<UIElement, UILayerTarget>();
+  private readonly render3d: RenderPlugin;
   private readonly probeCtx = nullContext();
   /**
    * 畫布分層：UICanvas 的內容用它自己的貼圖疊在介面上，畫圖時介面不用重畫、不用上傳。
@@ -157,6 +301,7 @@ class EngineUIRenderer implements UIRenderer {
   readonly canvasLayers: UICanvasLayers;
 
   constructor(render3d: RenderPlugin) {
+    this.render3d = render3d;
     this.canvasLayers = {
       isLayered: (el) => this.layers.has(el as UICanvas),
       // 畫布的貼圖已經標記要更新；遊戲暫停時主迴圈不會繪製：補畫一次
@@ -204,11 +349,416 @@ class EngineUIRenderer implements UIRenderer {
   attach(ui: UI2D): void {
     this.ui = ui;
     this.target.attach(ui);
+    this.painter = new UIPainter((url) => ui.imageSource(url));
   }
 
   render(): void {
     this.updateLayers();
-    this.target.render();
+    const ui = this.ui;
+    const plan = ui?.root ? this.planLayers(ui.root) : null;
+    if (!ui || !plan || (plan.layers.length === 0 && this.uiLayers.size === 0)) {
+      if (this.main) this.leaveLayered();
+      this.target.render();
+      return;
+    }
+    this.renderLayered(ui, plan);
+  }
+
+  // ───────── 分層繪製 ─────────
+
+  /**
+   * 依繪製順序找出圖層元件，和它們之間的其他介面。繪製順序的編號和 walkVisible 一樣（網頁、毛玻璃比較順序用）
+   */
+  private planLayers(root: UIElement): LayerPlan {
+    const plan: LayerPlan = { layers: [], segments: [] };
+    let order = 0;
+    let members: UIElement[] = [];
+    let visible = false;
+    const endSegment = (maxOrder: number) => {
+      plan.segments.push({ members, visible, maxOrder });
+      members = [];
+      visible = false;
+    };
+    // 圖層裡的元件只要編號（和 walkVisible 一樣：看得到、透明度大於 0 的才算）
+    const count = (el: UIElement, opacity: number): void => {
+      if (!el.visible) return;
+      const o = opacity * (el.attrs.opacity !== undefined ? num(el.attrs.opacity, 1) : 1) * Math.max(0, el.alpha);
+      if (o <= 0.001) return;
+      order++;
+      for (const c of el.children) count(c, o);
+    };
+    // 圖層之間的元件：隱藏的也記進內容（顯示、隱藏時排版的比對會標記重畫；換段落時才整段重畫）
+    const visit = (el: UIElement, opacity: number, inScroll: boolean, shown: boolean): void => {
+      const isShown = shown && el.visible;
+      const o = opacity * (el.attrs.opacity !== undefined ? num(el.attrs.opacity, 1) : 1) * Math.max(0, el.alpha);
+      if (!inScroll && isLayerElement(el)) {
+        if (!isShown) return;
+        endSegment(order - 1);
+        const start = order;
+        count(el, opacity);
+        plan.layers.push({ el, opacity: Math.max(0, o), minOrder: start, maxOrder: Math.max(start, order - 1) });
+        return;
+      }
+      members.push(el);
+      const counted = isShown && o > 0.001;
+      if (counted) {
+        order++;
+        visible = true;
+      }
+      const scroll = inScroll || el instanceof UIScrollView;
+      for (const c of el.children) visit(c, counted ? o : 0, scroll, counted);
+    };
+    visit(root, 1, false, true);
+    endSegment(1e9);
+    return plan;
+  }
+
+  /** 圖層的畫布往外多留的邊界（陰影、框線；CSS 像素） */
+  private marginOf(el: UIElement): number {
+    // 圖層本身的陰影由 GPU 畫（不佔貼圖）：只留框線、反鋸齒的空間
+    return Math.ceil(4 + num((el.attrs.border ?? '0').split(/\s+/)[0], 0));
+  }
+
+  /** 建立一個圖層的貼圖與四邊形 */
+  private createTarget(): UILayerTarget {
+    const render3d = this.render3d;
+    const target = new UITextureRenderer(undefined, () =>
+      render3d.gpuApi ? (render3d.renderer as unknown as UITextureCopier) : null,
+    );
+    const { material, uniforms } = createUILayerMaterial(target.texture, render3d);
+    const mesh = new THREE.Mesh(LAYER_PLANE, material);
+    mesh.frustumCulled = false;
+    this.scene.add(mesh);
+    return { target, mesh, uniforms, pending: null };
+  }
+
+  /** 這次顯示的圖層（每次 3D 繪製前更新它們的位置） */
+  private placed: UIElement[] = [];
+
+  /**
+   * 擺放圖層的四邊形：以元件中心縮放（scale），整張畫布對應到畫面上的範圍；透明度
+   * @param el 圖層元件
+   * @param t 它的貼圖與四邊形
+   * @param opacity 透明度（含上層的）
+   */
+  /** 毛玻璃逐層模糊：依繪製順序的貼圖與它最後畫的東西的順序 */
+  private backdropOrder: { target: UILayerTarget; order: number }[] = [];
+
+  /** 把每一層目前的位置交給繪製外掛（毛玻璃逐層模糊） */
+  private pushBackdrop(): void {
+    this.render3d.setBackdropLayers(
+      this.backdropOrder.map(({ target: t, order }) => ({
+        texture: t.target.texture,
+        x: t.screen?.x ?? 0,
+        y: t.screen?.y ?? 0,
+        width: t.screen?.width ?? 1,
+        height: t.screen?.height ?? 1,
+        opacity: t.mesh.visible ? (t.screen?.opacity ?? 1) : 0,
+        order,
+      })),
+    );
+  }
+
+  private place(el: UIElement, t: UILayerTarget, opacity: number): void {
+    const ui = this.ui;
+    if (!ui || !t.size || !t.alloc) return;
+    const { width, height } = ui.size;
+    const r = el.absoluteRect;
+    const m = t.size.margin;
+    const aw = t.alloc.width;
+    const ah = t.alloc.height;
+    const sc = Math.max(0, el.scale);
+    const cx = r.x + r.width / 2;
+    const cy = r.y + r.height / 2;
+    const qx = cx + (r.x - m + aw / 2 - cx) * sc;
+    const qy = cy + (r.y - m + ah / 2 - cy) * sc;
+    t.mesh.scale.set(((aw * sc) / width) * 2, ((ah * sc) / height) * 2, 1);
+    t.mesh.position.set((qx / width) * 2 - 1, 1 - (qy / height) * 2, 0);
+    t.mesh.visible = opacity > 0.001 && sc > 0;
+    t.uniforms.opacity.value = Math.min(1, opacity);
+    t.screen = {
+      x: qx - (aw * sc) / 2,
+      y: qy - (ah * sc) / 2,
+      width: aw * sc,
+      height: ah * sc,
+      opacity: Math.min(1, opacity),
+    };
+    this.placeShadow(el, t, r, sc, opacity);
+  }
+
+  /** 圖層的陰影：四邊形蓋住陰影的範圍（元件的範圍往外擴模糊的兩倍＋位移），跟著元件縮放 */
+  private placeShadow(
+    el: UIElement,
+    t: UILayerTarget,
+    r: { x: number; y: number; width: number; height: number },
+    sc: number,
+    opacity: number,
+  ): void {
+    const sh = parseShadow(el.attrs.shadow);
+    if (!sh || sh.blur + Math.abs(sh.x) + Math.abs(sh.y) <= 0) {
+      if (t.shadow) t.shadow.mesh.visible = false;
+      return;
+    }
+    if (!t.shadow) {
+      const { material, uniforms } = createShadowMaterial(this.render3d);
+      const mesh = new THREE.Mesh(LAYER_PLANE, material);
+      mesh.frustumCulled = false;
+      mesh.renderOrder = t.mesh.renderOrder - 1;
+      this.scene.add(mesh);
+      t.shadow = { mesh, uniforms };
+    }
+    const { width, height } = this.ui!.size;
+    const e = sh.blur * 2 + Math.max(Math.abs(sh.x), Math.abs(sh.y)) + 2;
+    const w = r.width + e * 2;
+    const h = r.height + e * 2;
+    const cx = r.x + r.width / 2;
+    const cy = r.y + r.height / 2;
+    const m = t.shadow.mesh;
+    m.scale.set(((w * sc) / width) * 2, ((h * sc) / height) * 2, 1);
+    m.position.set((cx / width) * 2 - 1, 1 - (cy / height) * 2, 0);
+    m.visible = t.mesh.visible;
+    const u = t.shadow.uniforms;
+    u.size.value.set(w, h);
+    u.rect.value.set(sh.x, sh.y, r.width / 2, r.height / 2);
+    u.shape.value.set(Math.min(num(el.attrs.radius, 0), r.width / 2, r.height / 2), sh.blur);
+    // 顏色：rgba(...) 的透明度另外取出
+    const m4 = /rgba?\(([^)]+)\)/.exec(sh.color);
+    const parts = m4 ? m4[1].split(',').map((v) => v.trim()) : null;
+    const alpha = parts && parts.length > 3 ? Number.parseFloat(parts[3]) : 1;
+    _shadowColor.setStyle(parts ? `rgb(${parts.slice(0, 3).join(',')})` : sh.color);
+    u.color.value.set(_shadowColor.r, _shadowColor.g, _shadowColor.b, Number.isFinite(alpha) ? alpha : 1);
+    u.opacity.value = Math.min(1, opacity);
+  }
+
+  /**
+   * 每次 3D 繪製前：圖層跟著元件目前的位置、縮放、透明度（和毛玻璃、網頁同一時間更新，動畫中不會差一幀）。
+   * 大小改變的等下次重畫再處理
+   */
+  syncLayers(): void {
+    for (const el of this.placed) {
+      const t = this.uiLayers.get(el);
+      if (!t?.size || el.isDestroyed || !el.visible) continue;
+      const r = el.absoluteRect;
+      if (r.width !== t.size.width || r.height !== t.size.height) continue;
+      let o = 1;
+      for (let p: UIElement | null = el; p; p = p.parent)
+        o *= (p.attrs.opacity !== undefined ? num(p.attrs.opacity, 1) : 1) * Math.max(0, p.alpha);
+      this.place(el, t, o);
+    }
+    if (this.backdropOrder.length) this.pushBackdrop();
+  }
+
+  private disposeTarget(t: UILayerTarget): void {
+    if (t.shadow) {
+      this.scene.remove(t.shadow.mesh);
+      (t.shadow.mesh.material as THREE.Material).dispose();
+    }
+    this.scene.remove(t.mesh);
+    (t.mesh.material as THREE.Material).dispose();
+    t.target.dispose();
+  }
+
+  /** 不再有圖層：換回原本的材質，整張重畫（原本在圖層裡的東西要畫回來） */
+  private leaveLayered(): void {
+    this.backdropOrder = [];
+    this.render3d.setBackdropLayers([]);
+    if (this.plainMain) this.quad.material = this.plainMain;
+    (this.main?.mesh.material as THREE.Material | undefined)?.dispose();
+    this.main = null;
+    this.memberOf = new WeakMap();
+    for (const t of this.segmentPool) this.disposeTarget(t);
+    this.segmentPool.length = 0;
+    this.quad.renderOrder = 0;
+    this.target.markDirty();
+  }
+
+  private renderLayered(ui: UI2D, plan: LayerPlan): void {
+    const root = ui.root!;
+    const painter = this.painter!;
+    const { width, height } = ui.size;
+    const pr = ui.pixelRatio;
+    // 圖層的重畫範圍要先取（整張重畫時是 null）
+    const layerDamage = ui.consumeLayerDamage();
+    const regions = ui.consumeDamage();
+    const state = ui.paintState;
+    const isLayer = new Set(plan.layers.map((l) => l.el));
+    const skip = (el: UIElement) => isLayer.has(el);
+    if (!this.main) {
+      this.plainMain = this.quad.material as THREE.Material;
+      const { material, uniforms } = createUILayerMaterial(this.target.texture, this.render3d);
+      this.quad.material = material;
+      this.main = { target: this.target, mesh: this.quad, uniforms, pending: undefined };
+      this.target.markDirty();
+    }
+    let changed = false;
+
+    // 圖層之間的介面：每一段用一張全螢幕的貼圖。依裡面的元件找回上次用的那張（換順序時不用重畫）
+    const n = plan.layers.length;
+    const pool = [this.main, ...this.segmentPool];
+    const claimed = new Set<UILayerTarget>();
+    const assigned = plan.segments.map((seg) => {
+      if (!seg.visible) return null;
+      for (const el of seg.members) {
+        const t = this.memberOf.get(el);
+        if (t && pool.includes(t) && !claimed.has(t)) {
+          claimed.add(t);
+          return t;
+        }
+      }
+      return null;
+    });
+    const full = new Set<UILayerTarget>();
+    plan.segments.forEach((seg, k) => {
+      if (!seg.visible || assigned[k]) return;
+      let t = pool.find((p) => !claimed.has(p));
+      if (!t) {
+        t = this.createTarget();
+        this.segmentPool.push(t);
+        pool.push(t);
+      }
+      claimed.add(t);
+      assigned[k] = t;
+    });
+    // 元件換到別張貼圖：兩張都整張重畫
+    plan.segments.forEach((seg, k) => {
+      const t = assigned[k];
+      if (!t) return;
+      for (const el of seg.members) {
+        const old = this.memberOf.get(el);
+        if (old !== t) {
+          if (old) {
+            full.add(t);
+            full.add(old);
+          }
+          this.memberOf.set(el, t);
+        }
+      }
+    });
+    plan.segments.forEach((seg, k) => {
+      const t = assigned[k];
+      if (!t) return;
+      const paintState = {
+        ...state,
+        skip,
+        paintAfter: plan.layers[k - 1]?.el ?? null,
+        paintBefore: plan.layers[k]?.el ?? null,
+        noOverlays: k < n,
+      };
+      const paint = (ctx: Context2D, r?: Rect) => painter.paint(ctx, root, width, height, pr, paintState, r);
+      if (t.target.draw(width, height, pr, full.has(t) ? null : regions, paint)) changed = true;
+      if (t !== this.main) {
+        t.mesh.scale.set(2, 2, 1);
+        t.mesh.position.set(0, 0, 0);
+      }
+      t.mesh.renderOrder = 3 * k;
+      t.mesh.visible = true;
+      t.uniforms.order.value = seg.maxOrder;
+      t.uniforms.opacity.value = 1;
+    });
+    // 毛玻璃逐層模糊：每一層在比它晚畫的毛玻璃下面不顯示，只看得到模糊過的（材質預設就是這樣）
+    // 沒用到的：原本的那張隱藏（內容保留），其他的釋放
+    for (const t of pool) {
+      if (claimed.has(t)) continue;
+      if (t === this.main) {
+        t.mesh.visible = false;
+        t.target.markDirty();
+      } else {
+        this.disposeTarget(t);
+        this.segmentPool.splice(this.segmentPool.indexOf(t), 1);
+      }
+    }
+
+    // 圖層：累積重畫範圍（隱藏中的也累積，顯示時再畫）
+    const addPending = (t: UILayerTarget, list: Rect[] | null | undefined, margin: number) => {
+      if (list === undefined || t.pending === null) return;
+      if (list === null) {
+        t.pending = null;
+        return;
+      }
+      t.pending = [...(t.pending ?? []), ...list.map((r) => ({ ...r, x: r.x + margin, y: r.y + margin }))];
+    };
+    for (const [el, t] of this.uiLayers) {
+      if (el.isDestroyed || !isInTree(el, root)) {
+        this.disposeTarget(t);
+        this.uiLayers.delete(el);
+        continue;
+      }
+      if (!isLayer.has(el)) {
+        t.mesh.visible = false;
+        addPending(t, layerDamage ? layerDamage.get(el) : null, t.size?.margin ?? 0);
+      }
+    }
+    plan.layers.forEach((layer, k) => {
+      const el = layer.el;
+      let t = this.uiLayers.get(el);
+      if (!t) {
+        t = this.createTarget();
+        this.uiLayers.set(el, t);
+      }
+      const r = el.absoluteRect;
+      const margin = this.marginOf(el);
+      if (!t.size || t.size.width !== r.width || t.size.height !== r.height || t.size.margin !== margin) {
+        t.size = { width: r.width, height: r.height, margin };
+        t.pending = null;
+      } else addPending(t, layerDamage ? layerDamage.get(el) : null, margin);
+      // 畫布的大小：放得下就沿用（縮放視窗時不用每跨過一格就重新配置 GPU 貼圖）；
+      // 要變大時多留 15%，小到不到七成時才縮小
+      const fit = (need: number, cur: number | undefined) =>
+        cur !== undefined && need <= cur && need >= cur * 0.7
+          ? cur
+          : Math.max(
+              LAYER_STEP,
+              Math.ceil((need * (cur !== undefined && need > cur ? 1.15 : 1)) / LAYER_STEP) * LAYER_STEP,
+            );
+      const aw = fit(r.width + margin * 2, t.alloc?.width);
+      const ah = fit(r.height + margin * 2, t.alloc?.height);
+      const origin = { x: r.x - margin, y: r.y - margin };
+      const paintState = { ...state, subtree: el, origin, noOverlays: true, gpuShadow: true };
+      const pending = t.pending;
+      t.pending = [];
+      // 即時縮放中：先用 1 倍像素比畫（每一步要重畫、上傳的像素少很多），結束時再畫清晰的
+      const lpr = el.liveResize ? Math.min(1, pr) : pr;
+      const drew = t.target.draw(aw, ah, lpr, pending ?? null, (ctx, reg) =>
+        painter.paint(
+          ctx,
+          root,
+          aw,
+          ah,
+          lpr,
+          paintState,
+          reg
+            ? { x: reg.x + origin.x, y: reg.y + origin.y, width: reg.width, height: reg.height }
+            : { x: origin.x, y: origin.y, width: aw, height: ah },
+        ),
+      );
+      if (drew) changed = true;
+      t.alloc = { width: aw, height: ah };
+      t.mesh.renderOrder = 3 * k + 2;
+      t.uniforms.order.value = layer.maxOrder;
+      this.place(el, t, layer.opacity); // 第一次有陰影時在這裡建立
+      if (t.shadow) {
+        t.shadow.mesh.renderOrder = 3 * k + 1;
+        // 陰影在元件自己（之後畫的網頁、毛玻璃）的下面不顯示：只露在元件外面
+        t.shadow.uniforms.order.value = layer.minOrder - 0.5;
+      }
+    });
+    this.placed = plan.layers.map((l) => l.el);
+    // 毛玻璃逐層模糊用：依繪製順序的每一張貼圖
+    this.backdropOrder = [];
+    plan.segments.forEach((seg, k) => {
+      const t = assigned[k];
+      if (t) {
+        t.screen = { x: 0, y: 0, width, height, opacity: 1 };
+        this.backdropOrder.push({ target: t, order: seg.maxOrder });
+      }
+      const layer = plan.layers[k];
+      const lt = layer && this.uiLayers.get(layer.el);
+      if (lt) this.backdropOrder.push({ target: lt, order: layer.maxOrder });
+    });
+    this.pushBackdrop();
+    void changed;
+    // 遊戲暫停時主迴圈不會繪製：補畫一次（移動圖層也要）
+    if (this.render3d.engineState !== 'running') this.render3d.draw();
   }
 
   /**
@@ -225,6 +775,8 @@ class EngineUIRenderer implements UIRenderer {
         if (!el.visible) return;
         const o = opacity * (el.attrs.opacity !== undefined ? num(el.attrs.opacity, 1) : 1) * Math.max(0, el.alpha);
         if (o <= 0.001) return;
+        // 在介面圖層（layer="true"）裡的畫布畫進圖層的貼圖
+        if (!clipped && isLayerElement(el)) clipped = true;
         if (el instanceof UICanvas && !clipped && el.hasContext) {
           const r = el.absoluteRect;
           if (r.width > 0 && r.height > 0 && !this.covered(ui, el, r, width, height))
@@ -279,9 +831,19 @@ class EngineUIRenderer implements UIRenderer {
   dispose(): void {
     for (const mesh of this.layers.values()) (mesh.material as THREE.Material).dispose();
     this.layers.clear();
+    for (const t of this.uiLayers.values()) this.disposeTarget(t);
+    this.uiLayers.clear();
+    for (const t of this.segmentPool) this.disposeTarget(t);
+    this.segmentPool.length = 0;
+    if (this.main) {
+      if (this.plainMain) this.quad.material = this.plainMain;
+      (this.main.mesh.material as THREE.Material).dispose();
+      this.main = null;
+    }
     this.removeOverlay?.();
     this.removeOverlay = null;
     this.fader.dispose();
+    this.render3d.setBackdropLayers([]);
     this.target.dispose();
     this.quad.geometry.dispose();
     (this.quad.material as THREE.Material).dispose();
@@ -327,7 +889,10 @@ export class UIPlugin implements Plugin {
     const render = engine.getPlugin<RenderPlugin>('render')!;
     const ui = this.ui;
     ui.pixelRatio = render.renderer.getPixelRatio();
-    ui.setRenderer(new EngineUIRenderer(render));
+    const uiRenderer = new EngineUIRenderer(render);
+    ui.setRenderer(uiRenderer);
+    // 分層繪製的圖層：每次繪製前跟著元件目前的位置
+    this.cleanup.push(render.onBeforeDraw(() => uiRenderer.syncLayers()));
     ui.resize(render.size.width, render.size.height);
     this.cleanup.push(render.onResize((w, h) => ui.resize(w, h)));
 

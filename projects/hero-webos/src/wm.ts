@@ -3,18 +3,16 @@
  * 以及開著哪些視窗（重新整理後恢復）。視窗都放在介面的 #windows 容器裡，後開的在上面。
  */
 import type { UI2D, UIElement, UIWeb, UIWindow } from '@engine/ui2d';
+import { animate, easeIn, easeOut, easeOutBack, setPose } from './anim';
 import { type AppDef, appById, appUrl } from './apps';
+import { type Theme, onTheme, theme } from './theme';
 
-/** 毛玻璃的視窗外觀 */
-export const GLASS_WINDOW = {
-  background: 'rgba(26,30,44,0.46)',
-  backdropBlur: '28',
-  border: '1 rgba(255,255,255,0.16)',
-  radius: '16',
-  shadow: '0 24 60 rgba(0,0,0,0.5)',
-  headerBackground: 'rgba(255,255,255,0.05)',
-  titleColor: '#f2f4fb',
-};
+/** 視窗的屬性（依目前的主題；null 的不設定） */
+function windowAttrs(): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(theme().window).filter((e): e is [string, string] => e[1] !== null),
+  ) as Record<string, string>;
+}
 
 /** 存在瀏覽器裡的名稱 */
 const RECTS_KEY = 'webos.windows';
@@ -57,11 +55,42 @@ export class WindowManager {
   private readonly rects: Record<string, Rect> = load(RECTS_KEY, {});
   private readonly listeners = new Set<() => void>();
   private cascade = 0;
+  /**
+   * 工作列上這個應用程式按鈕的中心（介面座標；最小化時視窗縮到這裡）。外殼（shell.ts）設定
+   */
+  dockPoint: (id: string) => { x: number; y: number } | null = () => null;
 
   /**
    * @param ui 介面（視窗放在 #windows 裡）
    */
-  constructor(private readonly ui: UI2D) {}
+  constructor(private readonly ui: UI2D) {
+    onTheme((t) => this.restyle(t));
+  }
+
+  /**
+   * 換主題：所有視窗換外觀（屬性、網頁的圓角），引擎介面畫的應用程式重新建立內容
+   * @param t 新的主題
+   */
+  private restyle(t: Theme): void {
+    for (const w of this.windows.values()) {
+      for (const [k, v] of Object.entries(t.window)) w.win.set(k, v);
+      this.styleBody(w);
+      if (w.app.native) {
+        for (const c of [...w.win.body.children]) c.destroy();
+        w.app.native(w.win.body, this.ui);
+      }
+    }
+    this.ui.requestLayout(true);
+  }
+
+  /** 內容區的間距與網頁的圓角（依主題） */
+  private styleBody(w: OpenWindow): void {
+    const t = theme();
+    if (w.app.url) {
+      w.win.body.set('padding', t.bodyPadding.web).set('gap', '0');
+      for (const c of w.win.body.children) c.set('radius', t.webRadius).set('background', t.appBackground);
+    } else w.win.body.set('padding', t.bodyPadding.native);
+  }
 
   private get container(): UIElement {
     return this.ui.require('windows');
@@ -100,15 +129,18 @@ export class WindowManager {
     }
     const vp = this.ui.size;
     const saved = this.rects[id];
-    const width = Math.min(saved?.width ?? app.width, vp.width - 20);
-    const height = Math.min(saved?.height ?? app.height, vp.height - 100);
+    // 不能改大小的視窗用程式自己的大小（記住的可能是舊版的大小）
+    const fixed = app.resizable === false;
+    const width = Math.min((fixed ? undefined : saved?.width) ?? app.width, vp.width - 20);
+    const height = Math.min((fixed ? undefined : saved?.height) ?? app.height, vp.height - 100);
     // 第一次開：從畫面中間偏左上開始，每開一個往右下錯開一點
     const offset = (this.cascade++ % 6) * 28;
     const x = saved?.x ?? Math.max(10, (vp.width - width) / 2 - 120 + offset);
     const y = saved?.y ?? Math.max(10, (vp.height - height) / 2 - 60 + offset);
     const win = this.ui.createElement<UIWindow>('UIWindow', {
-      ...GLASS_WINDOW,
-      title: `${app.icon}  ${app.name}`,
+      ...windowAttrs(),
+      title: app.name,
+      icon: appUrl(app.icon),
       position: 'absolute',
       left: String(Math.round(Math.min(x, vp.width - 120))),
       top: String(Math.round(Math.min(y, vp.height - 120))),
@@ -120,21 +152,20 @@ export class WindowManager {
       minimizable: 'true',
       maximizable: app.resizable === false ? 'false' : 'true',
     });
-    win.body.set('padding', '0 6 6').set('gap', '0');
     if (app.url) {
       const web = this.ui.createElement<UIWeb>('UIWeb', {
         src: appUrl(app.url),
         width: '100%',
         flex: '1',
-        radius: '10',
-        background: app.background ?? '#ffffff',
+        radius: theme().webRadius,
+        background: theme().appBackground,
       });
       win.body.add(web);
     } else if (app.native) {
-      win.body.set('padding', '6 18 18').set('gap', '12');
       app.native(win.body, this.ui);
     }
     const entry: OpenWindow = { app, win };
+    this.styleBody(entry);
     this.windows.set(id, entry);
     win.on('close', () => this.close(id));
     win.on('minimize', () => this.changed());
@@ -142,8 +173,15 @@ export class WindowManager {
     win.on('front', () => this.changed());
     win.on('move', () => this.remember(entry));
     win.on('resize', () => this.remember(entry));
+    win.hideAnimation = (kind, done) => {
+      if (kind === 'close') void animate(win, { alpha: 0, scale: 0.94 }, 150, easeIn).then(done);
+      else void this.animateToDock(entry).then(done);
+    };
+    // 開啟的動畫：從小一點、透明開始
+    setPose(win, { alpha: 0, scale: 0.92 });
     this.container.add(win);
     this.ui.requestLayout();
+    void animate(win, { alpha: 1, scale: 1 }, 260, easeOutBack);
     this.changed();
     return entry;
   }
@@ -169,7 +207,10 @@ export class WindowManager {
   focus(id: string): void {
     const w = this.windows.get(id);
     if (!w) return;
-    if (!w.win.visible) w.win.open();
+    if (!w.win.visible) {
+      w.win.open();
+      void this.animateFromDock(w);
+    }
     w.win.bringToFront();
     this.changed();
   }
@@ -194,6 +235,32 @@ export class WindowManager {
   }
 
   // ───────── 內部 ─────────
+
+  /** 視窗中心移到工作列按鈕要多少位移 */
+  private dockOffset(w: OpenWindow): { x: number; y: number } {
+    const r = w.win.absoluteRect;
+    const p = this.dockPoint(w.app.id) ?? { x: this.ui.size.width / 2, y: this.ui.size.height - 40 };
+    return { x: p.x - (r.x + r.width / 2), y: p.y - (r.y + r.height / 2) };
+  }
+
+  /** 最小化的動畫：縮小、飛到工作列的按鈕、淡出；結束後位移還原（視窗隱藏時留在原本的位置） */
+  private async animateToDock(w: OpenWindow): Promise<void> {
+    const win = w.win;
+    const base = { x: win.offsetX, y: win.offsetY };
+    const d = this.dockOffset(w);
+    await animate(win, { alpha: 0, scale: 0.12, x: base.x + d.x, y: base.y + d.y }, 280, easeIn);
+    setPose(win, { x: base.x, y: base.y, scale: 1 });
+  }
+
+  /** 還原的動畫：從工作列的按鈕放大回原本的位置 */
+  private async animateFromDock(w: OpenWindow): Promise<void> {
+    const win = w.win;
+    this.ui.layout(); // 剛顯示：先排版，才知道視窗的位置與大小
+    const base = { x: win.offsetX, y: win.offsetY };
+    const d = this.dockOffset(w);
+    setPose(win, { alpha: 0, scale: 0.12, x: base.x + d.x, y: base.y + d.y });
+    await animate(win, { alpha: 1, scale: 1, x: base.x, y: base.y }, 300, easeOut);
+  }
 
   /** 記住視窗的位置與大小（下次開在同一個地方） */
   private remember(w: OpenWindow): void {

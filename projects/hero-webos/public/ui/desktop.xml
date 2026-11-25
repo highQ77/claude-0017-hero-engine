@@ -1,60 +1,70 @@
 <!--
-  Hero WebOS 的桌面：桌面圖示、視窗、工作列、開始選單、通知。
-  毛玻璃：半透明的 background ＋ backdropBlur（後面的 3D 桌布變模糊）。
+  Hero WebOS 的桌面：選單列、桌面圖示、視窗、工作列（Dock）、開始選單、通知。
+  這裡只有結構：外觀都用 style，由 src/theme.ts 依設計系統（Apple／Fluent 2）與淺色／深色產生（ui.setStyle），
+  在設定裡切換時整個介面一起換。
+  材質：半透明的 background ＋ backdropBlur（下面的桌布、視窗都會模糊）。
+  分層繪製：開始選單、視窗（src/wm.ts）是 layer="true"，開關的動畫只移動貼圖、不用重畫。
   圖示、工作列的按鈕、開始選單的程式由 src/shell.ts 依程式清單（src/apps.ts）建立。
 -->
 <UI width="auto" height="auto">
-  <UIStyle name="glass" background="rgba(26,30,44,0.42)" backdropBlur="28" border="1 rgba(255,255,255,0.16)" radius="18" shadow="0 18 50 rgba(0,0,0,0.45)"/>
-  <UIStyle name="tile" gap="6" padding="10 6" radius="14" align="center" width="92" hoverBackground="rgba(255,255,255,0.12)" pressedBackground="rgba(255,255,255,0.2)"/>
-  <UIStyle name="tileIcon" fontSize="36" lineHeight="1.1"/>
-  <UIStyle name="tileName" fontSize="13" color="#f2f4fb" textAlign="center" shadow="0 1 3 rgba(0,0,0,0.8)"/>
-  <UIStyle name="dock" width="48" height="48" padding="0" radius="12" fontSize="26" background="rgba(255,255,255,0.06)" hoverBackground="rgba(255,255,255,0.18)" pressedBackground="rgba(255,255,255,0.26)" color="#ffffff"/>
-  <UIStyle name="muted" fontSize="12" color="rgba(235,240,255,0.6)"/>
-
-  <!-- 桌面圖示（左上，由上往下排；雙擊開啟） -->
-  <UILayout id="desktopIcons" position="absolute" left="18" top="18" gap="8" dir="v"/>
+  <!-- 桌面圖示（雙擊開啟） -->
+  <UILayout id="desktopIcons" style="desktopIcons"/>
 
   <!-- 視窗（WebOS 開的應用程式視窗都放在這裡；後開的在上面） -->
-  <UILayout id="windows" position="absolute" left="0" top="0" right="0" bottom="0"/>
+  <UILayout id="windows" style="windowsArea"/>
+
+  <!-- 上方選單列（Apple）：左邊是目前的應用程式，右邊是日期時間 -->
+  <UILayout id="menuBar" style="menuBar">
+    <UIImage style="menuBarLogo" src="../icons/start.svg"/>
+    <UILabel id="menuAppName" style="menuBarBold">Hero WebOS</UILabel>
+    <UILayout flex="1"/>
+    <UILabel id="menuClock" style="menuBarText">--</UILabel>
+  </UILayout>
+
+  <!-- 工作列（Fluent：下方整條、應用程式置中、時鐘在右邊）／Dock（Apple：浮在下方） -->
+  <UILayout style="dockArea">
+    <UILayout id="taskbar" style="taskbar">
+      <UILayout style="taskSpacer"/>
+      <UILayout id="startButton" style="dock" onClick="toggleMenu" tooltip="應用程式">
+        <UIImage style="dockIcon" src="../icons/start.svg"/>
+        <UILayout id="startDot" style="dockPill"/>
+      </UILayout>
+      <UILayout style="separator"/>
+      <UILayout id="taskApps" style="taskApps"/>
+      <UILayout style="taskRight">
+        <UILayout style="taskClockBox">
+          <UILabel id="clock" style="taskClock">--:--</UILabel>
+          <UILabel id="date" style="taskClock">----</UILabel>
+        </UILayout>
+      </UILayout>
+    </UILayout>
+  </UILayout>
+
+  <UIToast placement="top" style="toast"/>
 
   <!-- 開始選單打開時：點空白處關閉 -->
   <UILayout id="menuBackdrop" position="absolute" left="0" top="0" right="0" bottom="0" hidden="true" onClick="closeMenu"/>
 
-  <!-- 開始選單 -->
-  <UILayout position="absolute" left="0" right="0" bottom="84" align="center">
-  <UILayout id="startMenu" style="glass" width="520" padding="22" gap="16" hidden="true">
-    <UILayout dir="h" align="center" gap="10">
-      <UILabel fontSize="26">🦸</UILabel>
-      <UILayout gap="2" flex="1">
-        <UILabel fontSize="18" fontWeight="bold" color="#ffffff">Hero WebOS</UILabel>
-        <UILabel style="muted">以 Hero Engine 打造的網頁桌面</UILabel>
+  <!-- 開始選單（分層繪製：打開、關閉的動畫不用重畫）。放在最後：後面沒有其他介面，
+       打開時不會把工作列那一段介面切成兩張貼圖 -->
+  <UILayout style="startMenuArea">
+  <UILayout id="startMenu" style="startMenu" layer="true" hidden="true">
+    <UILayout style="menuBody">
+      <UITextInput id="search" style="menuSearch" placeholder="搜尋應用程式" onInput="search" onSubmit="launchFirst"/>
+      <UILayout dir="h" align="center">
+        <UILabel id="menuTitle" style="menuTitle">應用程式</UILabel>
+        <UILabel style="menuHint">Enter 開啟第一個</UILabel>
       </UILayout>
+      <UILayout id="menuApps" style="menuApps"/>
     </UILayout>
-    <UITextInput id="search" placeholder="搜尋應用程式（可以打中文，Enter 開啟第一個）" width="100%" height="42" radius="12"
-                 background="rgba(0,0,0,0.28)" border="1 rgba(255,255,255,0.14)" focusBorder="2 rgba(150,190,255,0.9)" onInput="search" onSubmit="launchFirst"/>
-    <UILabel style="muted">應用程式</UILabel>
-    <UILayout id="menuApps" dir="h" wrap="wrap" gap="6"/>
-    <UILayout dir="h" align="center" gap="10" padding="10 0 0" border="0">
-      <UILabel fontSize="20">👤</UILabel>
-      <UILabel id="userName" fontSize="14" color="#f2f4fb" flex="1">訪客</UILabel>
-      <UIButton text="⟳ 重新開機" onClick="reboot" padding="6 12" radius="10" fontSize="13" background="rgba(255,255,255,0.08)" hoverBackground="rgba(255,255,255,0.18)" color="#ffffff"/>
-    </UILayout>
-  </UILayout>
-  </UILayout>
-
-  <!-- 工作列（下方置中） -->
-  <UILayout position="absolute" left="0" right="0" bottom="12" align="center">
-    <UILayout id="taskbar" style="glass" dir="h" align="center" gap="8" padding="8 10" radius="20">
-      <UIButton id="startButton" style="dock" text="🦸" onClick="toggleMenu" tooltip="開始"/>
-      <UILayout width="1" height="30" background="rgba(255,255,255,0.18)"/>
-      <UILayout id="taskApps" dir="h" align="center" gap="8"/>
-      <UILayout width="1" height="30" background="rgba(255,255,255,0.18)"/>
-      <UILayout gap="0" align="end" padding="0 6">
-        <UILabel id="clock" fontSize="15" fontWeight="bold" color="#ffffff">--:--</UILabel>
-        <UILabel id="date" style="muted">----</UILabel>
+    <!-- 下面的列：使用者、電源 -->
+    <UILayout style="menuFooter">
+      <UILayout style="avatar">
+        <UILabel id="userInitial" style="avatarText">訪</UILabel>
       </UILayout>
+      <UILabel id="userName" style="userName">訪客</UILabel>
+      <UIButton style="powerButton" text="⏻" onClick="reboot" tooltip="重新開機"/>
     </UILayout>
   </UILayout>
-
-  <UIToast placement="top"/>
+  </UILayout>
 </UI>

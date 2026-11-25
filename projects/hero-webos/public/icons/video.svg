@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- 扁平風格：純色、沒有漸層與陰影 -->
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="#F2405D"/>
+  <rect x="26" y="38" width="76" height="52" rx="10" fill="#FFFFFF"/>
+  <path d="M57 52 L57 76 L77 64 Z" fill="#F2405D" stroke="#F2405D" stroke-width="5" stroke-linejoin="round"/>
+</svg>

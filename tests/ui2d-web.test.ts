@@ -99,8 +99,8 @@ describe('2D 介面的網頁元件（UIWeb）', () => {
     layer.update();
     const box = w.element as unknown as FakeElement;
     expect(box).not.toBeNull();
-    expect(box.style.left).toBe('20px');
-    expect(box.style.top).toBe('20px');
+    // 用 transform 移動（拖曳時不會讓瀏覽器重新排版）
+    expect(box.style.transform).toBe('translate(20px, 20px)');
     expect(box.style.width).toBe('300px');
     expect(box.style.background).toBe('#123456');
     expect((w.iframe as unknown as FakeElement).src).toMatch(/pages\/a\.html$/); // 網址以介面檔的資料夾為準

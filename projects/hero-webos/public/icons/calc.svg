@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- 扁平風格：純色、沒有漸層與陰影 -->
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="#3D4351"/>
+  <rect x="30" y="26" width="68" height="24" rx="5" fill="#7BE0A8"/>
+  <rect x="30" y="60" width="16" height="13" rx="3" fill="#FFFFFF"/>
+  <rect x="50" y="60" width="16" height="13" rx="3" fill="#FFFFFF"/>
+  <rect x="70" y="60" width="16" height="13" rx="3" fill="#FFFFFF"/>
+  <rect x="30" y="77" width="16" height="13" rx="3" fill="#FFFFFF"/>
+  <rect x="50" y="77" width="16" height="13" rx="3" fill="#FFFFFF"/>
+  <rect x="70" y="77" width="16" height="13" rx="3" fill="#FFFFFF"/>
+  <rect x="30" y="94" width="16" height="13" rx="3" fill="#FFFFFF"/>
+  <rect x="50" y="94" width="16" height="13" rx="3" fill="#FFFFFF"/>
+  <rect x="70" y="94" width="16" height="13" rx="3" fill="#FFFFFF"/>
+  <rect x="90" y="60" width="8" height="47" rx="3" fill="#FF9F2E"/>
+</svg>

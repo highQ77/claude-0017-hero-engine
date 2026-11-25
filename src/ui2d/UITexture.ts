@@ -157,42 +157,84 @@ export class UITextureRenderer implements UIRenderer {
     if (!ui || !this.painter) return;
     const { width, height } = ui.size;
     const pr = ui.pixelRatio;
-    const w = Math.max(1, Math.round(width * pr));
-    const h = Math.max(1, Math.round(height * pr));
-    let regions = ui.consumeDamage();
-    if (this.canvas.width !== w || this.canvas.height !== h) {
-      this.canvas.width = w;
-      this.canvas.height = h;
-      this.texture.dispose(); // 尺寸改變：重新配置 GPU 貼圖
-      this.painted = false;
-      regions = null;
-    }
-    if (!ui.root) {
+    const regions = ui.consumeDamage();
+    const root = ui.root;
+    if (!root) {
+      this.resizeCanvas(width, height, pr);
       this.onRendered?.(ui);
       return;
     }
-    if (regions && regions.length === 0) return; // 沒有變化
+    const painter = this.painter;
+    if (
+      this.draw(width, height, pr, regions, (ctx, r) => painter.paint(ctx, root, width, height, pr, ui.paintState, r))
+    )
+      this.onRendered?.(ui);
+  }
 
-    const copier = regions && this.painted ? (this.copier?.() ?? null) : null;
-    if (regions && this.painted) {
+  /** 畫布的大小（裝置像素）跟著尺寸；改變時重新配置 GPU 貼圖、下次整張重畫。回傳有沒有改變 */
+  private resizeCanvas(width: number, height: number, pr: number): boolean {
+    const w = Math.max(1, Math.round(width * pr));
+    const h = Math.max(1, Math.round(height * pr));
+    if (this.canvas.width === w && this.canvas.height === h) return false;
+    this.canvas.width = w;
+    this.canvas.height = h;
+    this.texture.dispose(); // 尺寸改變：重新配置 GPU 貼圖
+    this.painted = false;
+    return true;
+  }
+
+  /** 下次整張重畫 */
+  markDirty(): void {
+    this.painted = false;
+  }
+
+  /** 畫布上已經有完整的內容（之後才能只重畫變動的範圍） */
+  get hasPainted(): boolean {
+    return this.painted;
+  }
+
+  /**
+   * 畫到畫布並上傳到貼圖（分層繪製也用：每個圖層一個 UITextureRenderer）。
+   * 只有幾塊變動時只重畫、只上傳那幾塊；尺寸改變、還沒畫過時整張重畫。
+   * @param width 畫布的寬（CSS 像素）
+   * @param height 畫布的高（CSS 像素）
+   * @param pr 像素比
+   * @param regions 變動的範圍（畫布的 CSS 像素）；null 表示整張；空陣列表示沒有變動
+   * @param paint 畫的函式：region 為要重畫的範圍（整張時是 undefined）
+   * @returns 有沒有重畫
+   */
+  draw(
+    width: number,
+    height: number,
+    pr: number,
+    regions: readonly Rect[] | null,
+    paint: (ctx: Context2D, region?: Rect) => void,
+  ): boolean {
+    if (this.resizeCanvas(width, height, pr)) regions = null;
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    if (regions && regions.length === 0 && this.painted) return false; // 沒有變化
+    if (!this.painted) regions = null;
+
+    const copier = regions ? (this.copier?.() ?? null) : null;
+    if (regions) {
       // 只重畫變動的範圍
-      for (const r of regions) this.painter.paint(this.ctx, ui.root, width, height, pr, ui.paintState, r);
+      for (const r of regions) paint(this.ctx, r);
       // 只上傳變動的範圍（範圍太大、沒有繪製器時整張上傳）
       const area = regions.reduce((sum, r) => sum + r.width * r.height, 0);
       if (copier && area <= width * height * PARTIAL_MAX_AREA) {
         for (const r of regions) this.uploadRegion(copier, r, pr, w, h);
         this.uploadStats.partial++;
-        this.onRendered?.(ui);
-        return;
+        return true;
       }
       this.uploadStats.full++;
     } else {
-      this.painter.paint(this.ctx, ui.root, width, height, pr, ui.paintState);
+      paint(this.ctx);
       this.painted = true;
       this.uploadStats.full++;
     }
     this.texture.needsUpdate = true;
-    this.onRendered?.(ui);
+    return true;
   }
 
   /** 把畫布上的一塊（CSS 像素）上傳到介面貼圖的同一個位置 */

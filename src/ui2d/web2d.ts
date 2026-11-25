@@ -6,7 +6,7 @@
 import type { RenderPlugin, ScreenHole } from '../render/RenderPlugin';
 import type { UI2D } from './UI2D';
 import type { Rect, UIElement } from './elements';
-import { intersect, walkVisible } from './glass';
+import { collectBackdropBlur, intersect, visualRect, walkVisible } from './glass';
 import { num } from './draw';
 import { UIWeb } from './widgets/web';
 import { createWebFrame, setFrameVisible, webKeys } from './webFrames';
@@ -42,6 +42,8 @@ export class UIWebLayer {
   /** 上一次檢查時取得焦點的元素（點 iframe 裡面時焦點會移到 iframe 上） */
   private lastFocus: Element | null = null;
   private warnedHoles = false;
+  /** 毛玻璃蓋在網頁上的地方：用 CSS backdrop-filter 模糊下面的網頁（引擎模糊不到畫布下面的 HTML） */
+  private readonly frosts: HTMLDivElement[] = [];
 
   /**
    * @param ui 介面
@@ -60,15 +62,26 @@ export class UIWebLayer {
   /** 每次繪製前：網頁元素跟著元件的位置、可見性、裁切；更新畫面上的洞 */
   update(): void {
     const ui = this.ui;
-    const found: { el: UIWeb; rect: Rect; visible: Rect; opacity: number; clipped: boolean; order: number }[] = [];
+    const found: {
+      el: UIWeb;
+      rect: Rect;
+      scale: number;
+      visible: Rect;
+      opacity: number;
+      clipped: boolean;
+      order: number;
+    }[] = [];
     walkVisible(ui, (el, o, clip, order) => {
       if (!(el instanceof UIWeb)) return;
-      const rect = el.absoluteRect;
+      // 畫在畫面上的範圍（開關視窗的動畫會縮放）
+      const vr = visualRect(el);
+      const rect = { x: vr.x, y: vr.y, width: vr.width, height: vr.height };
       const visible = clip ? intersect(rect, clip) : rect;
       if (visible.width > 0 && visible.height > 0)
         found.push({
           el,
           rect,
+          scale: vr.scale,
           visible,
           opacity: o,
           clipped: visible.width < rect.width || visible.height < rect.height,
@@ -125,38 +138,97 @@ export class UIWebLayer {
       const radius = num(f.el.attrs.radius, 0);
       s.display = '';
       // 上下順序跟著介面的繪製順序（後畫的在上面）：重疊的視窗，露出的才是上面那個的網頁
-      s.zIndex = String(i + 1);
+      // （雙數：單數留給蓋在網頁上的毛玻璃）
+      s.zIndex = String(2 * (i + 1));
       setFrameVisible(f.el.iframe, true);
-      s.left = `${f.rect.x * sx}px`;
-      s.top = `${f.rect.y * sy}px`;
-      s.width = `${f.rect.width}px`;
-      s.height = `${f.rect.height}px`;
-      s.transform = sx === 1 && sy === 1 ? '' : `scale(${sx}, ${sy})`;
+      // 用 transform 移動（拖曳視窗時每幀都在動：改 left、top 會讓瀏覽器重新排版，Safari 會卡）
+      // 大小是縮放前的（iframe 裡的網頁排版不變），縮放用 scale
+      const k = f.scale;
+      const w = `${f.rect.width / k}px`;
+      const h = `${f.rect.height / k}px`;
+      if (s.width !== w) s.width = w;
+      if (s.height !== h) s.height = h;
+      const transform = `translate(${f.rect.x * sx}px, ${f.rect.y * sy}px)${sx === 1 && sy === 1 && k === 1 ? '' : ` scale(${sx * k}, ${sy * k})`}`;
+      if (s.transform !== transform) s.transform = transform;
       s.borderRadius = `${radius}px`;
       s.background = f.el.attrs.background ?? '';
       s.opacity = f.opacity >= 0.999 ? '' : String(f.opacity);
       s.pointerEvents = f.el.attrs.pointerEvents === 'none' ? 'none' : 'auto';
       // 在列表裡被裁掉的部分（元件自己的座標）
-      const top = f.visible.y - f.rect.y;
-      const left = f.visible.x - f.rect.x;
-      const bottom = f.rect.y + f.rect.height - (f.visible.y + f.visible.height);
-      const right = f.rect.x + f.rect.width - (f.visible.x + f.visible.width);
+      const top = (f.visible.y - f.rect.y) / k;
+      const left = (f.visible.x - f.rect.x) / k;
+      const bottom = (f.rect.y + f.rect.height - (f.visible.y + f.visible.height)) / k;
+      const right = (f.rect.x + f.rect.width - (f.visible.x + f.visible.width)) / k;
       s.clipPath = f.clipped ? `inset(${top}px ${right}px ${bottom}px ${left}px)` : '';
       holes.push({
         x: f.visible.x * hx,
         y: f.visible.y * hy,
         width: f.visible.width * hx,
         height: f.visible.height * hy,
-        radius: f.clipped ? 0 : radius * hx,
+        radius: f.clipped ? 0 : radius * k * hx,
         strength: f.opacity,
         order: f.order, // 之後畫的毛玻璃蓋在網頁上時，那裡不挖洞（RenderPlugin 比較順序）
       });
     }
+    this.updateFrosts(found, layer, sx, sy);
     const key = JSON.stringify(holes);
     if (key !== this.holesKey) {
       this.holesKey = key;
       this.render.setScreenHoles(holes);
     }
+  }
+
+  /**
+   * 毛玻璃蓋在網頁上：在網頁的上面放一塊 CSS 模糊（backdrop-filter），畫布在那裡照樣挖洞，
+   * 看到的就是模糊的網頁，上面再疊毛玻璃元件半透明的底色。只對比毛玻璃早畫的網頁
+   */
+  private updateFrosts(
+    found: readonly { visible: Rect; order: number }[],
+    layer: HTMLDivElement,
+    sx: number,
+    sy: number,
+  ): void {
+    let used = 0;
+    if (found.length) {
+      const { regions, blur } = collectBackdropBlur(this.ui);
+      for (const g of regions) {
+        let top = -1;
+        found.forEach((f, i) => {
+          const hit = intersect(g, f.visible);
+          if (f.order < (g.order ?? 0) && hit.width > 0 && hit.height > 0) top = i;
+        });
+        if (top < 0) continue;
+        let d = this.frosts[used];
+        if (!d) {
+          d = document.createElement('div');
+          d.className = 'hero-web-frost-2d';
+          Object.assign(d.style, {
+            position: 'absolute',
+            left: '0',
+            top: '0',
+            pointerEvents: 'none',
+            transformOrigin: '0 0',
+          });
+          this.frosts.push(d);
+        }
+        if (d.parentElement !== layer) layer.appendChild(d);
+        used++;
+        const s = d.style;
+        const filter = `blur(${Math.max(1, Math.round(blur / 2))}px) saturate(1.2)`;
+        s.display = '';
+        s.zIndex = String(2 * (top + 1) + 1);
+        s.transform = `translate(${g.x * sx}px, ${g.y * sy}px)`;
+        s.width = `${g.width * sx}px`;
+        s.height = `${g.height * sy}px`;
+        s.borderRadius = `${(g.radius ?? 0) * sx}px`;
+        s.opacity = String(g.strength ?? 1);
+        if (s.backdropFilter !== filter) {
+          s.backdropFilter = filter;
+          s.setProperty('-webkit-backdrop-filter', filter);
+        }
+      }
+    }
+    for (let i = used; i < this.frosts.length; i++) this.frosts[i].style.display = 'none';
   }
 
   /** 移除所有網頁元素、還原畫布 */
@@ -168,6 +240,7 @@ export class UIWebLayer {
       el.element = el.iframe = null;
     }
     this.boxes.clear();
+    for (const d of this.frosts.splice(0)) d.remove();
     this.layer = null;
     if (this.holesKey) this.render.setScreenHoles([]);
     this.holesKey = '';
@@ -262,7 +335,7 @@ export class UIWebLayer {
     if (!b) {
       const box = document.createElement('div');
       box.className = 'hero-web-2d';
-      Object.assign(box.style, { position: 'absolute', overflow: 'clip', transformOrigin: '0 0' });
+      Object.assign(box.style, { position: 'absolute', left: '0', top: '0', overflow: 'clip', transformOrigin: '0 0' });
       box.addEventListener('scroll', () => box.scrollTo(0, 0));
       layer.appendChild(box);
       b = { box, key: '' };

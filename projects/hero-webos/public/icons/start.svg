@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- 扁平風格：純色、沒有漸層與陰影 -->
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="#4F5BD5"/>
+  <path d="M64 24 L74 54 L104 64 L74 74 L64 104 L54 74 L24 64 L54 54 Z" fill="#FFFFFF"/>
+</svg>

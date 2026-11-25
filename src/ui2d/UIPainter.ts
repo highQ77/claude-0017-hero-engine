@@ -37,6 +37,19 @@ export interface PaintState {
   paintAfter?: UIElement | null;
   /** 畫布左上角對應的介面座標（只畫一小塊到小畫布上時用；預設 0, 0） */
   origin?: { x: number; y: number };
+  /**
+   * 分層繪製：只畫這個元件和它的子元件（畫到它自己的貼圖上）。
+   * 它自己的透明度、縮放不畫進去（由顯示層在 GPU 上處理）
+   */
+  subtree?: UIElement | null;
+  /** 分層繪製：這些元件（圖層）連同子元件都不畫 */
+  skip?: ((el: UIElement) => boolean) | null;
+  /** 分層繪製：走到這個元件就停止（它和之後的都不畫） */
+  paintBefore?: UIElement | null;
+  /** 不畫最上層的東西（下拉選單、拖曳中的圖示、浮動說明；分層繪製時只有最上面的一層畫） */
+  noOverlays?: boolean;
+  /** 分層繪製：圖層本身的陰影不畫（由顯示層在 GPU 上畫，貼圖不用留陰影的空間） */
+  gpuShadow?: boolean;
 }
 
 /** 已載入的圖片（給繪圖用） */
@@ -76,6 +89,10 @@ export class UIPainter {
   private overlays: (() => void)[] = [];
   /** 蓋帽模式：還沒走過 paintAfter 指定的元件（只走訪、不畫） */
   private skipping = false;
+  /** 分層繪製：已經走到 paintBefore 指定的元件 */
+  private stopped = false;
+  /** 分層繪製：圖層本身（透明度、縮放由顯示層處理） */
+  private plainRoot: UIElement | null = null;
   /** 上一次 paint() 在重畫範圍內畫了幾樣東西（蓋帽模式判斷是不是空的） */
   paintedCount = 0;
   private region: Rect | null = null;
@@ -121,15 +138,33 @@ export class UIPainter {
     ctx.globalAlpha = 1;
     this.overlays = [];
     this.skipping = !!state.paintAfter;
+    this.stopped = false;
     this.paintedCount = 0;
-    this.paintElement(ctx, root, 0, 0, pixelRatio, state);
+    const sub = state.subtree;
+    if (sub) {
+      // 只畫一個圖層：從它的父元件的位置開始（不在捲動列表裡，absoluteRect 就是畫的位置）
+      const abs = sub.absoluteRect;
+      this.plainRoot = sub;
+      this.paintElement(
+        ctx,
+        sub,
+        abs.x - sub.layout.x - sub.offsetX,
+        abs.y - sub.layout.y - sub.offsetY,
+        pixelRatio,
+        state,
+      );
+      this.plainRoot = null;
+    } else this.paintElement(ctx, root, 0, 0, pixelRatio, state);
     this.skipping = false;
+    this.stopped = false;
     ctx.setTransform(pixelRatio, 0, 0, pixelRatio, tx, ty);
     ctx.globalAlpha = 1;
-    this.paintedCount += this.overlays.length + (state.openSelect ? 1 : 0) + (state.overlays?.length ?? 0);
+    const top = !state.noOverlays;
+    this.paintedCount +=
+      this.overlays.length + (top && state.openSelect ? 1 : 0) + (top ? (state.overlays?.length ?? 0) : 0);
     for (const draw of this.overlays.splice(0)) draw();
-    if (state.openSelect) this.paintPopup(ctx, state.openSelect, height, pixelRatio);
-    for (const draw of state.overlays ?? []) {
+    if (top && state.openSelect) this.paintPopup(ctx, state.openSelect, height, pixelRatio);
+    for (const draw of top ? (state.overlays ?? []) : []) {
       ctx.save();
       draw(ctx);
       ctx.restore();
@@ -138,18 +173,33 @@ export class UIPainter {
   }
 
   private paintElement(ctx: Context2D, el: UIElement, ox: number, oy: number, pr: number, state: PaintState): void {
-    if (!el.visible) return;
+    if (!el.visible || this.stopped) return;
+    // 分層繪製：圖層畫在自己的貼圖上，這裡不畫
+    if (state.skip?.(el) && el !== this.plainRoot) {
+      if (el === state.paintBefore) this.stopped = true;
+      if (el === state.paintAfter) this.skipping = false;
+      return;
+    }
     const a = el.attrs;
     const { width: w, height: h } = el.layout;
     const x = ox + el.layout.x + el.offsetX;
     const y = oy + el.layout.y + el.offsetY;
 
     ctx.save();
-    if (a.opacity !== undefined) ctx.globalAlpha *= num(a.opacity, 1);
-    if (el.alpha !== 1) ctx.globalAlpha *= Math.max(0, el.alpha);
+    // 圖層本身的透明度、縮放由顯示層處理（改了不用重畫）
+    const plain = el === this.plainRoot;
+    if (a.opacity !== undefined && !plain) ctx.globalAlpha *= num(a.opacity, 1);
+    if (el.alpha !== 1 && !plain) ctx.globalAlpha *= Math.max(0, el.alpha);
     if (ctx.globalAlpha <= 0.001) {
       ctx.restore();
       return;
+    }
+    if (el.scale !== 1 && !plain) {
+      // 以中心縮放（連同子元件）
+      const s = Math.max(0, el.scale);
+      ctx.translate(x + w / 2, y + h / 2);
+      ctx.scale(s, s);
+      ctx.translate(-(x + w / 2), -(y + h / 2));
     }
 
     const radius = num(a.radius, 0);
@@ -194,7 +244,7 @@ export class UIPainter {
       }
 
       if (isVisibleColor(background)) {
-        const shadow = parseShadow(a.shadow);
+        const shadow = state.gpuShadow && el === this.plainRoot ? null : parseShadow(a.shadow);
         if (shadow) {
           // 陰影參數不受座標轉換影響，要自己乘上像素比
           ctx.shadowOffsetX = shadow.x * pr;
@@ -263,7 +313,7 @@ export class UIPainter {
       ctx.clip();
       for (const c of el.children) this.paintElement(ctx, c, x - el.scrollLeft, y - el.scrollTop, pr, state);
       ctx.restore();
-      if (!this.skipping) this.paintScrollbar(ctx, el, x, y, w, h);
+      if (!this.skipping && !this.stopped) this.paintScrollbar(ctx, el, x, y, w, h);
     } else {
       for (const c of el.children) this.paintElement(ctx, c, x, y, pr, state);
     }

@@ -19,6 +19,11 @@ export interface UIRenderer {
   readonly canvasLayers?: UICanvasLayers | null;
   /** 蓋在整個畫面（含介面）上的單色層，改透明度不用重畫介面（場景轉場的淡入淡出用；沒有時用介面圖層代替） */
   readonly fader?: ScreenFader;
+  /**
+   * 支援分層繪製（引擎內的介面才有）：layer="true" 的元件畫在自己的貼圖上，
+   * 移動、縮放、淡入淡出只改貼圖的位置與透明度，不用重畫
+   */
+  readonly layered?: boolean;
 }
 
 /** 全螢幕單色層：opacity 0（看不到）～ 1（完全蓋住） */

@@ -20,6 +20,26 @@ export function intersect(a: Rect, b: Rect): Rect {
 }
 
 /**
+ * 元件畫在畫面上的範圍：套用它和上層元件的顯示縮放（scale，以各自的中心為準；開關視窗的動畫用）
+ * @param el 元件
+ * @returns 範圍與累計的縮放倍率
+ */
+export function visualRect(el: UIElement): Rect & { scale: number } {
+  let r = el.absoluteRect;
+  let k = 1;
+  for (let p: UIElement | null = el; p; p = p.parent) {
+    if (p.scale === 1) continue;
+    const s = Math.max(0, p.scale);
+    const c = p.absoluteRect;
+    const cx = c.x + c.width / 2;
+    const cy = c.y + c.height / 2;
+    r = { x: cx + (r.x - cx) * s, y: cy + (r.y - cy) * s, width: r.width * s, height: r.height * s };
+    k *= s;
+  }
+  return { ...r, scale: k };
+}
+
+/**
  * 依繪製順序走訪看得到的元件（網頁元件、毛玻璃共用：順序一致，才能比較誰畫在上面）
  * @param ui 介面
  * @param fn 每個看得到的元件：元件、累計的透明度、列表的裁切範圍（沒有時 null）、繪製順序（越大越晚畫）
@@ -50,11 +70,12 @@ export function collectBackdropBlur(ui: UI2D): { regions: ScreenHole[]; blur: nu
   walkVisible(ui, (el, o, clip, order) => {
     const amount = num(el.attrs.backdropBlur, 0);
     if (amount <= 0) return;
-    const rect = el.absoluteRect;
+    const vr = visualRect(el);
+    const rect = { x: vr.x, y: vr.y, width: vr.width, height: vr.height };
     const v = clip ? intersect(rect, clip) : rect;
     if (v.width <= 0 || v.height <= 0) return;
     const clipped = v.width < rect.width || v.height < rect.height;
-    regions.push({ ...v, radius: clipped ? 0 : num(el.attrs.radius, 0), strength: o, order });
+    regions.push({ ...v, radius: clipped ? 0 : num(el.attrs.radius, 0) * vr.scale, strength: o, order });
     blur = Math.max(blur, amount);
   });
   return { regions, blur };

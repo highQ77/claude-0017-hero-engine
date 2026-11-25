@@ -75,7 +75,7 @@ describe('局部重畫：只重畫變動的範圍', () => {
     expect(r.x + r.width).toBeGreaterThanOrEqual(Math.max(before.x + before.width, after.x + after.width));
   });
 
-  test('需要整張重畫的情況：結構改變、尺寸改變、invalidate() 不帶元件、範圍太大', async () => {
+  test('需要整張重畫的情況：結構改變、介面尺寸改變、invalidate() 不帶元件；元件只改尺寸時局部重畫', async () => {
     const { ui, renders } = await setup();
     ui.root!.add(ui.createElement('UILabel', {}, '新的'));
     ui.layout();
@@ -85,10 +85,21 @@ describe('局部重畫：只重畫變動的範圍', () => {
     ui.invalidate();
     await flush();
     expect(renders.at(-1)).toBeNull();
-    // 範圍超過畫面一半
-    ui.require('panel').set('width', 700);
+    // 只改尺寸：不用整張重畫，重畫範圍蓋住元件原本與新的範圍
+    const panel = ui.require('panel');
+    const before = panel.absoluteRect;
+    panel.set('width', 700);
     ui.layout();
-    expect(renders.at(-1)).toBeNull();
+    const regions = renders.at(-1);
+    expect(regions).not.toBeNull();
+    const after = panel.absoluteRect;
+    const covers = (r: { x: number; y: number; width: number; height: number }) =>
+      regions!.some(
+        (g) =>
+          g.x <= r.x && g.y <= r.y && g.x + g.width >= Math.min(640, r.x + r.width) && g.y + g.height >= r.y + r.height,
+      );
+    expect(covers(before)).toBe(true);
+    expect(covers(after)).toBe(true);
   });
 
   test('沒有任何變化時不用重畫', async () => {
@@ -179,7 +190,7 @@ describe('重畫範圍分塊（不會因為畫面兩端各有一小塊變動就�
 });
 
 describe('set() 與每幀更新不會造成多餘的重畫', () => {
-  test('值沒變：不重畫；顏色、背景：只重畫元件自己；大小：整份重新排版', async () => {
+  test('值沒變：不重畫；顏色、背景：只重畫元件自己；大小：只重畫變動的範圍', async () => {
     const { ui, renders } = await setup();
     const panel = ui.require('panel');
     panel.set('background', '#222');
@@ -195,9 +206,10 @@ describe('set() 與每幀更新不會造成多餘的重畫', () => {
     expect(area).toBeLessThan(800 * 600 * 0.2);
     expect(panel.get('background')).toBe('#9acd32');
 
+    // 大小：只更新自己的排版設定、只重畫變動的範圍（不是整張）
     panel.set('width', '300');
     await flush();
-    expect(renders.at(-1)).toBeNull();
+    expect(renders.at(-1)).not.toBeNull();
     expect(panel.absoluteRect.width).toBe(300);
   });
 

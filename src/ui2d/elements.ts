@@ -97,6 +97,14 @@ export interface UIContext {
    * @param pad 額外的邊界（陰影、提示，像素）
    */
   damage?(el: UIElement, pad?: number): void;
+  /**
+   * 元件只是移動了（offsetX、offsetY 改變，外觀不變；例如拖曳視窗）。
+   * 分層繪製的元件（layer="true"）只移動它的圖層、不用重畫；其他元件重畫原本與新的位置
+   * @param el 元件
+   * @param before 移動前的位置（absoluteRect）
+   * @param pad 額外的邊界（陰影，像素）
+   */
+  moved?(el: UIElement, before: Rect, pad?: number): void;
   /** 預設樣式的空白節點（重設樣式用） */
   blankNode: YogaNode;
   /**
@@ -252,7 +260,55 @@ const JUSTIFY: Record<string, Justify> = {
  * set() 時只影響這個元件外觀的屬性：不改大小位置、不傳給子元件，所以只重畫元件自己的範圍。
  * （opacity 會連子元件一起變淡、border 含寬度會影響排版，所以不在這裡）
  */
-const PAINT_ONLY_ATTRS = new Set(['color', 'background', 'fill', 'trackColor']);
+const PAINT_ONLY_ATTRS = new Set([
+  'color',
+  'background',
+  'fill',
+  'trackColor',
+  'opacity',
+  'radius',
+  'hoverBackground',
+  'pressedBackground',
+]);
+/** 不影響排版、也不用重畫的屬性（用到時才讀：浮動說明；毛玻璃每幀讀） */
+const NO_REPAINT_ATTRS = new Set(['tooltip', 'tooltipTitle', 'backdropBlur']);
+/**
+ * 只影響自己的尺寸與位置的屬性：改了只要更新自己的排版設定，不用整份重新套用
+ * （例如拖曳縮放視窗，每一步都會改 width、height）
+ */
+const SIZE_ATTRS = new Set([
+  'width',
+  'height',
+  'left',
+  'top',
+  'right',
+  'bottom',
+  'minWidth',
+  'minHeight',
+  'maxWidth',
+  'maxHeight',
+  // 顯示、隱藏：只影響自己（和裡面的元件）在排版裡佔不佔位置
+  'hidden',
+]);
+
+/**
+ * 陰影畫到元件外多遠（像素）："x y 模糊 顏色" → 模糊 × 2 + 位移（局部重畫的邊界用）
+ * @param a 元件的屬性
+ */
+export function inkReach(a: Attrs): number {
+  let m = 0;
+  for (const v of [a.shadow, a.textShadow]) {
+    if (!v) continue;
+    const n = v
+      .trim()
+      .split(/\s+/)
+      .map((t) => Number.parseFloat(t));
+    if (n.length < 2 || Number.isNaN(n[0]) || Number.isNaN(n[1])) continue;
+    const blur = n.length > 2 && !Number.isNaN(n[2]) ? n[2] : 0;
+    m = Math.max(m, blur * 2 + Math.max(Math.abs(n[0]), Math.abs(n[1])));
+  }
+  return m + 4;
+}
 
 /**
  * 介面元件的基礎類別。
@@ -310,6 +366,16 @@ export class UIElement {
   offsetX = 0;
   /** 額外的垂直位移（不影響排版；拖曳視窗、動畫用） */
   offsetY = 0;
+  /**
+   * 顯示的縮放倍率（以元件中心為準，連同子元件一起縮放；不影響排版與點擊範圍。開關視窗的動畫用）。
+   * 分層繪製的元件（layer="true"）由 GPU 縮放、不用重畫；改了之後呼叫 invalidate()
+   */
+  scale = 1;
+  /**
+   * 正在即時縮放（例如拖曳視窗的邊框）：分層繪製的圖層先用 1 倍像素比畫（每一步要重畫、上傳的像素少 3/4），
+   * 結束時改回來並重畫一次清晰的
+   */
+  liveResize = false;
   private readonly listeners = new Map<string, Set<UIHandler>>();
   private destroyed = false;
   /** 已經要求載入的背景圖片 */
@@ -376,6 +442,20 @@ export class UIElement {
       left: n.getComputedPadding(Edge.Left),
     };
   }
+
+  /**
+   * 點擊範圍往外多算多少（像素；例如視窗的邊框在外面一點也抓得到）。配合 hitsSelfAt 使用
+   */
+  get hitMargin(): number {
+    return 0;
+  }
+
+  /**
+   * 這一點是不是一定算這個元件、不往裡面的子元件找（選擇性；例如視窗的邊框：底下是網頁也要能縮放）
+   * @param x 指標 X（介面座標）
+   * @param y 指標 Y（介面座標）
+   */
+  hitsSelfAt?(x: number, y: number): boolean;
 
   /** 畫到自己範圍外多遠（陰影、數值提示）；局部重畫時至少重畫這麼寬的邊界 */
   get paintBleed(): number {
@@ -461,12 +541,24 @@ export class UIElement {
     if (value === null) delete this.raw[name];
     else this.raw[name] = String(value);
     if (name === 'id') this.id = value === null ? null : String(value);
+    // 原本的陰影範圍（改小或拿掉陰影時，原本畫到的地方也要重畫）
+    const reach = inkReach(this.attrs);
     // 立刻重新計算屬性：設定後馬上讀取（例如 visible）就是新的值
     this.resolve();
     // 只影響外觀的屬性（顏色、背景）：不用重新排版，只重畫這個元件的範圍。
     // 其他屬性可能改變大小或位置，要整份重新套用（整張重畫、整張上傳貼圖，高解析度螢幕約 10 ms）
-    if (PAINT_ONLY_ATTRS.has(name)) this.invalidate();
-    else this.ctx.requestLayout(true);
+    if (NO_REPAINT_ATTRS.has(name)) this.ctx.invalidate?.();
+    else if (PAINT_ONLY_ATTRS.has(name)) this.invalidate();
+    else {
+      // 重新排版時只比對其他元件的屬性有沒有改變（分層繪製時）；這個元件已經重新計算過，在這裡標記
+      // （hidden 不用：隱藏、顯示時排版的比對會處理；圖層隱藏再顯示時不用重畫）
+      if (name !== 'hidden') this.ctx.damage?.(this, Math.max(reach, inkReach(this.attrs)));
+      // 尺寸、位置：只更新自己的排版設定（捲動列表、分頁這類要額外調整子元件的，照樣整份重新套用）
+      if (SIZE_ATTRS.has(name) && !(this instanceof UIScrollView) && this.type !== 'UIStackView') {
+        this.applyLayout();
+        this.ctx.requestLayout();
+      } else this.ctx.requestLayout(true);
+    }
     return this;
   }
 
@@ -1020,6 +1112,8 @@ export class UIImage extends UIElement {
         (size) => {
           if (this.loadingSrc !== src) return;
           this.natural = size;
+          // 圖片到了：重畫自己（重新排版不一定整張重畫，例如有分層繪製的圖層時）
+          this.ctx.damage?.(this);
           this.ctx.requestLayout(true);
         },
         () => log.warn(`圖片載入失敗：${src}（第 ${this.line} 行）`),
