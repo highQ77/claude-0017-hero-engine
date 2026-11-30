@@ -1,0 +1,13 @@
+<Scene format="hero-scene" version="1">
+  <SceneUI src="ui/scene.xml"/>
+  <!-- 塔樓、樓梯、作品、燈光在 src/main.ts 用程式產生（tower.ts）；這裡只放攝影機與環境光 -->
+  <Settings background="#1a1816"/>
+  <Entity id="camera" name="攝影機（參觀者的眼睛，src/main.ts 控制）">
+    <Transform position="4.5 1.6 0"/>
+    <Camera fov="62" near="0.05" far="200"/>
+  </Entity>
+  <Entity id="ambient" name="環境光">
+    <Transform position="0 1 0"/>
+    <Light kind="hemisphere" color="#fff6ea" intensity="0.25" groundColor="#40392f"/>
+  </Entity>
+</Scene>

@@ -1,0 +1,35 @@
+<!--
+  hero-museum 的介面：左上館名與說明、右上自動導覽、看畫時下方的作品資訊。
+  可以用 UI 編輯器（/ui-editor.html）編輯；文字由 src/main.ts 更新（依 id）。根元素沒有背景，透明的地方不擋畫面。
+-->
+<UI width="auto" height="auto">
+  <UIStyle name="chip" padding="12 16" gap="4" background="rgba(20,17,14,0.66)" radius="12"/>
+  <UISkin for="UIButton" radius="10" padding="8 16" background="#2c2620" hoverBackground="#3d352c" color="#f3ead9" fontSize="14"/>
+
+  <!-- 左上：館名、操作說明 -->
+  <UILayout position="absolute" left="18" top="18" style="chip" pointerEvents="none">
+    <UILabel fontSize="12" color="#c9a35a" fontWeight="bold">HERO MUSEUM</UILabel>
+    <UILabel fontSize="22" fontWeight="bold" color="#ffffff">螺旋藝廊</UILabel>
+    <UILabel fontSize="12.5" color="#d8cfc0" lineHeight="1.6">W／S 上下樓梯　拖曳滑鼠或 A／D 環顧
+點一幅畫走近看　T 自動導覽</UILabel>
+    <UILabel id="height" fontSize="12" color="#a99c88" fontFamily="monospace">高度 0.0 m</UILabel>
+  </UILayout>
+
+  <!-- 右上：自動導覽 -->
+  <UILayout position="absolute" right="18" top="18">
+    <UIButton id="tourBtn" text="▶ 自動導覽" onClick="tour"/>
+  </UILayout>
+
+  <!-- 看畫時：下方的作品資訊、上一件／下一件 -->
+  <UILayout id="workPanel" position="absolute" left="0" right="0" bottom="24" align="center" hidden="true">
+    <UILayout style="chip" align="center" gap="8" padding="14 20">
+      <UILabel id="workTitle" fontSize="20" fontWeight="bold" color="#ffffff">作品</UILabel>
+      <UILabel id="workIndex" fontSize="12.5" color="#c9a35a">第 1 / 31 件</UILabel>
+      <UILayout dir="h" gap="8">
+        <UIButton text="◀ 上一件" onClick="prevWork"/>
+        <UIButton text="回到樓梯" onClick="backToStairs"/>
+        <UIButton text="下一件 ▶" onClick="nextWork"/>
+      </UILayout>
+    </UILayout>
+  </UILayout>
+</UI>

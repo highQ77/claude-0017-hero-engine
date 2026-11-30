@@ -1,0 +1,38 @@
+/**
+ * 展出的作品（public/works 裡的圖檔，依這個順序從一樓往上掛）。
+ * 新增作品：把圖檔放進 public/works，再把檔名加到這裡（正方形的圖最好，畫框是正方形）。
+ */
+export const WORKS: readonly string[] = [
+  'ascii-light-010.png',
+  'moon-008.png',
+  'mountain-with-sea-012.png',
+  'garden-with-fish-2.png',
+  'mountain-with-sun.png',
+  'float-fish-001.png',
+  'rock-bg-and-tree-009.png',
+  'flower-show-010.png',
+  'abstract-turb-011.png',
+  'algo-tree-with-abstract-bg-011.png',
+  'abstract-impact.png',
+  'abstract-fantacy-stone-023.png',
+  'abstract-fantacy-vector-013.png',
+  'abstract-ink-flow-005.png',
+  'abstract-radio-disp-v3-006.png',
+  'abstract-real-tex-003.png',
+  'abstract-smoke-006.png',
+  'abstract-splash-ink-with-bubble-011.png',
+  'colorful-liquid-005.png',
+  'diamond-pattern-001.png',
+  'diamond-pattern-fast-012.png',
+  'diamond-pattern-simple-003.png',
+  'fantastic-grid-007.png',
+  'graffiti-style-008.png',
+  'kaleido-real-002.png',
+  'kaleido-unreal-011.png',
+  'kali-tex-005.png',
+  'matrix-pattern-003.png',
+  'sea-anemone-008.png',
+  'abstract-candy.png',
+  'strange-city-005.png',
+  'liquid-party-011.png',
+];
