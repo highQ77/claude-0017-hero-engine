@@ -98,6 +98,13 @@ export class UIPainter {
   /** 上一次 paint() 在重畫範圍內畫了幾樣東西（蓋帽模式判斷是不是空的） */
   paintedCount = 0;
   private region: Rect | null = null;
+  /**
+   * 在畫布上直接做毛玻璃（backdropBlur：模糊已經畫在元件下面的東西）。獨立畫布顯示層（CanvasUIRenderer）開啟；
+   * 疊在 3D 畫面上時由 RenderPlugin 在顯示卡上做，這裡不做
+   */
+  canvasBackdrop = false;
+  private blurCanvas: HTMLCanvasElement | OffscreenCanvas | null = null;
+  private blurCanvas2: HTMLCanvasElement | OffscreenCanvas | null = null;
 
   /**
    * @param images 依網址取得已載入圖片的函式
@@ -245,6 +252,8 @@ export class UIPainter {
         }
       }
 
+      if (this.canvasBackdrop && a.backdropBlur !== undefined)
+        this.paintBackdrop(ctx, x, y, w, h, radius, num(a.backdropBlur, 0));
       if (isVisibleColor(background)) {
         const shadow = state.gpuShadow && el === this.plainRoot ? null : parseShadow(a.shadow);
         if (shadow) {
@@ -342,6 +351,103 @@ export class UIPainter {
    * bgOpacity：透明度；bgFilter：濾鏡（例如 grayscale(1)、brightness(1.2)）
    * 都會依 radius 裁成圓角。
    */
+  /**
+   * 毛玻璃（畫布版）：把元件範圍下面已經畫好的畫面模糊後畫回去（裁成圓角），再畫半透明的底色。
+   * 支援 ctx.filter 時用 blur()；不支援（舊的 Safari）時先縮小再放大，效果接近
+   */
+  private paintBackdrop(
+    ctx: Context2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    radius: number,
+    amount: number,
+  ): void {
+    if (amount <= 0 || w <= 0 || h <= 0) return;
+    const m = ctx.getTransform();
+    const k = Math.abs(m.a) || 1;
+    const blur = amount * k;
+    const pad = Math.ceil(blur * 2);
+    const cw = ctx.canvas.width;
+    const ch = ctx.canvas.height;
+    const sx = Math.max(0, Math.floor(m.a * x + m.e) - pad);
+    const sy = Math.max(0, Math.floor(m.d * y + m.f) - pad);
+    const ex = Math.min(cw, Math.ceil(m.a * (x + w) + m.e) + pad);
+    const ey = Math.min(ch, Math.ceil(m.d * (y + h) + m.f) + pad);
+    const sw = ex - sx;
+    const sh = ey - sy;
+    if (sw <= 0 || sh <= 0) return;
+    const make = () =>
+      typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas');
+    if (!this.blurCanvas) this.blurCanvas = make();
+    const t = this.blurCanvas;
+    const g = t.getContext('2d') as Context2D | null;
+    if (!g) return;
+    if (t.width < sw || t.height < sh) {
+      t.width = Math.max(t.width, sw);
+      t.height = Math.max(t.height, sh);
+    }
+    g.save();
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.imageSmoothingEnabled = true;
+    g.imageSmoothingQuality = 'high';
+    const tw = sw;
+    const th = sh;
+    if (typeof (g as { filter?: unknown }).filter === 'string') {
+      g.clearRect(0, 0, sw, sh);
+      (g as { filter: string }).filter = `blur(${blur}px)`;
+      g.drawImage(ctx.canvas as CanvasImageSource, sx, sy, sw, sh, 0, 0, sw, sh);
+    } else {
+      // 不支援 filter（舊的 Safari）：每次縮小一半（2×2 平均）到約 1/(blur/2)，再每次放大一倍（平滑插值），近似高斯模糊
+      if (!this.blurCanvas2) this.blurCanvas2 = make();
+      const t2 = this.blurCanvas2;
+      const g2 = t2.getContext('2d') as Context2D | null;
+      if (!g2) {
+        g.restore();
+        return;
+      }
+      if (t2.width < sw || t2.height < sh) {
+        t2.width = Math.max(t2.width, sw);
+        t2.height = Math.max(t2.height, sh);
+      }
+      g2.setTransform(1, 0, 0, 1, 0, 0);
+      g2.imageSmoothingEnabled = true;
+      g2.imageSmoothingQuality = 'high';
+      g.clearRect(0, 0, sw, sh);
+      g.drawImage(ctx.canvas as CanvasImageSource, sx, sy, sw, sh, 0, 0, sw, sh);
+      const steps = Math.max(1, Math.round(Math.log2(Math.max(2, blur / 2))) + 1);
+      const sizes: [number, number][] = [[sw, sh]];
+      for (let n = 0; n < steps; n++) {
+        const [pw, ph] = sizes[sizes.length - 1];
+        sizes.push([Math.max(1, Math.round(pw / 2)), Math.max(1, Math.round(ph / 2))]);
+      }
+      // 來回在兩張畫布之間畫：縮小到最小，再放大回原本的大小（結果留在 t）
+      let src: Context2D = g;
+      let dst: Context2D = g2;
+      const pass = (from: [number, number], to: [number, number]) => {
+        // 整張清掉：平滑取樣會取到範圍外一點點，不能留著上一次比較大的畫面
+        dst.clearRect(0, 0, sw, sh);
+        dst.drawImage(src.canvas as CanvasImageSource, 0, 0, from[0], from[1], 0, 0, to[0], to[1]);
+        [src, dst] = [dst, src];
+      };
+      for (let n = 1; n < sizes.length; n++) pass(sizes[n - 1], sizes[n]);
+      for (let n = sizes.length - 1; n > 0; n--) pass(sizes[n], sizes[n - 1]);
+      if (src !== g) {
+        g.clearRect(0, 0, sw, sh);
+        g.drawImage(src.canvas as CanvasImageSource, 0, 0, sw, sh, 0, 0, sw, sh);
+      }
+    }
+    g.restore();
+    ctx.save();
+    roundRectPath(ctx, x, y, w, h, radius);
+    ctx.clip();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(t as CanvasImageSource, 0, 0, tw, th, sx, sy, sw, sh);
+    ctx.restore();
+  }
+
   private paintBackgroundImage(
     ctx: Context2D,
     el: UIElement,

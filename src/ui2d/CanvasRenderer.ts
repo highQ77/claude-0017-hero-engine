@@ -1,4 +1,5 @@
-import type { UICanvasLayers } from './elements';
+import type { Rect, UICanvasLayers } from './elements';
+import { collectBackdropBlur } from './glass';
 import type { UI2D } from './UI2D';
 import { UIPainter, type Context2D } from './UIPainter';
 
@@ -34,6 +35,36 @@ export interface ScreenFader {
    * @param color 顏色（CSS 顏色）
    */
   set(opacity: number, color?: string): void;
+}
+
+/**
+ * 局部重畫碰到毛玻璃時，把範圍擴大到整個毛玻璃加上模糊的範圍：
+ * 模糊會取周圍的畫面，範圍外是上一次畫的（包含毛玻璃自己），不擴大的話邊緣會越畫越不對
+ * @param ui 介面
+ * @param regions 重畫的範圍
+ */
+function withBackdrop(ui: UI2D, regions: Rect[]): Rect[] {
+  const { regions: glass, blur } = collectBackdropBlur(ui);
+  if (!glass.length) return regions;
+  const pad = blur * 2 + 2;
+  const hit = (a: Rect, b: Rect) =>
+    a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+  return regions.map((r) => {
+    let out = r;
+    for (const g of glass) {
+      const e = { x: g.x - pad, y: g.y - pad, width: g.width + pad * 2, height: g.height + pad * 2 };
+      if (!hit(out, e)) continue;
+      const x = Math.min(out.x, e.x);
+      const y = Math.min(out.y, e.y);
+      out = {
+        x,
+        y,
+        width: Math.max(out.x + out.width, e.x + e.width) - x,
+        height: Math.max(out.y + out.height, e.y + e.height) - y,
+      };
+    }
+    return out;
+  });
 }
 
 /**
@@ -75,6 +106,7 @@ export class CanvasUIRenderer implements UIRenderer {
   attach(ui: UI2D): void {
     this.ui = ui;
     this.painter = new UIPainter((url) => ui.imageSource(url));
+    this.painter.canvasBackdrop = true;
     const local = (e: { clientX: number; clientY: number }) => {
       const r = this.canvas.getBoundingClientRect();
       // 容器可能被縮放（例如編輯器預覽），換算回介面座標
@@ -135,7 +167,8 @@ export class CanvasUIRenderer implements UIRenderer {
     }
     if (regions && !resized) {
       // 局部重畫
-      for (const r of regions) this.painter.paint(this.ctx, ui.root, width, height, pr, ui.paintState, r);
+      for (const r of withBackdrop(ui, regions))
+        this.painter.paint(this.ctx, ui.root, width, height, pr, ui.paintState, r);
       return;
     }
     this.painter.paint(this.ctx, ui.root, width, height, pr, ui.paintState);
