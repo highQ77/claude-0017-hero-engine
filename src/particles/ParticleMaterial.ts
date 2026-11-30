@@ -78,7 +78,8 @@ function particleNodes() {
     If(stretch.greaterThan(0).and(speed.greaterThan(1e-4)), () => {
       // 沿螢幕上的移動方向拉長
       const dir = viewVelocity.div(speed);
-      const perp = vec2(dir.y.negate(), dir.x);
+      // 垂直方向要是 (dir.y, -dir.x)：(-dir.y, dir.x) 會讓面片鏡像翻面，變成背面被剔除，拉長的粒子就看不見
+      const perp = vec2(dir.y, dir.x.negate());
       corner.assign(
         dir
           .mul(positionGeometry.y)
