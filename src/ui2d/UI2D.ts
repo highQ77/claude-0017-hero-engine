@@ -318,6 +318,8 @@ export class UI2D {
    * 元件的左上角是 0, 0）；null 表示整個重畫。顯示層用 consumeLayerDamage 取出
    */
   private layerDamage = new Map<UIElement, Rect[] | null>();
+  /** 捲動區這次要平移多少（scrollShift 的顯示層用） */
+  private scrollShifts = new Map<UIScrollView, { dx: number; dy: number }>();
   /** 上一次排版時：每個元件所在的圖層、父元件與在父元件裡的順序（分層繪製時比對用） */
   private prevPlace = new Map<UIElement, { layer: UIElement | null; parent: UIElement | null; index: number }>();
   /** 上一次排版時有幾個圖層（有圖層時改用分層的方式判斷要重畫哪裡） */
@@ -519,6 +521,7 @@ export class UI2D {
     this.prevRects = new Map();
     this.prevPlace = new Map();
     this.layerDamage = new Map();
+    this.scrollShifts = new Map();
     this.unknownComponents = [];
     this.baseUrl = baseUrl;
     this.styles = new Map();
@@ -1644,13 +1647,36 @@ export class UI2D {
   scrollTo(list: UIScrollView, left: number, top: number): void {
     const maxLeft = Math.max(0, list.contentWidth - list.layout.width);
     const maxTop = Math.max(0, list.contentHeight - list.layout.height);
-    const l = Math.min(maxLeft, Math.max(0, left));
-    const t = Math.min(maxTop, Math.max(0, top));
+    // 對齊裝置像素（觸控板的捲動量常有小數）：內容的位置是整數像素，捲動時可以直接平移已經畫好的像素
+    const pr = this.pixelRatio || 1;
+    const snap = (v: number, max: number) => Math.min(max, Math.max(0, Math.round(v * pr) / pr));
+    const l = snap(left, maxLeft);
+    const t = snap(top, maxTop);
     if (l === list.scrollLeft && t === list.scrollTop) return;
+    const dx = list.scrollLeft - l;
+    const dy = list.scrollTop - t;
     list.scrollLeft = l;
     list.scrollTop = t;
     list.emit('scroll');
-    this.invalidate(list);
+    if (this.renderer?.scrollShift && this.layerOf(list)) {
+      // 顯示層平移圖層裡已經畫好的內容，只重畫露出來的部分（同一幀捲動好幾次時累加）
+      const s = this.scrollShifts.get(list);
+      if (s) {
+        s.dx += dx;
+        s.dy += dy;
+      } else this.scrollShifts.set(list, { dx, dy });
+      this.scheduleRender();
+    } else this.invalidate(list);
+  }
+
+  /**
+   * 顯示層呼叫：取出這次要平移的捲動區（內容往右、往下移多少，介面座標）。
+   * 顯示層沒辦法平移時要自己 invalidate 那個捲動區
+   */
+  consumeScrollShifts(): Map<UIScrollView, { dx: number; dy: number }> {
+    const out = this.scrollShifts;
+    if (out.size) this.scrollShifts = new Map();
+    return out;
   }
 
   /** 比對這次與上次排版的位置：移動或改變大小的元件要重畫；結構改變（新增、移除）則整張重畫 */

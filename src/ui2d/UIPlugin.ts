@@ -281,6 +281,8 @@ class EngineUIRenderer implements UIRenderer {
   private readonly probe = new UIPainter(() => undefined);
   /** 支援分層繪製（layer="true" 的元件畫在自己的貼圖上） */
   readonly layered = true;
+  /** 圖層裡的捲動區捲動時平移已經畫好的內容（見 shiftScroll） */
+  readonly scrollShift = true;
   /** 分層繪製用的繪圖器 */
   private painter: UIPainter | null = null;
   /** 分層繪製：圖層元件 → 它的貼圖與四邊形 */
@@ -356,12 +358,61 @@ class EngineUIRenderer implements UIRenderer {
     this.updateLayers();
     const ui = this.ui;
     const plan = ui?.root ? this.planLayers(ui.root) : null;
+    const shifts = ui ? ui.consumeScrollShifts() : new Map<UIScrollView, { dx: number; dy: number }>();
     if (!ui || !plan || (plan.layers.length === 0 && this.uiLayers.size === 0)) {
+      // 沒有分層：捲動區整個重畫
+      for (const list of shifts.keys()) ui?.invalidate(list);
       if (this.main) this.leaveLayered();
       this.target.render();
       return;
     }
-    this.renderLayered(ui, plan);
+    this.renderLayered(ui, plan, shifts);
+  }
+
+  /**
+   * 捲動區在圖層裡可不可以直接平移已經畫好的像素：
+   * 捲動區沒有圓角與背景圖、上層（到圖層為止）沒有背景圖與縮放、沒有東西畫在它上面、不碰到圖層的圓角
+   */
+  private canShift(ui: UI2D, list: UIScrollView, layer: UIElement): boolean {
+    if (num(list.attrs.radius, 0) > 0 || list.attrs.bgImage) return false;
+    for (let p: UIElement | null = list; p && p !== layer; p = p.parent) {
+      if (p.attrs.bgImage || (p !== list && p.scale !== 1)) return false;
+    }
+    if (layer.attrs.bgImage) return false;
+    const open = ui.paintState.openSelect;
+    if (open && ui.layerOf(open) === layer) return false;
+    const r = list.absoluteRect;
+    // 圖層的圓角：捲動區碰到四個角的範圍時不平移（角落的像素不是均勻的背景）
+    const o = layer.absoluteRect;
+    const rad = num(layer.attrs.radius, 0);
+    if (rad > 0) {
+      const nearX = r.x < o.x + rad || r.x + r.width > o.x + o.width - rad;
+      const nearY = r.y < o.y + rad || r.y + r.height > o.y + o.height - rad;
+      if (nearX && nearY) return false;
+    }
+    // 依繪製順序，捲動區之後畫、和它重疊的東西（有底色、框線、文字、圖片的）
+    let after = false;
+    let covered = false;
+    const hit = (a: Rect) => a.x < r.x + r.width && a.x + a.width > r.x && a.y < r.y + r.height && a.y + a.height > r.y;
+    const visit = (el: UIElement): void => {
+      if (covered || !el.visible) return;
+      if (el === list) {
+        after = true;
+        return;
+      }
+      if (after) {
+        const a = el.attrs;
+        const paints =
+          el.type !== 'UILayout' || a.background !== undefined || a.border !== undefined || a.shadow !== undefined;
+        if (paints && hit(el.absoluteRect)) {
+          covered = true;
+          return;
+        }
+      }
+      for (const c of el.children) visit(c);
+    };
+    visit(layer);
+    return !covered;
   }
 
   // ───────── 分層繪製 ─────────
@@ -588,7 +639,7 @@ class EngineUIRenderer implements UIRenderer {
     this.target.markDirty();
   }
 
-  private renderLayered(ui: UI2D, plan: LayerPlan): void {
+  private renderLayered(ui: UI2D, plan: LayerPlan, shifts: Map<UIScrollView, { dx: number; dy: number }>): void {
     const root = ui.root!;
     const painter = this.painter!;
     const { width, height } = ui.size;
@@ -730,10 +781,35 @@ class EngineUIRenderer implements UIRenderer {
       const ah = fit(r.height + margin * 2, t.alloc?.height);
       const origin = { x: r.x - margin, y: r.y - margin };
       const paintState = { ...state, subtree: el, origin, noOverlays: true, gpuShadow: true };
-      const pending = t.pending;
-      t.pending = [];
       // 即時縮放中：先用 1 倍像素比畫（每一步要重畫、上傳的像素少很多），結束時再畫清晰的
       const lpr = el.liveResize ? Math.min(1, pr) : pr;
+      let pending = t.pending;
+      t.pending = [];
+      // 這個圖層裡捲動的捲動區：平移已經畫好的像素，只重畫露出來的部分與捲軸
+      const sameSize =
+        t.target.canvas.width === Math.max(1, Math.round(aw * lpr)) &&
+        t.target.canvas.height === Math.max(1, Math.round(ah * lpr));
+      for (const [list, d] of shifts) {
+        if (ui.layerOf(list) !== el) continue;
+        shifts.delete(list);
+        if (pending === null) continue; // 整張重畫
+        const a = list.absoluteRect;
+        const rect = { x: a.x - origin.x, y: a.y - origin.y, width: a.width, height: a.height };
+        const extra: Rect[] = [];
+        if (sameSize && this.canShift(ui, list, el) && t.target.shift(rect, d.dx, d.dy, lpr)) {
+          const { x, y, width: w, height: h } = rect;
+          if (d.dy > 0) extra.push({ x, y, width: w, height: d.dy + 1 });
+          if (d.dy < 0) extra.push({ x, y: y + h + d.dy - 1, width: w, height: -d.dy + 1 });
+          if (d.dx > 0) extra.push({ x, y, width: d.dx + 1, height: h });
+          if (d.dx < 0) extra.push({ x: x + w + d.dx - 1, y, width: -d.dx + 1, height: h });
+          // 捲軸、四邊（對不齊像素的邊緣）
+          extra.push({ x: x + w - 10, y, width: 10, height: h }, { x, y: y + h - 10, width: w, height: 10 });
+          extra.push({ x: x - 1, y: y - 1, width: w + 2, height: 3 }, { x: x - 1, y: y - 1, width: 3, height: h + 2 });
+          // 這次本來就要重畫的範圍：平移之後的位置也要重畫（舊的內容被搬過去了）
+          for (const p of pending ?? []) extra.push({ ...p, x: p.x + d.dx, y: p.y + d.dy });
+        } else extra.push({ x: rect.x - 2, y: rect.y - 2, width: rect.width + 4, height: rect.height + 4 });
+        pending = [...(pending ?? []), ...extra];
+      }
       const drew = t.target.draw(aw, ah, lpr, pending ?? null, (ctx, reg) =>
         painter.paint(
           ctx,
@@ -758,6 +834,8 @@ class EngineUIRenderer implements UIRenderer {
         t.shadow.uniforms.order.value = layer.minOrder - 0.5;
       }
     });
+    // 沒有畫到的圖層裡的捲動區（例如圖層這次不顯示）：整個重畫
+    for (const list of shifts.keys()) ui.invalidate(list);
     this.placed = plan.layers.map((l) => l.el);
     // 毛玻璃逐層模糊用：依繪製順序的每一張貼圖
     this.backdropOrder = [];

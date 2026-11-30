@@ -25,6 +25,11 @@ export interface UIRenderer {
    * 移動、縮放、淡入淡出只改貼圖的位置與透明度，不用重畫
    */
   readonly layered?: boolean;
+  /**
+   * 圖層裡的捲動區捲動時，平移已經畫好的內容、只重畫露出來的部分（顯示層用 UI2D.consumeScrollShifts 取出平移量）。
+   * 沒有時捲動整個捲動區重畫
+   */
+  readonly scrollShift?: boolean;
 }
 
 /** 全螢幕單色層：opacity 0（看不到）～ 1（完全蓋住） */

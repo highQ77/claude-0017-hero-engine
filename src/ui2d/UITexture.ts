@@ -97,6 +97,10 @@ export class UITextureRenderer implements UIRenderer {
     null;
   /** 局部更新用的像素資料貼圖（uploadMode 為 pixels 時） */
   private patchData: { texture: THREE.DataTexture; data: Uint8Array; width: number; height: number } | null = null;
+  /** 捲動平移用：GPU 上暫存一塊（同一張貼圖不能自己複製到自己） */
+  private shiftTexture: THREE.DataTexture | null = null;
+  /** 捲動平移用：畫布上暫存一塊（gpu 畫布） */
+  private shiftCanvas: HTMLCanvasElement | OffscreenCanvas | null = null;
   private readonly region = new THREE.Box2();
   private readonly position = new THREE.Vector2();
 
@@ -237,6 +241,87 @@ export class UITextureRenderer implements UIRenderer {
     return true;
   }
 
+  /**
+   * 捲動：把畫布與貼圖上的一塊平移（只動像素，不重畫、不上傳），露出來的部分由呼叫的人標記重畫。
+   * 平移量要是整數的裝置像素；還沒畫過、沒有可以平移的部分時回傳 false（呼叫的人改成重畫整塊）
+   * @param rect 範圍（畫布的 CSS 像素）
+   * @param dx 內容往右移多少（CSS 像素）
+   * @param dy 內容往下移多少（CSS 像素）
+   * @param pr 畫布的像素比
+   */
+  shift(rect: Rect, dx: number, dy: number, pr: number): boolean {
+    if (!this.painted) return false;
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    const ddx = Math.round(dx * pr);
+    const ddy = Math.round(dy * pr);
+    if (Math.abs(dx * pr - ddx) > 0.01 || Math.abs(dy * pr - ddy) > 0.01) return false;
+    const x0 = Math.max(0, Math.round(rect.x * pr));
+    const y0 = Math.max(0, Math.round(rect.y * pr));
+    const x1 = Math.min(w, Math.round((rect.x + rect.width) * pr));
+    const y1 = Math.min(h, Math.round((rect.y + rect.height) * pr));
+    // 平移後還留在範圍裡的部分（來源）
+    const sx0 = Math.max(x0, x0 - ddx);
+    const sx1 = Math.min(x1, x1 - ddx);
+    const sy0 = Math.max(y0, y0 - ddy);
+    const sy1 = Math.min(y1, y1 - ddy);
+    const sw = sx1 - sx0;
+    const sh = sy1 - sy0;
+    if (sw <= 0 || sh <= 0) return false;
+    // GPU 的貼圖：先複製到暫存貼圖，再放回平移後的位置（貼圖上下翻轉：第 0 列是畫布的最下面一列）。
+    // 要在平移畫布之前（貼圖還沒上傳的話，複製前會先上傳目前的畫布）
+    const copier = this.copier?.() ?? null;
+    if (copier) {
+      const tw = Math.ceil(sw / PATCH_STEP) * PATCH_STEP;
+      const th = Math.ceil(sh / PATCH_STEP) * PATCH_STEP;
+      let t = this.shiftTexture;
+      if (!t || t.image.width < tw || t.image.height < th) {
+        t?.dispose();
+        const tw2 = Math.max(tw, t?.image.width ?? 0);
+        const th2 = Math.max(th, t?.image.height ?? 0);
+        t = new THREE.DataTexture(new Uint8Array(tw2 * th2 * 4), tw2, th2, THREE.RGBAFormat, THREE.UnsignedByteType);
+        t.colorSpace = this.texture.colorSpace;
+        t.minFilter = t.magFilter = THREE.LinearFilter;
+        t.generateMipmaps = false;
+        t.flipY = false;
+        t.needsUpdate = true;
+        this.shiftTexture = t;
+      }
+      this.region.min.set(sx0, h - sy1);
+      this.region.max.set(sx1, h - sy0);
+      this.position.set(0, 0);
+      copier.copyTextureToTexture(this.texture, t, this.region, this.position);
+      this.region.min.set(0, 0);
+      this.region.max.set(sw, sh);
+      this.position.set(sx0 + ddx, h - (sy1 + ddy));
+      copier.copyTextureToTexture(t, this.texture, this.region, this.position);
+    }
+    // 畫布：cpu 畫布用像素資料（putImageData 直接取代、不混色）；gpu 畫布經過暫存的畫布
+    if (this.cpu) {
+      const img = this.ctx.getImageData(sx0, sy0, sw, sh);
+      this.ctx.putImageData(img, sx0 + ddx, sy0 + ddy);
+    } else {
+      let c = this.shiftCanvas;
+      if (!c) c = this.shiftCanvas = makeCanvas();
+      if (c.width < sw || c.height < sh) {
+        c.width = Math.max(c.width, sw);
+        c.height = Math.max(c.height, sh);
+      }
+      const g = c.getContext('2d') as Context2D;
+      g.clearRect(0, 0, sw, sh);
+      g.drawImage(this.canvas as CanvasImageSource, sx0, sy0, sw, sh, 0, 0, sw, sh);
+      const ctx = this.ctx;
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(sx0 + ddx, sy0 + ddy, sw, sh);
+      ctx.drawImage(c as CanvasImageSource, 0, 0, sw, sh, sx0 + ddx, sy0 + ddy, sw, sh);
+      ctx.restore();
+    }
+    // 沒有可以在 GPU 上複製的繪製器：整張上傳（仍然省下重畫）
+    if (!copier) this.texture.needsUpdate = true;
+    return true;
+  }
+
   /** 把畫布上的一塊（CSS 像素）上傳到介面貼圖的同一個位置 */
   private uploadRegion(copier: UITextureCopier, r: Rect, pr: number, w: number, h: number): void {
     const x0 = Math.max(0, Math.floor(r.x * pr));
@@ -315,6 +400,8 @@ export class UITextureRenderer implements UIRenderer {
     this.patch = null;
     this.patchData?.texture.dispose();
     this.patchData = null;
+    this.shiftTexture?.dispose();
+    this.shiftTexture = null;
     this.texture.dispose();
     this.ui = null;
     this.painter = null;

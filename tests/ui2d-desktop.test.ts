@@ -3,7 +3,7 @@
  */
 import { describe, expect, test } from 'vitest';
 import { partitionBackdrop } from '../src/render/RenderPlugin';
-import { UI2D, measure, type UIElement, type UIRenderer } from '../src/ui2d';
+import { UI2D, measure, type UIElement, type UIRenderer, type UIScrollView } from '../src/ui2d';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -83,6 +83,66 @@ describe('分層繪製', () => {
       );
     expect(covers(before)).toBe(true);
     expect(covers(after)).toBe(true);
+  });
+});
+
+describe('捲動平移（scrollShift 的顯示層）', () => {
+  const LIST = `
+    <UI>
+      <UILayout id="win" layer="true" position="absolute" left="50" top="50" width="300" height="200" background="#333">
+        <UIScrollView id="list" height="150" scroll="v">
+          ${Array.from({ length: 20 }, (_, i) => `<UILabel height="30">第 ${i} 列</UILabel>`).join('')}
+        </UIScrollView>
+      </UILayout>
+    </UI>`;
+
+  async function shiftSetup() {
+    const ui = await UI2D.create({ container: null, width: 800, height: 600, measure: measure.fixed(0.5) });
+    const layers: ReturnType<UI2D['consumeLayerDamage']>[] = [];
+    const renderer: UIRenderer = {
+      layered: true,
+      scrollShift: true,
+      attach() {},
+      render: () => {
+        layers.push(ui.consumeLayerDamage());
+        ui.consumeDamage();
+      },
+      dispose() {},
+    };
+    ui.setRenderer(renderer);
+    ui.loadString(LIST);
+    await flush();
+    layers.length = 0;
+    return { ui, layers };
+  }
+
+  test('捲動不標記重畫，平移量累加給顯示層', async () => {
+    const { ui, layers } = await shiftSetup();
+    const list = ui.require<UIScrollView>('list');
+    ui.scrollTo(list, 0, 10);
+    ui.scrollTo(list, 0, 25);
+    await flush();
+    expect(layers.at(-1)?.size ?? 0).toBe(0); // 圖層沒有要重畫的範圍
+    expect(ui.consumeScrollShifts().get(list)).toEqual({ dx: 0, dy: -25 });
+    expect(ui.consumeScrollShifts().size).toBe(0); // 取出後清空
+  });
+
+  test('捲動位置對齊裝置像素', async () => {
+    const { ui } = await shiftSetup();
+    const list = ui.require<UIScrollView>('list');
+    ui.scrollTo(list, 0, 10.37);
+    const pr = ui.pixelRatio || 1;
+    expect(Math.abs(list.scrollTop * pr - Math.round(list.scrollTop * pr))).toBeLessThan(1e-9);
+  });
+
+  test('顯示層不支援平移：照舊重畫整個捲動區', async () => {
+    const { ui, renders } = await setup(LIST, true);
+    const list = ui.require<UIScrollView>('list');
+    ui.scrollTo(list, 0, 30);
+    await flush();
+    const win = ui.require('win');
+    expect(renders.at(-1)?.layers?.get(win)?.length ?? 0).toBeGreaterThan(0);
+    expect(ui.consumeScrollShifts().size).toBe(0);
   });
 });
 
