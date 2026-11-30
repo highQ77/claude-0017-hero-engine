@@ -31,8 +31,8 @@
       </UILayout>
       <UILayout style="separator"/>
       <UILayout id="taskApps" style="taskApps"/>
-      <UILayout style="taskRight">
-        <UILayout style="taskClockBox" cursor="pointer" onClick="toggleNotifications" tooltip="通知">
+      <UILayout id="taskRight" style="taskRight">
+        <UILayout id="taskClockBox" style="taskClockBox" cursor="pointer" onClick="toggleNotifications" tooltip="通知">
           <UILabel id="clock" style="taskClock">--:--</UILabel>
           <UILabel id="date" style="taskClock">----</UILabel>
         </UILayout>

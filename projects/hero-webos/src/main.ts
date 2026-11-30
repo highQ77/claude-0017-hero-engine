@@ -22,6 +22,7 @@ import {
   type Design,
   type ModeSetting,
   buildTheme,
+  onTheme,
   resolveMode,
   setTheme,
   theme,
@@ -172,7 +173,13 @@ function segmented<T extends string>(
 
 // ───────── 用引擎介面畫的應用程式 ─────────
 
-/** 設定：設計風格、外觀、桌布、透明效果、使用者名稱、全螢幕 */
+/** 設定視窗裡的全螢幕按鈕（設定開著時；進入、離開全螢幕時更新文字） */
+let settingsFullscreenButton: UIElement | null = null;
+
+/** 全螢幕按鈕的文字 */
+const fullscreenLabel = () => (isFullscreen() ? '離開全螢幕' : '進入全螢幕');
+
+/** 設定：全螢幕、設計風格、外觀、桌布、強調色、透明效果、介面大小、使用者名稱、減少動態效果 */
 appById('settings')!.native = (body: UIElement, u: UI2D) => {
   const t = theme();
   // 選項很多：放在可以捲動的區域（視窗可以縮放）
@@ -184,6 +191,17 @@ appById('settings')!.native = (body: UIElement, u: UI2D) => {
   body.set('gap', '0');
   body.add(list);
   list.add(label(u, '個人化', { fontSize: t.design === 'apple' ? '20' : '20', fontWeight: 'bold', padding: '0 0 6' }));
+  // 全螢幕：放在最上面（最常用）；進入、離開時按鈕的文字跟著換（按 Esc 離開也會更新）
+  settingsFullscreenButton = u.createElement('UIButton', {
+    text: fullscreenLabel(),
+    fontFamily: t.font,
+    ...t.segment.item,
+    color: t.colors.onAccent,
+    background: t.colors.accentBg,
+    hoverBackground: t.colors.accentHover,
+  });
+  settingsFullscreenButton.on('click', toggleFullscreen);
+  list.add(settingCard(u, '全螢幕', '整個桌面佔滿螢幕（按 Esc 離開）', settingsFullscreenButton));
   // 設計風格、外觀：換了之後整個介面重新套用（設定視窗的內容也會重建）
   list.add(
     settingCard(
@@ -369,17 +387,6 @@ appById('settings')!.native = (body: UIElement, u: UI2D) => {
     saveSettings();
   });
   list.add(settingCard(u, '使用者名稱', '顯示在開始選單下面', name));
-  const full = u.createElement<UIElement & { checked: boolean }>('UIToggle', {
-    checked: isFullscreen() ? 'true' : 'false',
-    boxSize: '20',
-    switchWidth: t.design === 'apple' ? '36' : '40',
-    accent: t.colors.accentBg,
-    offColor: t.mode === 'dark' ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.14)',
-  });
-  full.on('change', () => {
-    if (full.checked !== isFullscreen()) toggleFullscreen();
-  });
-  list.add(settingCard(u, '全螢幕', '整個桌面佔滿螢幕（按 Esc 離開）', full));
   const reduce = u.createElement<UIElement & { checked: boolean }>('UIToggle', {
     checked: settings.reducedMotion ? 'true' : 'false',
     boxSize: '20',
@@ -525,6 +532,58 @@ function showUser(): void {
   ui.get<UILabel>('userInitial')?.setText([...settings.user][0] ?? '訪');
 }
 showUser();
+
+// ───────── 全螢幕按鈕（選單列的時鐘左邊；沒有選單列的設計放在工作列的時鐘左邊） ─────────
+
+/**
+ * 全螢幕的圖示（四個角；全螢幕時角往內）
+ * @param on 現在是不是全螢幕
+ * @param color 線的顏色
+ */
+function fullscreenIcon(on: boolean, color: string): string {
+  const corners = on ? 'M7 2v5H2M13 2v5h5M7 18v-5H2M13 18v-5h5' : 'M2 7V2h5M18 7V2h-5M2 13v5h5M18 13v5h-5';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 20 20"><path d="${corners}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+const barFullscreen = ui.createElement('UILayout', {
+  id: 'fullscreenButton',
+  align: 'center',
+  justify: 'center',
+  cursor: 'pointer',
+  radius: '6',
+});
+const barFullscreenIcon = ui.createElement('UIImage', { pointerEvents: 'none' });
+barFullscreen.add(barFullscreenIcon);
+barFullscreen.on('click', toggleFullscreen);
+
+/** 依主題與全螢幕的狀態更新按鈕（位置、大小、顏色、圖示、說明） */
+function updateFullscreenButtons(): void {
+  const t = theme();
+  const on = isFullscreen();
+  const inMenuBar = t.design === 'apple' || t.design === 'carbon';
+  const parent = ui.require(inMenuBar ? 'menuBar' : 'taskRight');
+  const before = ui.require(inMenuBar ? 'menuClock' : 'taskClockBox');
+  const at = parent.children.indexOf(before);
+  if (barFullscreen.parent !== parent || parent.children[at - 1] !== barFullscreen) parent.add(barFullscreen, at);
+  // 顏色和旁邊的時鐘一樣
+  // （從主題的樣式拿：換主題的當下，元件的屬性還沒重新套用）
+  const color = t.styles[inMenuBar ? 'menuBarText' : 'taskClock']?.color ?? t.colors.fg1;
+  const box = inMenuBar ? (t.design === 'carbon' ? 32 : 26) : 36;
+  const icon = inMenuBar ? 14 : 16;
+  barFullscreen
+    .set('width', String(box))
+    .set('height', String(inMenuBar ? 22 : box))
+    .set('hoverBackground', t.mode === 'dark' || t.design === 'carbon' ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.07)')
+    .set('tooltip', on ? '離開全螢幕（Esc）' : '全螢幕');
+  barFullscreenIcon.set('width', String(icon)).set('height', String(icon)).set('src', fullscreenIcon(on, color));
+  settingsFullscreenButton?.set('text', fullscreenLabel());
+  ui.requestLayout();
+}
+onTheme(() => updateFullscreenButtons());
+for (const type of ['fullscreenchange', 'webkitfullscreenchange'])
+  document.addEventListener(type, () => updateFullscreenButtons());
+updateFullscreenButtons();
 
 scenes.register(
   create.sceneFromFile('main', await load.sceneFile('scenes/main.xml'), {
