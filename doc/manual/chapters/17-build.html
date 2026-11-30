@@ -1,6 +1,6 @@
 <!-- group: 進階 -->
 <h1>打包發佈與常見問題</h1>
-<p class="lead">把遊戲打包成靜態網站，放到網頁伺服器（GitHub Pages、Netlify、自己的主機）就能玩；也可以包成 macOS App，雙擊就能玩。</p>
+<p class="lead">把遊戲打包成靜態網站，放到網頁伺服器（GitHub Pages、Netlify、自己的主機）就能玩；也可以包成 macOS App、Windows App，雙擊就能玩。</p>
 
 <h2>打包</h2>
 <script type="text/plain" class="example" data-lang="sh" data-readonly data-title="打包">
@@ -9,11 +9,13 @@ node hero build                       # 格式與程式檢查 → 型別檢查 �
 node hero build --web                 # 同上
 node hero build --mac                 # 再包成 macOS App：dist/my-game/mac/my-game.app（也會產生網頁版）
 node hero build --mac -f              # 同上，App 打開時就是全螢幕（-f 同 --fullscreen）
+node hero build --win                 # Windows App：dist/my-game/win/（安裝程式與免安裝的 .exe；macOS 上是跨平台編譯）
+node hero build --win -f              # 同上，App 打開時就是全螢幕
 
 PROJECT=my-game npx vite build        # 只打包（跳過檢查和測試）
 PROJECT=my-game npx vite preview --outDir dist/my-game/web   # 在本機預覽打包結果
 </script>
-<p>開發伺服器開著時，也可以在入口頁 <code>/portal</code> 按專案右邊的方塊圖示打包：選網頁版、macOS App 或 macOS App（全螢幕），效果和 <code>node hero build</code> 一樣（同樣先檢查再打包），但不會切換目前的專案。同一時間只能打包一個專案；打包中的專案不能刪除。</p>
+<p>開發伺服器開著時，也可以在入口頁 <code>/portal</code> 按專案右邊的方塊圖示打包：選網頁版、macOS App、Windows App（各有全螢幕的版本），效果和 <code>node hero build</code> 一樣（同樣先檢查再打包），但不會切換目前的專案。同一時間只能打包一個專案；打包中的專案不能刪除。</p>
 <p>打包時：</p>
 <ul>
   <li>只會打包遊戲頁面，UI 編輯器等開發工具不會包含在內。</li>
@@ -26,7 +28,7 @@ PROJECT=my-game npx vite preview --outDir dist/my-game/web   # 在本機預覽�
   <p>這是「不讓人直接看到內容」，<strong>不是加密</strong>：金鑰和解開的方法都在遊戲的程式裡，有心人一步一步追還是解得開。瀏覽器要能讀的東西沒辦法真正藏起來；真的不能外流的資料（答案、序號…）要放在伺服器上，不要放進遊戲。</p>
 </div>
 <div class="warn">
-  <p>打包結果要用網頁伺服器開啟，<strong>不能直接雙擊 <code>index.html</code></strong>：瀏覽器不允許從 <code>file://</code> 載入 module 程式（主控台會出現 CORS 錯誤），遊戲執行時讀取的模型、場景檔也會被擋。在本機看打包結果用上面的 <code>npx vite preview</code>，或在 <code>dist/my-game/web/</code> 裡執行任何靜態伺服器（例如 <code>python3 -m http.server</code>）。想要雙擊就能玩，請打包成 macOS App。</p>
+  <p>打包結果要用網頁伺服器開啟，<strong>不能直接雙擊 <code>index.html</code></strong>：瀏覽器不允許從 <code>file://</code> 載入 module 程式（主控台會出現 CORS 錯誤），遊戲執行時讀取的模型、場景檔也會被擋。在本機看打包結果用上面的 <code>npx vite preview</code>，或在 <code>dist/my-game/web/</code> 裡執行任何靜態伺服器（例如 <code>python3 -m http.server</code>）。想要雙擊就能玩，請打包成 macOS App 或 Windows App。</p>
 </div>
 
 <h2>macOS App（Tauri）</h2>
@@ -38,7 +40,24 @@ PROJECT=my-game npx vite preview --outDir dist/my-game/web   # 在本機預覽�
   <li><strong>全螢幕</strong>：加上 <code>-f</code>（或 <code>--fullscreen</code>）時，App 打開就是 macOS 的全螢幕。玩家可以按 <kbd>⌃</kbd> + <kbd>⌘</kbd> + <kbd>F</kbd> 或選單「顯示方式 → 結束全螢幕」離開，離開後回到 1280 × 720 的視窗。<code>-f</code> 只用在桌面版；網頁版要全螢幕請在遊戲裡呼叫瀏覽器的 Fullscreen API（例如按鈕裡呼叫 <code>document.documentElement.requestFullscreen()</code>）。</li>
   <li><strong>圖示</strong>：在專案資料夾放 <code>icon.png</code>（建議 1024 × 1024、正方形）就會用它；沒有時用引擎預設的圖示。</li>
   <li>App 的識別碼是 <code>com.heroengine.專案名稱</code>。沒有簽章：別人的電腦第一次打開時，要在 Finder 裡按右鍵 →「打開」。</li>
-  <li>Windows、iOS、Android 還不支援（<code>--windows</code> 等參數會提示）。</li>
+  <li>iOS、Android、Linux 還不支援（<code>--ios</code> 等參數會提示）。</li>
+</ul>
+
+<h2>Windows App（Tauri）</h2>
+<p><code>node hero build --win</code>（或 <code>--windows</code>）把網頁版包成 64 位元的 Windows App，輸出到 <code>dist/專案名稱/win/</code>：</p>
+<ul>
+  <li><code>專案名稱-setup.exe</code>：安裝程式。電腦沒有 WebView2（Windows 用的網頁引擎）時會自動下載安裝。</li>
+  <li><code>專案名稱.exe</code>：免安裝版，遊戲檔案都包在裡面，雙擊就能玩。需要 WebView2（Windows 10、11 大多已經內建）。</li>
+  <li><strong>在 Windows 上編譯</strong>：需要 <a href="https://rustup.rs" target="_blank" rel="noopener">Rust</a> 與 Visual Studio 的 C++ 建置工具（Tauri 的需求）。</li>
+  <li><strong>在 macOS 上編譯（跨平台編譯）</strong>：另外需要下面這些（<code>node hero build --win</code> 會檢查並列出缺少的）：
+    <ul>
+      <li>用 rustup 管理的 Rust，加上 Windows 目標：<code>brew install rustup</code>、<code>rustup default stable</code>、<code>rustup target add x86_64-pc-windows-msvc</code>（Homebrew 的 <code>rust</code> 不能加目標）。</li>
+      <li><code>cargo install --locked cargo-xwin</code>：第一次編譯時下載 Microsoft 的 C 執行環境與 Windows SDK（使用即表示同意 Microsoft 的授權條款）。</li>
+      <li><code>brew install lld nsis</code>：連結 Windows 程式、製作安裝程式。</li>
+    </ul>
+  </li>
+  <li><strong>全螢幕</strong>：加上 <code>-f</code> 時打開就是全螢幕（無邊框、蓋住工作列），按 <kbd>Alt</kbd> + <kbd>F4</kbd> 關閉。</li>
+  <li>沒有程式碼簽章：別人的電腦第一次打開時，Windows SmartScreen 會警告，要按「其他資訊 → 仍要執行」。</li>
 </ul>
 
 <h2>引擎的模組結構</h2>

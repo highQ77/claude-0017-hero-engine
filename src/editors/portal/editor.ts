@@ -27,7 +27,7 @@ interface ProjectList {
 /** 打包的狀態（tools/project-build.ts 的 BuildJob） */
 interface BuildJob {
   name: string;
-  target: 'web' | 'mac';
+  target: 'web' | 'mac' | 'win';
   fullscreen: boolean;
   state: 'running' | 'done' | 'failed';
   step: string;
@@ -195,7 +195,7 @@ async function select(name: string, btn: HTMLButtonElement): Promise<void> {
 // ───────── 打包 ─────────
 
 const TARGET_LABEL = (job: Pick<BuildJob, 'target' | 'fullscreen'>) =>
-  job.target === 'web' ? '網頁版' : `macOS App${job.fullscreen ? '（全螢幕）' : ''}`;
+  `${{ web: '網頁版', mac: 'macOS App', win: 'Windows App' }[job.target]}${job.fullscreen ? '（全螢幕）' : ''}`;
 let menu: HTMLElement | null = null;
 
 function closeMenu(): void {
@@ -213,11 +213,11 @@ document.addEventListener('keydown', (e) => {
 });
 addEventListener('resize', closeMenu);
 
-/** 打包按鈕的選單：網頁版、macOS App（開發伺服器在 macOS 上時才有） */
+/** 打包按鈕的選單：網頁版、macOS App（開發伺服器在 macOS 上時才有）、Windows App（macOS 上是跨平台編譯） */
 function openBuildMenu(name: string, anchor: HTMLButtonElement): void {
   if (menu) return closeMenu();
   if (switching || building) return;
-  const options: { label: string; hint: string; target: 'web' | 'mac'; fullscreen: boolean }[] = [
+  const options: { label: string; hint: string; target: BuildJob['target']; fullscreen: boolean }[] = [
     { label: '網頁版', hint: `dist/${name}/web/`, target: 'web', fullscreen: false },
   ];
   if (canBuildMac)
@@ -225,6 +225,10 @@ function openBuildMenu(name: string, anchor: HTMLButtonElement): void {
       { label: 'macOS App', hint: `dist/${name}/mac/${name}.app`, target: 'mac', fullscreen: false },
       { label: 'macOS App（全螢幕）', hint: '打開時就是全螢幕', target: 'mac', fullscreen: true },
     );
+  options.push(
+    { label: 'Windows App', hint: `dist/${name}/win/（安裝程式與免安裝 .exe）`, target: 'win', fullscreen: false },
+    { label: 'Windows App（全螢幕）', hint: '打開時就是全螢幕（Alt+F4 關閉）', target: 'win', fullscreen: true },
+  );
   const el = h('div', 'menu');
   el.setAttribute('role', 'menu');
   el.append(h('div', 'menu-title', `打包 ${name}`));
@@ -252,7 +256,7 @@ function openBuildMenu(name: string, anchor: HTMLButtonElement): void {
 }
 
 /** 開始打包（同 PROJECT=名稱 node hero build；不會切換專案），之後由 watchBuild 更新進度 */
-async function build(name: string, target: 'web' | 'mac', fullscreen: boolean): Promise<void> {
+async function build(name: string, target: BuildJob['target'], fullscreen: boolean): Promise<void> {
   try {
     const r = await request<{ job: BuildJob }>('/__projects/build', post({ name, target, fullscreen }));
     showBuild(r.job);
