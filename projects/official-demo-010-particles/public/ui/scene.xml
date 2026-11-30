@@ -1,0 +1,61 @@
+<!--
+  official-demo-010-particles 的介面：左邊是說明面板，右邊是 3D 畫面。
+  可以用 UI 編輯器（/ui-editor.html）編輯。程式在 src/main.ts（onClick、onChange 的處理函式）。
+-->
+<UI width="auto" height="auto" dir="h">
+  <UISkin for="UIButton" radius="8" padding="7 12" background="#2a3124" hoverBackground="#37402f" color="#e9f6d2" fontSize="13"/>
+  <UISkin for="UIToggle" fontSize="13" color="#e9f6d2"/>
+  <UIStyle name="title" fontSize="17" fontWeight="bold" color="#c8f07a"/>
+  <UIStyle name="text" fontSize="13" color="#c6cdbb" lineHeight="1.5"/>
+  <UIStyle name="hint" fontSize="12" color="#8f9884" lineHeight="1.5"/>
+  <UIStyle name="field" fontSize="12" color="#e9f6d2"/>
+  <UIStyle name="section" fontSize="13" fontWeight="bold" color="#c8f07a" marginTop="4"/>
+  <UIStyle name="codeBox" gap="3" padding="6 8" background="rgba(0,0,0,0.35)" radius="6"/>
+  <UIStyle name="codeLine" fontSize="12" color="#ffd166" fontFamily="monospace"/>
+  <UIStyle name="item" fontSize="12.5" color="#c6cdbb" lineHeight="1.5"/>
+
+  <!-- ───────── 左：說明面板 ───────── -->
+  <UILayout id="panel" width="330" padding="16" gap="12" background="rgba(14,17,12,0.92)">
+    <UILayout gap="2">
+      <UILabel fontSize="11" color="#8f9884">OFFICIAL DEMO 010</UILabel>
+      <UILabel fontSize="22" fontWeight="bold" color="#ffffff">粒子特效</UILabel>
+    </UILayout>
+
+    <UIScrollView flex="1" gap="9">
+      <UILabel style="text">特效用粒子編輯器（/p-editor）做，存成 public/particles/*.particle.json；場景檔的 ParticleFx 指向它，載入場景時自動播放。</UILabel>
+      <UILayout style="codeBox">
+        <UILabel style="codeLine">&lt;ParticleFx src="particles/campfire.particle.json"/&gt;</UILabel>
+      </UILayout>
+
+      <UILabel style="section">場景裡的特效</UILabel>
+      <UILabel style="item">• 營火：火焰＋煙、往上飄的火星（兩個 ParticleFx）</UILabel>
+      <UILabel style="item">• 傳送門：光柱＋地面光（一個特效兩個發射器）</UILabel>
+      <UILabel style="item">• 噴泉：受重力落下、沿速度拉長的水滴</UILabel>
+      <UILabel style="item">• 爆炸台：一次性的四層爆炸，repeat 讓它播完重播</UILabel>
+      <UILabel style="item">• 鐵砧：對照組，直接寫在場景檔的 ParticleEmitter</UILabel>
+      <UILabel style="item">• 治療光圈、螢火蟲：十字閃光、光暈貼圖</UILabel>
+      <UILabel style="item">• 彗星：特效掛在移動的物件上，在世界空間拖出軌跡</UILabel>
+
+      <UILabel style="section">試試看</UILabel>
+      <UIButton text="💥 引爆（play.particleFx）" onClick="detonate"/>
+      <UILabel style="field">營火換成另一個特效（改 src）</UILabel>
+      <UISelect id="campfire" value="campfire" onChange="campfire">
+        <UIOption value="campfire">火焰</UIOption>
+        <UIOption value="magic">魔法光點</UIOption>
+        <UIOption value="heal">治療</UIOption>
+        <UIOption value="">關掉（src 空白）</UIOption>
+      </UISelect>
+      <UIToggle id="bloom" text="光暈（intensity 大於 1 的粒子發光）" checked="true" onChange="bloom"/>
+      <UIToggle id="comet" text="彗星飛行" checked="true" onChange="comet"/>
+      <UILabel style="hint">點地面：在那裡放一個爆炸（程式用 loadParticleEffect ＋ spawnParticleEffect 產生，播完自動清掉）。拖曳轉動視角、滾輪縮放。</UILabel>
+      <UILayout style="codeBox">
+        <UILabel style="codeLine">spawnParticleEffect(world, boom, { position })</UILabel>
+      </UILayout>
+
+      <UILabel style="section">修改特效</UILabel>
+      <UILabel style="hint">在粒子編輯器打開 particles 裡的檔案修改，存檔後這個畫面自動更新；3D 場景編輯器的素材面板可以把 .particle.json 拖進場景。</UILabel>
+    </UIScrollView>
+
+    <UILabel id="stats" fontSize="12" color="#9acd32" fontFamily="monospace">0 顆粒子</UILabel>
+  </UILayout>
+</UI>

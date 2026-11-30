@@ -1,0 +1,175 @@
+<Scene format="hero-scene" version="1">
+  <SceneUI src="ui/scene.xml"/>
+  <Settings background="#2b3a55">
+    <fog color="#2b3a55" near="16" far="38"/>
+  </Settings>
+  <Entity id="camera" name="攝影機">
+    <Transform position="0 6.5 11.5" rotation="-27.5 0 0"/>
+    <Camera fov="55"/>
+  </Entity>
+  <Entity id="sky-light" name="天空光">
+    <Transform position="0 1 0"/>
+    <Light kind="hemisphere" color="#b8c8ff" intensity="0.9" groundColor="#2a2433"/>
+  </Entity>
+  <Entity id="moon" name="月光">
+    <Transform position="-4 8 3" rotation="-60 -30 0"/>
+    <Light intensity="0.8" color="#bcd0ff"/>
+  </Entity>
+  <Entity id="ground" name="地面">
+    <MeshRenderer receiveShadow="true">
+      <geometry circle="12 96" rotation="-1.5707963 0 0"/>
+      <material>
+        <standard color="#3a4558" roughness="0.95"/>
+      </material>
+    </MeshRenderer>
+  </Entity>
+
+  <!-- 營火：火焰（ParticleFx）＋ 往上飄的火星（另一個 ParticleFx）＋ 照亮周圍的點光源 -->
+  <Entity id="campfire" name="營火">
+    <Transform position="-4.5 0 0.5"/>
+    <Entity id="campfire-stones" name="石頭">
+      <Transform position="0 0.06 0"/>
+      <MeshRenderer>
+        <geometry torus="0.5 0.12" rotation="1.5707963 0 0"/>
+        <material>
+          <standard color="#4a4a50" roughness="0.9"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="campfire-log-1" name="木柴 1">
+      <Transform position="0 0.1 0" rotation="0 35 0"/>
+      <MeshRenderer>
+        <geometry box="0.8 0.12 0.12"/>
+        <material>
+          <standard color="#4b3221" roughness="0.9"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="campfire-log-2" name="木柴 2">
+      <Transform position="0 0.1 0" rotation="0 -35 0"/>
+      <MeshRenderer>
+        <geometry box="0.8 0.12 0.12"/>
+        <material>
+          <standard color="#4b3221" roughness="0.9"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="campfire-fx" name="火焰">
+      <Transform position="0 0.15 0"/>
+      <ParticleFx src="particles/campfire.particle.json"/>
+    </Entity>
+    <Entity id="campfire-embers" name="火星">
+      <Transform position="0 0.3 0"/>
+      <ParticleFx src="particles/embers.particle.json"/>
+    </Entity>
+    <Entity id="campfire-light" name="火光">
+      <Transform position="0 0.8 0"/>
+      <Light kind="point" color="#ff7a3d" intensity="6" distance="7"/>
+    </Entity>
+  </Entity>
+
+  <!-- 傳送門：地上的光環 ＋ 往上升的光柱 -->
+  <Entity id="portal" name="傳送門">
+    <Transform position="0 0 -4.5"/>
+    <Entity id="portal-ring" name="光環">
+      <Transform position="0 0.04 0"/>
+      <MeshRenderer>
+        <geometry torus="0.85 0.05" rotation="1.5707963 0 0"/>
+        <material>
+          <standard color="#7fe9ff" emissive="#2a7bff" roughness="0.3"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="portal-fx" name="光柱">
+      <ParticleFx src="particles/portal.particle.json"/>
+    </Entity>
+  </Entity>
+
+  <!-- 噴泉：水池 ＋ 柱子 ＋ 水柱 -->
+  <Entity id="fountain" name="噴泉">
+    <Transform position="4.5 0 0.5"/>
+    <Entity id="fountain-basin" name="水池">
+      <Transform position="0 0.15 0"/>
+      <MeshRenderer>
+        <geometry cylinder="1 0.3 48"/>
+        <material>
+          <standard color="#3c4652" roughness="0.7"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="fountain-pillar" name="柱子">
+      <Transform position="0 0.5 0"/>
+      <MeshRenderer>
+        <geometry cylinder="0.12 0.7"/>
+        <material>
+          <standard color="#5a6573" roughness="0.6"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="fountain-fx" name="水柱">
+      <Transform position="0 0.85 0"/>
+      <ParticleFx src="particles/fountain.particle.json"/>
+    </Entity>
+  </Entity>
+
+  <!-- 爆炸台：一次性的特效，repeat="true" 播完後重播；介面的「引爆」用 play.particleFx 立刻重播 -->
+  <Entity id="bomb" name="爆炸台">
+    <Transform position="0 0 1"/>
+    <Entity id="bomb-base" name="台座">
+      <Transform position="0 0.2 0"/>
+      <MeshRenderer>
+        <geometry box="1 0.4 1"/>
+        <material>
+          <standard color="#3a2f2a" roughness="0.8"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="bomb-fx" name="爆炸">
+      <Transform position="0 0.9 0"/>
+      <ParticleFx src="particles/explosion.particle.json" repeat="true"/>
+    </Entity>
+  </Entity>
+
+  <!-- 對照：直接寫在場景檔裡的單一發射器（ParticleEmitter），沒有特效檔 -->
+  <Entity id="anvil" name="鐵砧（ParticleEmitter）">
+    <Transform position="-2.6 0 4.2"/>
+    <Entity id="anvil-body" name="鐵砧">
+      <Transform position="0 0.3 0"/>
+      <MeshRenderer>
+        <geometry box="0.7 0.6 0.4"/>
+        <material>
+          <standard color="#3d4249" metalness="0.8" roughness="0.4"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="anvil-sparks" name="火花">
+      <Transform position="0 0.65 0"/>
+      <ParticleEmitter rate="40" lifetime="0.3 0.7" speed="3 7" spread="52" acceleration="0 -9.8 0" drag="0.5" size="0.03 0.06" sizeEnd="0.5" stretch="0.08" color="#fff1b0" colorEnd="#ff7a1a" intensity="4"/>
+    </Entity>
+  </Entity>
+
+  <!-- 治療光圈：魔法光點 ＋ 上升的綠光 -->
+  <Entity id="shrine" name="治療光圈">
+    <Transform position="2.6 0 4.2"/>
+    <Entity id="shrine-fx" name="上升光點">
+      <ParticleFx src="particles/heal.particle.json"/>
+    </Entity>
+  </Entity>
+
+  <!-- 彗星：繞著場景飛（src/main.ts 讓它移動），特效掛在它身上，在世界空間拖出軌跡 -->
+  <Entity id="comet" name="彗星">
+    <Transform position="6.5 2.6 0"/>
+    <MeshRenderer>
+      <geometry sphere="0.14"/>
+      <material>
+        <basic color="#e6fbff"/>
+      </material>
+    </MeshRenderer>
+    <ParticleFx src="particles/trail.particle.json"/>
+  </Entity>
+
+  <!-- 整個場景飄著的螢火蟲 -->
+  <Entity id="fireflies" name="螢火蟲">
+    <ParticleFx src="particles/fireflies.particle.json"/>
+  </Entity>
+</Scene>

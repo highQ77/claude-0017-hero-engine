@@ -1,0 +1,38 @@
+{
+  "format": "hero-particles",
+  "version": 1,
+  "emitters": [
+    {
+      "name": "餘燼",
+      "emitter": {
+        "rate": 30,
+        "spread": 28.65,
+        "shape": "circle",
+        "radius": 0.4,
+        "acceleration": [
+          0.2,
+          0.4,
+          0
+        ],
+        "drag": 0.4,
+        "sizeEnd": 0.4,
+        "color": "#ffc04a",
+        "colorEnd": "#ff2a00",
+        "fadeIn": 0.1,
+        "intensity": 5,
+        "lifetime": [
+          2,
+          3.5
+        ],
+        "speed": [
+          0.5,
+          1.2
+        ],
+        "size": [
+          0.05,
+          0.09
+        ]
+      }
+    }
+  ]
+}

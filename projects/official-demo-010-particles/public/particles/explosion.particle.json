@@ -1,0 +1,144 @@
+{
+  "format": "hero-particles",
+  "version": 1,
+  "emitters": [
+    {
+      "name": "閃光",
+      "burst": 3,
+      "emitter": {
+        "rate": 0,
+        "loop": false,
+        "spread": 17.19,
+        "sizeEnd": 1.6,
+        "color": "#fff4d0",
+        "colorEnd": "#ffa040",
+        "intensity": 4,
+        "autoDestroy": true,
+        "lifetime": [
+          0.12,
+          0.2
+        ],
+        "speed": 0,
+        "size": [
+          1.6,
+          2
+        ],
+        "duration": 0
+      }
+    },
+    {
+      "name": "火球",
+      "burst": 120,
+      "emitter": {
+        "rate": 0,
+        "loop": false,
+        "spread": 180,
+        "shape": "sphere",
+        "radius": 0.2,
+        "drag": 2.5,
+        "sizeEnd": 2,
+        "color": "#ffe08a",
+        "colorEnd": "#b3260a",
+        "intensity": 3,
+        "autoDestroy": true,
+        "lifetime": [
+          0.4,
+          1.1
+        ],
+        "speed": [
+          2,
+          9
+        ],
+        "size": [
+          0.2,
+          0.55
+        ],
+        "rotation": [
+          0,
+          360
+        ],
+        "duration": 0
+      }
+    },
+    {
+      "name": "火花",
+      "burst": 60,
+      "emitter": {
+        "rate": 0,
+        "loop": false,
+        "spread": 180,
+        "acceleration": [
+          0,
+          -9.8,
+          0
+        ],
+        "drag": 0.8,
+        "sizeEnd": 0.4,
+        "stretch": 0.06,
+        "color": "#fff1b0",
+        "colorEnd": "#ff6a10",
+        "intensity": 5,
+        "autoDestroy": true,
+        "lifetime": [
+          0.5,
+          1.2
+        ],
+        "speed": [
+          6,
+          14
+        ],
+        "size": [
+          0.03,
+          0.06
+        ],
+        "duration": 0
+      }
+    },
+    {
+      "name": "煙",
+      "burst": 25,
+      "texture": "builtin:smoke",
+      "emitter": {
+        "rate": 0,
+        "loop": false,
+        "spread": 180,
+        "shape": "sphere",
+        "radius": 0.4,
+        "acceleration": [
+          0,
+          0.6,
+          0
+        ],
+        "drag": 1.2,
+        "sizeEnd": 3,
+        "color": "#4a4540",
+        "colorEnd": "#2a2826",
+        "opacity": 0.5,
+        "fadeIn": 0.1,
+        "blending": "normal",
+        "autoDestroy": true,
+        "lifetime": [
+          1.5,
+          2.8
+        ],
+        "speed": [
+          0.5,
+          2
+        ],
+        "size": [
+          0.6,
+          1
+        ],
+        "rotation": [
+          0,
+          360
+        ],
+        "angularVelocity": [
+          -28.65,
+          28.65
+        ],
+        "duration": 0
+      }
+    }
+  ]
+}

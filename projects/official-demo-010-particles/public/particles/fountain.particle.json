@@ -1,0 +1,38 @@
+{
+  "format": "hero-particles",
+  "version": 1,
+  "emitters": [
+    {
+      "name": "水柱",
+      "emitter": {
+        "maxParticles": 800,
+        "rate": 200,
+        "spread": 6.88,
+        "acceleration": [
+          0,
+          -9.8,
+          0
+        ],
+        "sizeEnd": 1.5,
+        "stretch": 0.03,
+        "color": "#d8f2ff",
+        "colorEnd": "#5aa8e0",
+        "opacity": 0.8,
+        "opacityEnd": 0.2,
+        "blending": "normal",
+        "lifetime": [
+          1.2,
+          1.6
+        ],
+        "speed": [
+          5.5,
+          6.5
+        ],
+        "size": [
+          0.06,
+          0.1
+        ]
+      }
+    }
+  ]
+}

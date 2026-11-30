@@ -1,0 +1,42 @@
+{
+  "format": "hero-particles",
+  "version": 1,
+  "emitters": [
+    {
+      "name": "螢火蟲",
+      "offset": [
+        0,
+        1.4,
+        0
+      ],
+      "texture": "builtin:glow",
+      "emitter": {
+        "rate": 14,
+        "spread": 180,
+        "shape": "box",
+        "halfExtents": [
+          7,
+          1.2,
+          7
+        ],
+        "drag": 0.2,
+        "color": "#e6ff7a",
+        "colorEnd": "#9cff3a",
+        "fadeIn": 0.3,
+        "intensity": 4,
+        "lifetime": [
+          3,
+          5
+        ],
+        "speed": [
+          0.1,
+          0.3
+        ],
+        "size": [
+          0.05,
+          0.08
+        ]
+      }
+    }
+  ]
+}

@@ -38,8 +38,10 @@ const boom = await loadParticleEffect('particles/explosion.particle.json');
 // 每次需要時產生一個（world：引擎的 ECS 世界）
 spawnParticleEffect(world, boom, { position: { x: 0, y: 1, z: 0 } });
 </script>
+<p>也可以放進場景：在 <a href="#/scene-editor">3D 場景編輯器</a>的素材面板，把「粒子特效」裡的 <code>.particle.json</code> 拖到畫面上（拖到空白處新增一個特效物件，拖到物件上就加在那個物件上、跟著它移動）。這會加上 <code>ParticleFx</code> 元件，場景檔寫成 <code>&lt;ParticleFx src="particles/fire.particle.json" /&gt;</code>，遊戲載入場景時自動播放。屬性面板的「重複播放」讓一次性的特效（爆炸）播完後重播；程式裡用 <code>play.particleFx(world, 實體)</code> 從頭再播一次。在粒子編輯器存檔後，開著的 3D 場景編輯器與遊戲會自動換成新的特效。</p>
 <ul>
   <li><code>spawnParticleEffect</code> 回傳特效的原點實體：銷毀它就移除整個特效。全部是一次性的發射器時（不循環），粒子跑完後會自動清掉。</li>
   <li><code>parent</code> 選項讓特效跟著某個實體移動（例如角色身上的光環）；<code>override</code> 可以覆蓋每個發射器的欄位，例如 <code>{ loop: false }</code>。</li>
   <li>檔案格式：<code>{ "format": "hero-particles", "version": 1, "emitters": [{ "name", "enabled", "offset", "burst", "texture", "emitter" }] }</code>，<code>texture</code> 是 <code>"builtin:star"</code> 這類內建貼圖或圖片的路徑（相對網站根目錄，例如 <code>"textures/particles/smoke.png"</code>），省略是柔和圓點；<code>loadParticleEffect</code> 會先載入用到的貼圖，圖片載入失敗時只警告、改用圓點。<code>emitter</code> 和場景檔的 <code>ParticleEmitter</code> 寫法一樣（角度用度、顏色 <code>"#rrggbb"</code>、向量 <code>[x, y, z]</code>），和預設值一樣的欄位會省略。</li>
 </ul>
+<div class="tip">完整的範例在 <code>projects/official-demo-010-particles</code>：場景檔用 <code>ParticleFx</code> 放了營火、傳送門、噴泉、會重播的爆炸台、治療光圈、螢火蟲和拖著軌跡飛的彗星（特效檔在 <code>public/particles/</code>，可以用粒子編輯器打開修改），旁邊放一個直接寫在場景檔的 <code>ParticleEmitter</code> 對照；程式示範點地面產生爆炸（<code>spawnParticleEffect</code>）、<code>play.particleFx</code> 重播、改 <code>src</code> 換特效。</div>

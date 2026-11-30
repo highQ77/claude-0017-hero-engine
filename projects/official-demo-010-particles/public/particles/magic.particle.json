@@ -1,0 +1,60 @@
+{
+  "format": "hero-particles",
+  "version": 1,
+  "emitters": [
+    {
+      "name": "光點",
+      "texture": "builtin:sparkle",
+      "emitter": {
+        "rate": 30,
+        "spread": 180,
+        "shape": "sphere",
+        "radius": 0.6,
+        "acceleration": [
+          0,
+          0.4,
+          0
+        ],
+        "drag": 0.5,
+        "sizeEnd": 0,
+        "color": "#c9a2ff",
+        "colorEnd": "#4f7bff",
+        "fadeIn": 0.2,
+        "intensity": 3,
+        "speed": [
+          0.2,
+          0.6
+        ],
+        "size": [
+          0.05,
+          0.12
+        ]
+      }
+    },
+    {
+      "name": "光環",
+      "texture": "builtin:star",
+      "emitter": {
+        "rate": 40,
+        "spread": 11.46,
+        "shape": "circle",
+        "radius": 0.7,
+        "sizeEnd": 0.3,
+        "colorEnd": "#a06bff",
+        "intensity": 2,
+        "lifetime": [
+          0.6,
+          1
+        ],
+        "speed": [
+          0.1,
+          0.2
+        ],
+        "size": [
+          0.08,
+          0.14
+        ]
+      }
+    }
+  ]
+}

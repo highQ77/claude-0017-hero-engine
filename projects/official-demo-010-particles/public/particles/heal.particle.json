@@ -1,0 +1,32 @@
+{
+  "format": "hero-particles",
+  "version": 1,
+  "emitters": [
+    {
+      "name": "上升光點",
+      "texture": "builtin:sparkle",
+      "emitter": {
+        "rate": 25,
+        "spread": 5.73,
+        "shape": "circle",
+        "sizeEnd": 0.2,
+        "color": "#b8ffb0",
+        "colorEnd": "#2fd46a",
+        "fadeIn": 0.2,
+        "intensity": 2.5,
+        "lifetime": [
+          0.8,
+          1.4
+        ],
+        "speed": [
+          0.8,
+          1.4
+        ],
+        "size": [
+          0.06,
+          0.12
+        ]
+      }
+    }
+  ]
+}

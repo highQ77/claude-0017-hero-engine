@@ -156,6 +156,7 @@ engine.use(new RenderPlugin({ shadows: true }));
 | `official-demo-007-network`       | 多人連線                       |
 | `official-demo-008-d3`            | d3.js 互動圖表：12 種圖（2D 介面與 3D 看板） |
 | `official-demo-009-web3d`         | 3D 網頁面板：iframe 網頁、HTML 表單放進 3D 場景 |
+| `official-demo-010-particles`     | 粒子特效：粒子編輯器做的特效檔放進場景（ParticleFx）、點地面產生爆炸 |
 | `hero-webos`                      | Hero WebOS：網頁桌面（毛玻璃視窗、工作列、開始選單、內建應用程式） |
 
 ## 目錄結構
