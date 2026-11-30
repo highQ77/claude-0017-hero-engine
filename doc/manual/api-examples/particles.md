@@ -145,3 +145,95 @@ world.spawn(Transform.at(1.5, 0, 0), ParticleEmitter.with({ speed: random, sprea
 console.log('左：速度固定', fixed, '；右：速度在', random, '之間');
 engine.start();
 ```
+
+## loadParticleEffect
+載入粒子編輯器（`/p-editor.html`）存的特效檔 `public/particles/名稱.particle.json`。這裡用 data 網址代替真的檔案。
+
+```ts
+spawn.camera(world, { position: [0, 2, 6], target: [0, 1, 0] });
+const json = JSON.stringify({ format: 'hero-particles', version: 1, emitters: [{ name: '光點', emitter: { rate: 40, speed: [0.5, 1.5], spread: 40, color: '#9acd32', colorEnd: '#4cc9f0', intensity: 2 } }] });
+const effect = await loadParticleEffect(`data:application/json,${encodeURIComponent(json)}`);
+// 遊戲裡寫成：await loadParticleEffect('particles/magic.particle.json')
+spawnParticleEffect(world, effect, { position: { x: 0, y: 0.5, z: 0 } });
+console.log('發射器：', effect.emitters.map((e) => e.name));
+engine.start();
+```
+
+## parseParticleEffect
+檢查並讀取特效檔（文字或物件）；格式錯誤時拋出錯誤，訊息會說是第幾個發射器的哪裡錯。
+
+```ts
+const ok = parseParticleEffect({ format: 'hero-particles', version: 1, emitters: [{ name: '火', burst: 20, emitter: { rate: 30 } }] });
+console.log('發射器：', ok.emitters[0].name, '，開始噴發', ok.emitters[0].burst);
+try {
+  parseParticleEffect({ format: 'hero-particles', version: 1, emitters: [{ name: '煙', emitter: { speed: 'fast' } }] });
+} catch (error) {
+  console.log('錯誤：', (error as Error).message);
+}
+```
+
+## spawnParticleEffect
+產生特效：一個原點實體，每個發射器是它的子實體。銷毀原點就移除整個特效；一次性的特效（不循環）跑完會自動清掉。點畫面放一個爆炸。
+
+```ts
+spawn.camera(world, { position: [0, 3, 8], target: [0, 1, 0] });
+const explosion = parseParticleEffect({
+  format: 'hero-particles',
+  version: 1,
+  emitters: [
+    { name: '火球', burst: 100, emitter: { rate: 0, duration: 0, loop: false, autoDestroy: true, lifetime: [0.4, 1], speed: [2, 7], spread: 180, drag: 2.5, size: [0.2, 0.5], sizeEnd: 2, color: '#ffe08a', colorEnd: '#b3260a', intensity: 3 } },
+    { name: '火花', burst: 40, emitter: { rate: 0, duration: 0, loop: false, autoDestroy: true, lifetime: [0.5, 1.2], speed: [6, 12], spread: 180, acceleration: [0, -9.8, 0], size: 0.05, stretch: 0.06, color: '#fff1b0', colorEnd: '#ff6a10', intensity: 5 } },
+  ],
+});
+addEventListener('pointerdown', () => {
+  const root = spawnParticleEffect(world, explosion, { position: { x: Math.random() * 4 - 2, y: 1, z: 0 } });
+  console.log('爆炸！原點實體', root);
+});
+engine.start();
+```
+
+## stringifyParticleEffect
+特效 → 檔案文字（兩格縮排、結尾換行），和粒子編輯器存的格式一樣。
+
+```ts
+const effect = parseParticleEffect({ format: 'hero-particles', version: 1, emitters: [{ name: '雪', offset: [0, 5, 0], emitter: { rate: 50, direction: [0, -1, 0] } }] });
+console.log(stringifyParticleEffect(effect));
+```
+
+## ParticleEffect
+粒子特效檔的內容：`format`、`version` 與發射器清單。可以讀進來之後改設定再產生。
+
+```ts
+spawn.camera(world, { position: [0, 2, 6], target: [0, 1, 0] });
+const effect: ParticleEffect = parseParticleEffect({ format: 'hero-particles', version: 1, emitters: [{ name: '噴泉', emitter: { rate: 150, speed: [5, 6], spread: 8, acceleration: [0, -9.8, 0], size: 0.08, color: '#d8f2ff', colorEnd: '#5aa8e0', blending: 'normal' } }] });
+effect.emitters[0].emitter.color = '#ffb347'; // 改成橘色
+spawnParticleEffect(world, effect);
+console.log(effect.format, '版本', effect.version, '，', effect.emitters.length, '個發射器');
+engine.start();
+```
+
+## ParticleEffectEmitter
+特效裡的一個發射器：名稱、`enabled`、相對位置 `offset`、開始噴發 `burst` 與 `emitter`（和場景檔的 ParticleEmitter 一樣的寫法：角度用度、顏色 `'#rrggbb'`、向量 `[x, y, z]`）。
+
+```ts
+spawn.camera(world, { position: [0, 2, 6], target: [0, 1, 0] });
+const left: ParticleEffectEmitter = { name: '左', offset: [-1.5, 0, 0], emitter: { rate: 40, color: '#4cc9f0' } };
+const right: ParticleEffectEmitter = { name: '右', offset: [1.5, 0, 0], burst: 50, emitter: { rate: 10, color: '#ff6b6b' } };
+const off: ParticleEffectEmitter = { name: '關掉的', enabled: false, emitter: {} };
+spawnParticleEffect(world, parseParticleEffect({ format: 'hero-particles', version: 1, emitters: [left, right, off] }));
+console.log('左邊每秒 40 顆；右邊開始時先噴 50 顆；第三個關掉不產生');
+engine.start();
+```
+
+## SpawnParticleEffectOptions
+產生特效的選項：`position`、`parent`（跟著某個實體移動）、`override`（覆蓋每個發射器的欄位）。
+
+```ts
+spawn.camera(world, { position: [0, 3, 7], target: [0, 0.5, 0] });
+const trail = parseParticleEffect({ format: 'hero-particles', version: 1, emitters: [{ name: '拖尾', emitter: { rate: 80, speed: 0.2, lifetime: 1, size: 0.15, color: '#9acd32', colorEnd: '#ffffff' } }] });
+const ball = world.spawn(Transform);
+const options: SpawnParticleEffectOptions = { parent: ball, position: { x: 0, y: 0.5, z: 0 }, override: { sizeEnd: 0 } };
+spawnParticleEffect(world, trail, options);
+engine.on('update', (t) => world.require(ball, Transform).position.set(Math.cos(t.elapsed * 2) * 2, 0, Math.sin(t.elapsed * 2) * 2));
+engine.start();
+```

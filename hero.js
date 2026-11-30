@@ -188,6 +188,7 @@ function dev(args) {
   console.log('    /ui-editor      遊戲 2D 介面編輯器');
   console.log('    /shader-editor  著色器編輯器');
   console.log('    /se-editor      音效編輯器');
+  console.log('    /p-editor       粒子編輯器');
   console.log('    /doc            使用手冊與 API 參考');
   run('', VITE, args, { PROJECT: name });
 }

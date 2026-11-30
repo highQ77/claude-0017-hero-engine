@@ -2,7 +2,12 @@ import * as THREE from 'three';
 import type { Entity, World } from '../ecs';
 import { Transform } from '../scene';
 import { ParticleEmitter, type ParticleEmitterData, type Range } from './components';
-import { type ParticleMaterial, createParticleGeometry, createParticleMaterial } from './ParticleMaterial';
+import {
+  type ParticleMaterial,
+  createParticleGeometry,
+  createParticleMaterial,
+  defaultParticleTexture,
+} from './ParticleMaterial';
 
 /** 每個發射器的粒子資料（結構化陣列，避免為每個粒子建立物件） */
 interface Pool {
@@ -304,7 +309,8 @@ export class ParticleController {
     }
 
     const m = pool.material;
-    m.uniforms.map.value = em.texture ?? m.uniforms.map.value;
+    // texture 改回 null 時要換回預設的圓點（不能留著上一張貼圖）
+    m.uniforms.map.value = em.texture ?? defaultParticleTexture();
     m.uniforms.stretch.value = em.stretch;
     const blending = em.blending === 'additive' ? THREE.AdditiveBlending : THREE.NormalBlending;
     if (m.blending !== blending) {

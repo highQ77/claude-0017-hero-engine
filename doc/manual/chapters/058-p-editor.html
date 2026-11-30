@@ -1,0 +1,45 @@
+<!-- group: 核心 -->
+<h1>粒子編輯器</h1>
+<p class="lead">粒子編輯器是開發時使用的網頁工具，用來做粒子特效（火焰、爆炸、魔法、下雨…）：調整數值時預覽即時更新，看到的就是遊戲裡的樣子（預覽用的就是引擎的粒子外掛）。一個特效可以由好幾個發射器組成，例如爆炸 = 閃光 + 火球 + 火花 + 煙。每個特效存成 <code>public/particles/名稱.particle.json</code>，遊戲用 <code>loadParticleEffect</code> 載入。它只在 <code>node hero dev</code> 時提供。</p>
+
+<h2>開啟</h2>
+<p>執行 <code>node hero dev</code> 後打開 <code>/p-editor.html</code>，或按任何一個編輯器頁首切換列的「粒子」。網址加上 <code>?file=名稱</code> 會直接開啟那個特效。</p>
+
+<h2>畫面配置</h2>
+<ul>
+  <li><b>工具列</b>：第一排是檔案（開啟、新增、刪除、複製程式碼、儲存 ⌘/Ctrl+S）；第二排是復原／重做、預覽的控制：重播（R）、噴發（B）、暫停（空白鍵）、播放速度（0.1×～2×，慢動作看細節），以及自動重播、移動、光暈、格線、比例、背景色。右邊是目前的粒子數與每秒幀數。</li>
+  <li><b>左邊</b>：33 個範本（火焰、煙霧、火花、爆炸、魔法光點、治療、噴泉、下雪、下雨、螢火蟲、揚塵、煙火、電擊、水花、金幣噴發、升級、傳送光柱、推進器、蒸汽、毒氣、泡泡、落葉、櫻花、冰晶、火星餘燼、沙塵暴、衝擊波、能量球、散景光斑、星空閃爍、飄浮灰塵、暗影、空白；範本區最多顯示五排半，其餘捲動）與發射器清單（最多 8 個；勾選框可以暫時關掉一個，關掉的在遊戲裡也不會產生）。</li>
+  <li><b>中間</b>：預覽。左鍵拖曳轉動、滾輪縮放、右鍵平移。格線一格是 1 公尺；「比例」會放一個 1.7 公尺高的人形，方便判斷特效的大小。</li>
+  <li><b>右邊</b>：選取發射器的參數。滑桿旁邊的數字也可以直接輸入；滑鼠移到欄位名稱上看得到說明。</li>
+</ul>
+
+<h2>參數</h2>
+<ul>
+  <li><b>發射器</b>：名稱、相對特效原點的位置（例如火焰上方的煙）。</li>
+  <li><b>發射</b>：每秒發射幾顆、開始時一次噴出幾顆（爆炸、撞擊）、同時存在的上限、循環、不停止、持續時間。不循環的發射器在遊戲裡播完會自動清掉；預覽時「自動重播」會在播完後從頭再播。</li>
+  <li><b>發射形狀</b>：點、球、圓（水平）、方塊；下雪、下雨用大的方塊放在高處。</li>
+  <li><b>方向與速度</b>：方向、擴散角（0° 直線、180° 四面八方）、速度、壽命。</li>
+  <li><b>運動</b>：加速度（重力是 y = -9.8，火焰往上可以給正值）、空氣阻力。</li>
+  <li><b>大小與旋轉</b>：起始大小（公尺）、結束大小倍率、起始角度、旋轉速度、沿速度拉長（火花、雨滴）。</li>
+  <li><b>貼圖</b>：每顆粒子的形狀。24 種內建貼圖（柔和圓點與它的 13 種變化：極柔、緊緻、亮核光點、亮核寬暈、羽化圓、細羽化圓、散景圓、柔光環、雙層光暈、橫／直橢圓光點、顆粒柔點、球體光點；以及光暈、實心圓、圓環、星星、十字閃光、煙霧、方塊、愛心、雪花、葉子；程式產生，不需要圖檔），或專案 public 裡的圖片。「匯入圖片…」把電腦裡的 PNG／JPG／WebP 存到 <code>public/textures/particles/</code> 並套用。粒子顏色會乘上貼圖的顏色，所以<b>白色加透明背景</b>的圖最好上色；疊加發光時黑色背景的圖也可以（黑色加上去等於沒有）。</li>
+  <li><b>顏色</b>：起始與結束顏色（中間漸變）、亮度、混合方式（疊加發光適合火與火花；一般透明適合煙與雪）。</li>
+  <li><b>不透明度</b>：起始、結束、淡入（煙霧常用）。</li>
+  <li><b>進階</b>：空間。「世界」：粒子發射後留在原地，發射器移動時拖出軌跡（按「移動」看效果）；「跟著發射器移動」：整團粒子跟著走。</li>
+</ul>
+<p>範圍型的欄位（速度、壽命、大小、角度、旋轉速度）有最小、最大兩個數字，每顆粒子在中間隨機；兩個一樣就是固定值。拖曳滑桿時兩個一起移動。</p>
+<p>亮度大於 1 的粒子在開著光暈（Bloom）時會發光。預覽預設開著光暈；遊戲裡要開後製的光暈（<code>PostProcessingPlugin</code> 的 <code>bloom</code>）才看得到一樣的效果。</p>
+
+<h2>在遊戲裡使用</h2>
+<p>工具列的「複製程式碼」會複製這段（檔名換成目前的特效）：</p>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="產生粒子編輯器做的特效">
+import { loadParticleEffect, spawnParticleEffect } from '@engine/particles';
+
+const boom = await loadParticleEffect('particles/explosion.particle.json');
+// 每次需要時產生一個（world：引擎的 ECS 世界）
+spawnParticleEffect(world, boom, { position: { x: 0, y: 1, z: 0 } });
+</script>
+<ul>
+  <li><code>spawnParticleEffect</code> 回傳特效的原點實體：銷毀它就移除整個特效。全部是一次性的發射器時（不循環），粒子跑完後會自動清掉。</li>
+  <li><code>parent</code> 選項讓特效跟著某個實體移動（例如角色身上的光環）；<code>override</code> 可以覆蓋每個發射器的欄位，例如 <code>{ loop: false }</code>。</li>
+  <li>檔案格式：<code>{ "format": "hero-particles", "version": 1, "emitters": [{ "name", "enabled", "offset", "burst", "texture", "emitter" }] }</code>，<code>texture</code> 是 <code>"builtin:star"</code> 這類內建貼圖或圖片的路徑（相對網站根目錄，例如 <code>"textures/particles/smoke.png"</code>），省略是柔和圓點；<code>loadParticleEffect</code> 會先載入用到的貼圖，圖片載入失敗時只警告、改用圓點。<code>emitter</code> 和場景檔的 <code>ParticleEmitter</code> 寫法一樣（角度用度、顏色 <code>"#rrggbb"</code>、向量 <code>[x, y, z]</code>），和預設值一樣的欄位會省略。</li>
+</ul>

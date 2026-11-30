@@ -4,6 +4,8 @@ export { ParticleEmitter, ParticlePresets } from './components';
 export { particleEmitterCodec } from './sceneCodecs';
 export type { ParticleEmitterData, Range, EmitterShape } from './components';
 export { ParticleController } from './ParticleController';
+export { loadParticleEffect, parseParticleEffect, spawnParticleEffect, stringifyParticleEffect } from './effectFile';
+export type { ParticleEffect, ParticleEffectEmitter, SpawnParticleEffectOptions } from './effectFile';
 
 export { ParticlePlugin, ParticlesKey, PARTICLE_PRIORITY } from './ParticlePlugin';
 
