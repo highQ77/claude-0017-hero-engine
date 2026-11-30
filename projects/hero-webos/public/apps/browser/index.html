@@ -29,6 +29,26 @@
   .hint.on { display: flex; }
   .hint a { color: var(--brand); cursor: pointer; text-decoration: underline; }
   #hintClose { color: var(--fg3); text-decoration: none; }
+  /* 分頁 */
+  .tabs { display: flex; align-items: flex-end; gap: 2px; padding: 6px 8px 0; background: var(--bg-base); overflow-x: auto; scrollbar-width: none; }
+  .tab { display: flex; align-items: center; gap: 6px; min-width: 0; width: 180px; flex-shrink: 1; height: 30px; padding: 0 6px 0 12px;
+    border-radius: var(--radius) var(--radius) 0 0; cursor: default; color: var(--fg2); font-size: 12px; }
+  :root[data-design=material] .tab { border-radius: 14px 14px 0 0; }
+  .tab:hover { background: var(--subtle-hover); }
+  .tab.on { background: var(--bg-layer); color: var(--fg1); }
+  .tab .t { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .tab .x { width: 18px; height: 18px; display: grid; place-items: center; border-radius: 50%; color: var(--fg3); font-size: 11px; cursor: pointer; }
+  .tab .x:hover { background: var(--subtle-hover); color: var(--fg1); }
+  #newTab { width: 28px; height: 28px; min-height: 0; padding: 0; border: 0; background: transparent; color: var(--fg2); font-size: 18px; margin-bottom: 1px; }
+  #newTab:hover { background: var(--subtle-hover); }
+  /* 書籤列 */
+  .bookmarks { display: flex; gap: 2px; padding: 3px 8px; background: var(--bg-base); border-bottom: 1px solid var(--stroke-subtle); overflow-x: auto; scrollbar-width: none; }
+  .bookmarks:empty { display: none; }
+  .bm { padding: 2px 8px; border-radius: var(--radius); font-size: 12px; color: var(--fg2); cursor: pointer; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+  .bm:hover { background: var(--subtle-hover); color: var(--fg1); }
+  #star.on { color: #f5b301; }
+  /* 網頁裡點了連結：網址可能不是目前的頁面 */
+  .address.stale input { font-style: italic; color: var(--fg3); }
   .view { flex: 1; position: relative; }
   .view iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
   /* 起始頁 */
@@ -45,19 +65,20 @@
     box-shadow: 0 2px 4px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.25); }
 </style></head>
 <body>
+  <div class="tabs" id="tabs"><button id="newTab" title="新分頁（⌘T／Ctrl+T）">+</button></div>
   <div class="toolbar">
     <button id="back" title="上一頁">‹</button>
     <button id="forward" title="下一頁">›</button>
     <button id="reload" title="重新載入">⟳</button>
     <button id="homeBtn" title="起始頁">⌂</button>
     <label class="address"><span id="lock">🔍</span><input id="url" placeholder="輸入網址或搜尋（維基百科）" spellcheck="false" autocomplete="off"></label>
-    <button id="external" title="在新分頁開啟">↗</button>
+    <button id="star" title="加入書籤">☆</button>
+    <button id="external" title="在瀏覽器的新分頁開啟">↗</button>
   </div>
+  <div id="bookmarks" class="bookmarks"></div>
   <div id="progress" class="progress"></div>
   <div id="hint" class="hint">看不到內容？很多網站不允許被嵌入在別的網頁裡。<a id="hintOpen">在新分頁開啟</a><span class="grow"></span><a id="hintClose" title="關閉">✕</a></div>
   <div class="view">
-    <iframe id="frame" title="網頁" referrerpolicy="strict-origin-when-cross-origin"
-      allow="autoplay; encrypted-media; fullscreen; picture-in-picture; clipboard-write" hidden></iframe>
     <div id="home" class="home">
       <h1>Hero 瀏覽器</h1>
       <p>輸入網址，或打幾個字用維基百科搜尋</p>
@@ -76,10 +97,7 @@
     { name: '計算機', url: new URL('../calc/index.html', location.href).href, icon: '±', bg: 'linear-gradient(#6e778d,#2c3242)' },
   ];
   const $ = (id) => document.getElementById(id);
-  const frame = $('frame'), home = $('home'), url = $('url'), hint = $('hint'), progress = $('progress');
-  /** 自己記的瀏覽紀錄（別的網站的 iframe 讀不到它的紀錄；null 是起始頁） */
-  const history = [];
-  let index = -1;
+  const home = $('home'), url = $('url'), hint = $('hint'), progress = $('progress'), view = document.querySelector('.view');
   let hintTimer = 0;
 
   for (const s of SHORTCUTS) {
@@ -98,66 +116,225 @@
     if (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/\S*)?$/.test(t)) return `https://${t}`;
     return `https://zh.wikipedia.org/w/index.php?search=${encodeURIComponent(t)}`;
   }
-
   function isExternal(u) {
     try { return new URL(u).origin !== location.origin; } catch { return false; }
   }
+  const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
 
-  /** 顯示某個網址（null：起始頁） */
-  function show(u) {
-    hint.classList.remove('on');
+  // ───────── 分頁 ─────────
+  // 每個分頁：自己的 iframe、自己的瀏覽紀錄（別的網站的 iframe 讀不到它的紀錄；null 是起始頁）
+  // expect：我們自己設定網址而等待的載入次數。iframe 載入了但不是我們要求的 → 使用者在網頁裡點了連結
+  const tabs = [];
+  let active = null;
+
+  function newTab(u = null) {
+    const frame = document.createElement('iframe');
+    frame.title = '網頁';
+    frame.referrerPolicy = 'strict-origin-when-cross-origin';
+    frame.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture; clipboard-write';
+    frame.hidden = true;
+    view.prepend(frame);
+    const tab = { frame, history: [null], index: 0, expect: 0, stale: false, title: '起始頁', el: null };
+    tab.el = document.createElement('div');
+    tab.el.className = 'tab';
+    tab.el.innerHTML = '<span class="t"></span><span class="x" title="關閉分頁">✕</span>';
+    tab.el.onclick = (e) => (e.target.classList.contains('x') ? closeTab(tab) : select(tab));
+    tab.el.onauxclick = (e) => e.button === 1 && closeTab(tab);
+    $('tabs').insertBefore(tab.el, $('newTab'));
+    frame.addEventListener('load', () => onLoad(tab));
+    tabs.push(tab);
+    select(tab);
+    if (u) go(u);
+    else setTimeout(() => $('q').focus());
+    return tab;
+  }
+
+  function closeTab(tab) {
+    const i = tabs.indexOf(tab);
+    tabs.splice(i, 1);
+    tab.frame.remove();
+    tab.el.remove();
+    if (!tabs.length) newTab();
+    else if (tab === active) select(tabs[Math.min(i, tabs.length - 1)]);
+    saveTabs();
+  }
+
+  function select(tab) {
+    active = tab;
+    for (const t of tabs) {
+      t.el.classList.toggle('on', t === tab);
+      t.frame.hidden = t !== tab || !t.history[t.index];
+    }
+    render();
+    tab.el.scrollIntoView({ inline: 'nearest' });
+  }
+
+  /** 分頁的標題：同網域的網頁讀得到 <title>，別的網站用網域名稱 */
+  function titleOf(tab) {
+    const u = tab.history[tab.index];
+    if (!u) return '起始頁';
+    try {
+      const t = tab.frame.contentDocument && tab.frame.contentDocument.title;
+      if (t) return t;
+    } catch (e) {
+      // 別的網站
+    }
+    return hostOf(u);
+  }
+
+  /** 依目前的分頁更新畫面（網址列、按鈕、起始頁） */
+  function render() {
+    const tab = active;
+    const u = tab.history[tab.index];
+    home.hidden = !!u;
+    url.value = u ?? '';
+    url.parentElement.classList.toggle('stale', tab.stale);
+    url.title = tab.stale ? '你在網頁裡點了連結：這個網站不讓我們讀目前的網址，網址列顯示的可能是之前的頁面' : '';
+    $('lock').textContent = !u ? '🔍' : tab.stale ? '↪' : u.startsWith('https:') ? '🔒' : 'ⓘ';
+    $('back').disabled = tab.index <= 0;
+    $('forward').disabled = tab.index >= tab.history.length - 1;
+    $('star').disabled = !u;
+    const marked = !!u && bookmarks.some((b) => b.url === u);
+    $('star').textContent = marked ? '★' : '☆';
+    $('star').classList.toggle('on', marked);
+    $('star').title = marked ? '移除書籤' : '加入書籤';
+    progress.classList.toggle('on', !!tab.loading);
+    for (const t of tabs) {
+      t.title = titleOf(t);
+      t.el.querySelector('.t').textContent = (t.loading ? '⋯ ' : '') + t.title;
+      t.el.title = t.history[t.index] ?? '起始頁';
+    }
+    document.title = tab.title;
+  }
+
+  /** 在目前的分頁顯示網址（null：起始頁） */
+  function show(tab, u) {
+    if (tab === active) hint.classList.remove('on');
+    tab.stale = false;
     if (!u) {
-      frame.hidden = true;
-      frame.removeAttribute('src');
-      home.hidden = false;
-      url.value = '';
-      $('lock').textContent = '🔍';
-      progress.classList.remove('on');
+      tab.frame.removeAttribute('src');
+      tab.loading = false;
     } else {
-      home.hidden = true;
-      frame.hidden = false;
-      frame.src = u;
-      url.value = u;
-      $('lock').textContent = u.startsWith('https:') ? '🔒' : 'ⓘ';
-      progress.classList.add('on');
+      tab.expect++;
+      tab.loading = true;
+      tab.frame.src = u;
       // 別的網站：提醒有些網站不能嵌入（載入事件不會告訴我們被擋）
-      if (isExternal(u)) {
+      if (isExternal(u) && tab === active) {
         hint.classList.add('on');
         clearTimeout(hintTimer);
         hintTimer = setTimeout(() => hint.classList.remove('on'), 8000);
       }
     }
-    $('back').disabled = index <= 0;
-    $('forward').disabled = index >= history.length - 1;
+    tab.frame.hidden = tab !== active || !u;
+    render();
+    saveTabs();
+  }
+
+  function onLoad(tab) {
+    if (!tab.frame.getAttribute('src')) return;
+    tab.loading = false;
+    if (tab.expect > 0) tab.expect--;
+    else {
+      // 不是我們要求的載入：網頁自己換頁了。同網域的讀得到新網址（記到瀏覽紀錄），別的網站只能標示「可能不是最新的」
+      let href = null;
+      try {
+        href = tab.frame.contentWindow.location.href;
+      } catch (e) {
+        href = null;
+      }
+      if (href && href !== 'about:blank') {
+        tab.history.splice(tab.index + 1);
+        tab.history.push(href);
+        tab.index = tab.history.length - 1;
+        tab.stale = false;
+      } else tab.stale = true;
+    }
+    render();
+    saveTabs();
   }
 
   function go(u) {
-    history.splice(index + 1);
-    history.push(u);
-    index = history.length - 1;
-    show(u);
+    const tab = active;
+    tab.history.splice(tab.index + 1);
+    tab.history.push(u);
+    tab.index = tab.history.length - 1;
+    show(tab, u);
   }
-  function goHome() { if (history[index] !== null) go(null); }
+  function goHome() { if (active.history[active.index] !== null) go(null); }
 
-  frame.addEventListener('load', () => progress.classList.remove('on'));
-  $('back').onclick = () => { if (index > 0) { index--; show(history[index]); } };
-  $('forward').onclick = () => { if (index < history.length - 1) { index++; show(history[index]); } };
-  $('reload').onclick = () => { const u = history[index]; if (u) { progress.classList.add('on'); frame.src = u; } };
+  // 開著的分頁存起來（重新開啟瀏覽器時恢復）
+  function saveTabs() {
+    try {
+      localStorage.setItem('webos.browser.tabs', JSON.stringify({
+        tabs: tabs.map((t) => t.history[t.index]),
+        active: tabs.indexOf(active),
+      }));
+    } catch (e) {
+      // 不能存就算了
+    }
+  }
+
+  // ───────── 書籤 ─────────
+  let bookmarks = [];
+  try { bookmarks = JSON.parse(localStorage.getItem('webos.browser.bookmarks') || '[]'); } catch (e) { bookmarks = []; }
+  function renderBookmarks() {
+    const bar = $('bookmarks');
+    bar.textContent = '';
+    for (const b of bookmarks) {
+      const el = document.createElement('div');
+      el.className = 'bm';
+      el.textContent = b.title;
+      el.title = `${b.url}\n（右鍵：移除）`;
+      el.onclick = (e) => (e.metaKey || e.ctrlKey ? newTab(b.url) : go(b.url));
+      el.oncontextmenu = (e) => { e.preventDefault(); toggleBookmark(b.url); };
+      bar.append(el);
+    }
+  }
+  function toggleBookmark(u) {
+    if (!u) return;
+    const i = bookmarks.findIndex((b) => b.url === u);
+    if (i >= 0) bookmarks.splice(i, 1);
+    else bookmarks.push({ url: u, title: active.history[active.index] === u ? active.title : hostOf(u) });
+    localStorage.setItem('webos.browser.bookmarks', JSON.stringify(bookmarks));
+    renderBookmarks();
+    render();
+  }
+
+  // ───────── 按鈕、鍵盤 ─────────
+  $('back').onclick = () => { const t = active; if (t.index > 0) { t.index--; show(t, t.history[t.index]); } };
+  $('forward').onclick = () => { const t = active; if (t.index < t.history.length - 1) { t.index++; show(t, t.history[t.index]); } };
+  $('reload').onclick = () => { const u = active.history[active.index]; if (u) show(active, u); };
   $('homeBtn').onclick = goHome;
-  const openExternal = () => { const u = history[index]; if (u) window.open(u, '_blank', 'noopener'); };
+  $('newTab').onclick = () => newTab();
+  $('star').onclick = () => toggleBookmark(active.history[active.index]);
+  const openExternal = () => { const u = active.history[active.index]; if (u) window.open(u, '_blank', 'noopener'); };
   $('external').onclick = openExternal;
   $('hintOpen').onclick = openExternal;
   $('hintClose').onclick = () => hint.classList.remove('on');
   url.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { const u = toUrl(url.value); if (u) go(u); url.blur(); }
-    if (e.key === 'Escape') { url.value = history[index] ?? ''; url.blur(); }
+    if (e.key === 'Escape') { url.value = active.history[active.index] ?? ''; url.blur(); }
   });
   url.addEventListener('focus', () => url.select());
   $('searchForm').addEventListener('submit', (e) => { e.preventDefault(); const u = toUrl($('q').value); if (u) go(u); });
+  addEventListener('keydown', (e) => {
+    if (!(e.metaKey || e.ctrlKey)) return;
+    const k = e.key.toLowerCase();
+    if (k === 't') newTab();
+    else if (k === 'w') closeTab(active);
+    else if (k === 'l') url.focus();
+    else if (k === 'd') toggleBookmark(active.history[active.index]);
+    else if (e.key === 'Tab') select(tabs[(tabs.indexOf(active) + (e.shiftKey ? tabs.length - 1 : 1)) % tabs.length]);
+    else return;
+    e.preventDefault();
+  });
 
-  history.push(null);
-  index = 0;
-  show(null);
-  $('q').focus();
+  renderBookmarks();
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem('webos.browser.tabs') || 'null'); } catch (e) { saved = null; }
+  if (saved && saved.tabs && saved.tabs.length) {
+    for (const u of saved.tabs) newTab(u);
+    select(tabs[Math.min(Math.max(0, saved.active), tabs.length - 1)]);
+  } else newTab();
 </script>
 </body></html>

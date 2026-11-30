@@ -10,7 +10,7 @@ import {
   type PointerCapture,
   type UIContext,
 } from '../elements';
-import { bool, num } from '../draw';
+import { bool, num, roundRectPath } from '../draw';
 
 /** 邊框上可以拖曳縮放的寬度（介面座標） */
 const EDGE = 6;
@@ -19,6 +19,9 @@ const DOUBLE_CLICK_MS = 350;
 
 /** 縮放的方向：上下左右各一個字母（例如 'se' 是右下角） */
 type ResizeEdge = '' | 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+
+/** 拖曳貼齊的位置：左半、右半、放大；'' 沒有 */
+type SnapZone = '' | 'left' | 'right' | 'top';
 
 const EDGE_CURSOR: Record<Exclude<ResizeEdge, ''>, string> = {
   n: 'ns-resize',
@@ -67,7 +70,9 @@ function headerButton(ctx: UIContext, text: string, tooltip: string, hover: stri
  * - buttonWidth、buttonRadius：標題列按鈕的寬度與圓角（例如 Fluent 風格：寬 46、圓角 0、高度和標題列一樣）
  * - buttonHoverBackground、closeHoverBackground、buttonColor：按鈕滑鼠移入的背景（關閉鈕另外設定）與文字顏色
  * - titleFontSize、titleFontWeight：標題文字的大小與粗細
- * - controls="mac"：紅黃綠三個圓點在左邊、標題置中（macOS 的樣子）；預設是右邊的按鈕
+ * - snap（預設 true，可縮放的視窗）：拖到所在範圍的左右邊緣佔半邊、上緣放大；拖曳標題列還原
+ * - controls="mac"：紅黃綠三個圓點在左邊、標題置中（macOS 的樣子）；預設是右邊的按鈕。
+ *   滑鼠移到圓點上時三個一起顯示 × − ＋；inactive="true"（不是最上層的視窗）時圓點變灰
  * - 關閉、最小化的動畫：設定 hideAnimation（例如淡出縮小），動畫結束時呼叫 done 才真的隱藏
  * 事件：open、close、move、resize、minimize、maximize、restore、front
  * @example
@@ -94,6 +99,8 @@ export class UIWindow extends UIElement {
   private readonly macSpacer: UILayout;
   /** 目前標題列是不是 mac 的排法 */
   private macOrder = false;
+  /** 滑鼠在 mac 的圓點上 */
+  private macHover = false;
   /** 最小化鈕（minimizable 時顯示） */
   readonly minimizeButton: UIButton;
   /** 最大化／還原鈕（maximizable 時顯示） */
@@ -129,6 +136,13 @@ export class UIWindow extends UIElement {
     this.maximizeButton = headerButton(ctx, '□', '最大化', 'rgba(255,255,255,0.14)');
     this.closeButton = headerButton(ctx, '✕', '關閉（Esc）', 'rgba(255,107,107,0.22)');
     this.closeButton.raw.pressedBackground = 'rgba(255,107,107,0.36)';
+    // mac 的圓點：滑鼠移到任何一個上面，三個一起顯示符號
+    for (const b of [this.closeButton, this.minimizeButton, this.maximizeButton])
+      b.on('hoverchange', (e) => {
+        if (this.attrs.controls !== 'mac') return;
+        this.macHover = e.value === true;
+        this.paintMacGlyphs();
+      });
     this.minimizeButton.on('click', () => this.minimize());
     this.maximizeButton.on('click', () => this.toggleMaximize());
     this.closeButton.on('click', () => this.close());
@@ -224,6 +238,17 @@ export class UIWindow extends UIElement {
     this.resolveMacControls(buttons, hh);
   }
 
+  /** 滑鼠移入、移出 mac 的圓點：重新套用（符號顯示或隱藏）並重畫標題列 */
+  private paintMacGlyphs(): void {
+    this.resolve();
+    for (const b of [this.closeButton, this.minimizeButton, this.maximizeButton]) {
+      b.resolve();
+      b.label?.resolve();
+      this.ctx.damage?.(b, 4);
+    }
+    this.ctx.invalidate?.();
+  }
+
   /** controls="mac"：紅黃綠圓點在左邊（關閉、最小化、最大化），標題置中，不顯示圖示 */
   private resolveMacControls(buttons: UIButton[], hh: number): void {
     const mac = this.attrs.controls === 'mac';
@@ -246,23 +271,35 @@ export class UIWindow extends UIElement {
           b.raw.pressedBackground = this.attrs.buttonHoverBackground ?? 'rgba(255,255,255,0.2)';
       }
       delete this.titleLabel.raw.textAlign;
+      // 符號換回一般的按鈕
+      if (this.closeButton.label?.text === '×') this.closeButton.setText('✕');
+      if (this.minimizeButton.label?.text === '−') this.minimizeButton.setText('—');
+      if (this.maximizeButton.label?.text === '+' || this.maximizeButton.label?.text === '−')
+        this.maximizeButton.setText(this.restoreState ? '❐' : '□');
       return;
     }
-    const colors = ['#ff5f57', '#febc2e', '#28c840'];
+    // 不是最上層的視窗（inactive）：圓點變灰；滑鼠在圓點上時才顯示符號
+    const inactive = bool(this.attrs.inactive) && !this.macHover;
+    const colors = inactive ? ['#c8c8cc', '#c8c8cc', '#c8c8cc'] : ['#ff5f57', '#febc2e', '#28c840'];
     [this.closeButton, this.minimizeButton, this.maximizeButton].forEach((b, i) => {
       Object.assign(b.raw, {
         width: '12',
         height: '12',
         radius: '6',
         padding: '0',
-        fontSize: '1',
-        color: 'rgba(0,0,0,0)',
+        fontSize: '9',
+        fontWeight: 'bold',
+        color: this.macHover ? 'rgba(0,0,0,0.55)' : 'rgba(0,0,0,0)',
         background: colors[i],
         hoverBackground: colors[i],
         pressedBackground: colors[i],
-        border: '1 rgba(0,0,0,0.12)',
+        border: `1 ${inactive ? 'rgba(0,0,0,0.08)' : 'rgba(0,0,0,0.12)'}`,
       });
     });
+    if (this.closeButton.label?.text !== '×') this.closeButton.setText('×');
+    if (this.minimizeButton.label?.text !== '−') this.minimizeButton.setText('−');
+    const plus = this.restoreState ? '−' : '+';
+    if (this.maximizeButton.label?.text !== plus) this.maximizeButton.setText(plus);
     void buttons;
     const h = this.header.raw;
     if (hh > 0) h.height = String(hh);
@@ -434,11 +471,60 @@ export class UIWindow extends UIElement {
       return null;
     }
     this.lastHeaderDown = now;
-    // 最大化中不能拖曳（先還原）
-    if (!bool(this.attrs.draggable) || this.restoreState) return null;
+    if (!bool(this.attrs.draggable)) return null;
+    // 最大化、貼齊中拖曳：先還原成原本的大小，滑鼠在標題列上的相對位置不變
+    const s0 = this.restoreState;
+    if (s0) {
+      const base = this.absoluteRect;
+      const ratio = (px - base.x) / Math.max(1, base.width);
+      const w0 = num(s0.width, base.width);
+      const bx = base.x - this.offsetX;
+      const oy = this.offsetY;
+      this.restore();
+      this.offsetX = px - ratio * w0 - bx;
+      this.offsetY = oy;
+      this.ctx.moved?.(this, base);
+    }
     const start = { x: this.offsetX, y: this.offsetY, px, py };
+    // 貼齊（snap，預設開啟）：拖到範圍的左右邊緣佔半邊、上緣放大；拖曳中先畫預覽
+    let zone: SnapZone = '';
+    const setZone = (z: SnapZone) => {
+      if (z === zone) return;
+      const old = this.snapRect(zone);
+      zone = z;
+      const r = this.snapRect(zone);
+      for (const rect of [old, r]) if (rect) this.ctx.damageRect?.(rect);
+      this.ctx.setOverlay?.(
+        this.snapKey,
+        r
+          ? (g) => {
+              g.save();
+              g.fillStyle = 'rgba(255,255,255,0.16)';
+              g.strokeStyle = 'rgba(255,255,255,0.55)';
+              g.lineWidth = 1.5;
+              roundRectPath(g, r.x + 6, r.y + 6, r.width - 12, r.height - 12, 10);
+              g.fill();
+              g.stroke();
+              g.restore();
+            }
+          : null,
+      );
+    };
     return {
       move: (x, y) => {
+        if (bool(this.attrs.snap ?? 'true') && bool(this.attrs.resizable)) {
+          const a = this.area();
+          if (a)
+            setZone(
+              x <= a.x + 8
+                ? 'left'
+                : x >= a.x + a.width - 8
+                  ? 'right'
+                  : y <= a.y + 4 && bool(this.attrs.maximizable)
+                    ? 'top'
+                    : '',
+            );
+        }
         const vp = this.ctx.viewport?.() ?? { width: Infinity, height: Infinity };
         const base = this.absoluteRect;
         let ox = start.x + x - start.px;
@@ -459,8 +545,50 @@ export class UIWindow extends UIElement {
           this.ctx.invalidate?.();
         }
       },
-      up: () => this.emit('move', { value: { x: this.offsetX, y: this.offsetY } }),
+      up: () => {
+        const z = zone;
+        setZone('');
+        if (z) this.snapTo(z);
+        else this.emit('move', { value: { x: this.offsetX, y: this.offsetY } });
+      },
     };
+  }
+
+  /** 拖曳貼齊的預覽（setOverlay 的識別） */
+  private readonly snapKey = {};
+
+  /** 貼齊之後的範圍（介面座標；沒有時是 null） */
+  private snapRect(z: SnapZone): { x: number; y: number; width: number; height: number } | null {
+    const a = this.area();
+    if (!a || !z) return null;
+    if (z === 'top') return a;
+    const w = Math.round(a.width / 2);
+    return { x: z === 'left' ? a.x : a.x + a.width - w, y: a.y, width: w, height: a.height };
+  }
+
+  /**
+   * 貼齊：left、right 佔所在範圍的一半，top 放大。之後拖曳標題列（或按最大化鈕）還原。觸發 snap 事件
+   * @param z 貼到哪裡
+   */
+  snapTo(z: 'left' | 'right' | 'top'): void {
+    if (z === 'top') {
+      this.maximize();
+      return;
+    }
+    const r = this.snapRect(z);
+    if (!r) return;
+    if (!this.restoreState)
+      this.restoreState = {
+        offsetX: this.offsetX,
+        offsetY: this.offsetY,
+        width: this.raw.width,
+        height: this.raw.height,
+      };
+    const now = this.absoluteRect;
+    this.offsetX += r.x - now.x;
+    this.offsetY += r.y - now.y;
+    this.set('width', r.width).set('height', r.height);
+    this.emit('snap', { value: z });
   }
 
   override get interactive(): boolean {

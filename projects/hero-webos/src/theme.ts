@@ -341,8 +341,18 @@ const WINDOW_KEYS = [
  * @param design 設計系統
  * @param mode 淺色或深色
  */
-export function buildTheme(design: Design, mode: Mode): Theme {
-  const c = COLORS[design][mode];
+export function buildTheme(design: Design, mode: Mode, accent?: string | null): Theme {
+  // 自訂強調色：蓋過設計系統的強調色（滑鼠移入亮一點、按下暗一點）
+  const c: Colors = accent
+    ? {
+        ...COLORS[design][mode],
+        accent,
+        accentBg: accent,
+        accentHover: mixHex(accent, '#ffffff', 0.14),
+        accentPressed: mixHex(accent, '#000000', 0.18),
+        onAccent: '#ffffff',
+      }
+    : COLORS[design][mode];
   const m = MATERIAL[design][mode];
   const dark = mode === 'dark';
   const font = FONTS[design];
@@ -548,6 +558,8 @@ export function buildTheme(design: Design, mode: Mode): Theme {
     background: material ? (dark ? '#36343b' : '#e6e0e9') : carbon ? (dark ? '#393939' : '#f4f4f4') : c.input,
     border: material || carbon ? `0 rgba(0,0,0,0)` : `1 ${c.inputStroke}`,
     focusBorder: `2 ${carbon ? (dark ? '#ffffff' : '#0f62fe') : c.accent}`,
+    // 提示文字：用第三層的文字色（淺色主題也看得清楚）
+    placeholderColor: c.fg3,
   };
 
   const styles: Record<string, Attrs> = {
@@ -731,6 +743,28 @@ export function buildTheme(design: Design, mode: Mode): Theme {
     },
     segment,
   };
+}
+
+/** 自訂強調色的選項（設定裡選；null 是設計系統原本的） */
+export const ACCENTS = ['#0a84ff', '#30b158', '#ff9f0a', '#ff375f', '#bf5af2', '#5e5ce6', '#64748b'] as const;
+
+/**
+ * 兩個 #rrggbb 顏色混合
+ * @param a 顏色
+ * @param b 顏色
+ * @param k b 的比例（0～1）
+ */
+export function mixHex(a: string, b: string, k: number): string {
+  const p = (h: string) => [1, 3, 5].map((i) => Number.parseInt(h.slice(i, i + 2), 16));
+  const x = p(a);
+  const y = p(b);
+  return `#${x
+    .map((v, i) =>
+      Math.round(v + (y[i] - v) * k)
+        .toString(16)
+        .padStart(2, '0'),
+    )
+    .join('')}`;
 }
 
 /** 目前的主題（applyTheme 會換掉） */

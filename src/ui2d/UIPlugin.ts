@@ -432,6 +432,22 @@ class EngineUIRenderer implements UIRenderer {
     return { target, mesh, uniforms, pending: null };
   }
 
+  /**
+   * 分層繪製的元件目前的畫面（縮圖用：例如工作列的視窗預覽）。網頁元件的範圍是透明的（網頁不在畫布上）
+   * @param el 圖層元件（layer="true"）
+   * @returns 畫布與元件在畫布裡的範圍（畫布像素）；沒有時 null
+   */
+  layerSnapshot(
+    el: UIElement,
+  ): { canvas: HTMLCanvasElement | OffscreenCanvas; x: number; y: number; width: number; height: number } | null {
+    const t = this.uiLayers.get(el);
+    if (!t?.size || !t.target.hasPainted) return null;
+    const c = t.target.canvas;
+    const k = c.width / Math.max(1, t.alloc?.width ?? c.width);
+    const m = t.size.margin * k;
+    return { canvas: c, x: m, y: m, width: t.size.width * k, height: t.size.height * k };
+  }
+
   /** 這次顯示的圖層（每次 3D 繪製前更新它們的位置） */
   private placed: UIElement[] = [];
 
@@ -869,6 +885,27 @@ export class UIPlugin implements Plugin {
    */
   interactive = true;
   private web: UIWebLayer | null = null;
+  private render3d: RenderPlugin | null = null;
+  private engineRenderer: EngineUIRenderer | null = null;
+  private _uiScale = 1;
+
+  /**
+   * 介面縮放（1 = 原本大小；1.25 = 放大 25%）：整個介面一起放大縮小，仍然清晰（畫布的像素比跟著調整）。
+   * 介面的排版以「畫面大小 ÷ 縮放」計算
+   */
+  get uiScale(): number {
+    return this._uiScale;
+  }
+
+  set uiScale(value: number) {
+    const v = Math.min(3, Math.max(0.5, value));
+    if (v === this._uiScale) return;
+    this._uiScale = v;
+    const render = this.render3d;
+    if (!render) return;
+    this.ui.pixelRatio = render.renderer.getPixelRatio() * v;
+    this.ui.resize(render.size.width / v, render.size.height / v);
+  }
 
   private constructor(/** 介面（也可以用 world.requireResource(UIKey) 取得） */ readonly ui: UI2D) {}
 
@@ -888,13 +925,15 @@ export class UIPlugin implements Plugin {
   install(engine: Engine): void {
     const render = engine.getPlugin<RenderPlugin>('render')!;
     const ui = this.ui;
-    ui.pixelRatio = render.renderer.getPixelRatio();
+    this.render3d = render;
+    ui.pixelRatio = render.renderer.getPixelRatio() * this._uiScale;
     const uiRenderer = new EngineUIRenderer(render);
+    this.engineRenderer = uiRenderer;
     ui.setRenderer(uiRenderer);
     // 分層繪製的圖層：每次繪製前跟著元件目前的位置
     this.cleanup.push(render.onBeforeDraw(() => uiRenderer.syncLayers()));
-    ui.resize(render.size.width, render.size.height);
-    this.cleanup.push(render.onResize((w, h) => ui.resize(w, h)));
+    ui.resize(render.size.width / this._uiScale, render.size.height / this._uiScale);
+    this.cleanup.push(render.onResize((w, h) => ui.resize(w / this._uiScale, h / this._uiScale)));
 
     const ecs = engine.getPlugin<EcsPlugin>('ecs');
     if (ecs) {
@@ -925,6 +964,23 @@ export class UIPlugin implements Plugin {
     }
   }
 
+  /**
+   * 分層繪製的元件（layer="true"）目前的畫面縮圖（例如工作列的視窗預覽）。網頁元件的範圍是透明的
+   * @param el 圖層元件
+   * @param maxWidth 縮圖的最大寬度（像素）
+   * @returns 縮圖的畫布；元件還沒畫過時 null
+   */
+  snapshot(el: UIElement, maxWidth = 240): HTMLCanvasElement | null {
+    const s = this.engineRenderer?.layerSnapshot(el);
+    if (!s || typeof document === 'undefined') return null;
+    const k = Math.min(1, maxWidth / Math.max(1, s.width));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(s.width * k));
+    c.height = Math.max(1, Math.round(s.height * k));
+    c.getContext('2d')?.drawImage(s.canvas as CanvasImageSource, s.x, s.y, s.width, s.height, 0, 0, c.width, c.height);
+    return c;
+  }
+
   /** 滑鼠目前所在的網頁元件（<UIWeb>；沒有時是 null） */
   get activeWeb(): UIWeb | null {
     return this.web?.activeElement ?? null;
@@ -946,9 +1002,9 @@ export class UIPlugin implements Plugin {
     let capturing = false;
     const local = (e: { clientX: number; clientY: number }) => {
       const r = canvas.getBoundingClientRect();
-      // 畫布可能被 CSS 縮放（例如編輯器的預覽視窗），換算回介面座標
-      const sx = r.width / (canvas.clientWidth || r.width || 1);
-      const sy = r.height / (canvas.clientHeight || r.height || 1);
+      // 畫布可能被 CSS 縮放（例如編輯器的預覽視窗）、介面可能縮放（uiScale）：換算回介面座標
+      const sx = r.width / Math.max(1, ui.size.width);
+      const sy = r.height / Math.max(1, ui.size.height);
       return {
         x: (e.clientX - r.left) / sx,
         y: (e.clientY - r.top) / sy,
@@ -1006,6 +1062,16 @@ export class UIPlugin implements Plugin {
       { passive: false },
     );
     canvas.addEventListener('pointerleave', () => this.interactive && ui.handlePointer('leave', 0, 0));
+    // 鍵盤操作介面（ui.keyboardNavigation 開啟時）：文字輸入框、網頁裡打字時不處理
+    listen('keydown', (e) => {
+      if (!ui.keyboardNavigation || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      if (ui.handleKey(e.key, e.shiftKey)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    });
     // 收不到放開事件的情況：觸控被瀏覽器取消、視窗失去焦點 → 中斷拖曳，介面不會卡在拖曳中
     const cancel = () => {
       capturing = false;

@@ -193,6 +193,32 @@ export function loadLayoutEngine(): Promise<Yoga> {
 /** 已載入的圖片（所有介面共用），繪圖時直接取用 */
 const loadedImages = new Map<string, CanvasImageSource>();
 
+/** 網址是不是 SVG 向量圖 */
+function isSvg(url: string): boolean {
+  return /\.svg(?:[?#]|$)/i.test(url) || url.startsWith('data:image/svg+xml');
+}
+
+/** SVG 預先畫成點陣圖的大小上限（像素；介面裡的圖示通常不超過 64×64、2 倍像素比） */
+const SVG_RASTER_MAX = 256;
+
+/**
+ * SVG 預先畫成點陣圖：每次重畫介面都畫向量圖很慢（Safari 尤其明顯），畫一次之後只是貼圖。
+ * 以 2 倍、最大 256 像素的大小畫，縮小時仍清楚
+ */
+function rasterizeSvg(img: HTMLImageElement): CanvasImageSource {
+  const w = img.naturalWidth || 128;
+  const h = img.naturalHeight || 128;
+  const k = Math.min(SVG_RASTER_MAX / Math.max(w, h), 2);
+  if (typeof document === 'undefined' || k <= 0) return img;
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w * k));
+  c.height = Math.max(1, Math.round(h * k));
+  const ctx = c.getContext('2d');
+  if (!ctx) return img;
+  ctx.drawImage(img, 0, 0, c.width, c.height);
+  return c;
+}
+
 function browserImageLoader(): ImageLoader {
   const cache = new Map<string, Promise<{ width: number; height: number }>>();
   return (url) => {
@@ -201,7 +227,7 @@ function browserImageLoader(): ImageLoader {
       p = new Promise((resolve, reject) => {
         const img = new Image();
         img.onload = () => {
-          loadedImages.set(url, img);
+          loadedImages.set(url, isSvg(url) ? rasterizeSvg(img) : img);
           resolve({ width: img.naturalWidth, height: img.naturalHeight });
         };
         img.onerror = () => reject(new Error(`圖片載入失敗：${url}`));
@@ -719,7 +745,104 @@ export class UI2D {
       pressed: this.pressed,
       openSelect: this.openSelect,
       overlays: [...this.overlays.values()],
+      focus: this.keyFocus,
     };
+  }
+
+  // ───────── 鍵盤操作 ─────────
+
+  /** 鍵盤焦點所在的元件（Tab 移動；沒有時 null） */
+  private keyFocus: UIElement | null = null;
+  /**
+   * 用鍵盤操作介面（預設關閉：遊戲常用到 Tab、空白鍵）。開啟後 Tab／Shift+Tab 移動焦點、Enter／空白鍵按下、
+   * 方向鍵調整滑桿、Esc 取消焦點（UIPlugin 處理鍵盤事件）
+   */
+  keyboardNavigation = false;
+
+  /** 鍵盤焦點所在的元件 */
+  get focusedElement(): UIElement | null {
+    return this.keyFocus;
+  }
+
+  /**
+   * 把鍵盤焦點移到元件（null 取消；畫一圈焦點框）
+   * @param el 元件
+   */
+  setKeyFocus(el: UIElement | null): void {
+    if (el === this.keyFocus) return;
+    const old = this.keyFocus;
+    this.keyFocus = el;
+    for (const e of [old, el]) if (e && !e.isDestroyed) this.damage(e, 8);
+    this.scheduleRender();
+  }
+
+  /** 可以用鍵盤操作的元件（依繪製順序；看得到、沒有停用） */
+  focusables(): UIElement[] {
+    const out: UIElement[] = [];
+    const visit = (el: UIElement) => {
+      if (!el.visible || el.attrs.pointerEvents === 'none' || el.alpha <= 0.01) return;
+      const disabled = (el as { disabled?: boolean }).disabled === true;
+      const form =
+        el instanceof UIButton ||
+        el instanceof UICheckBox ||
+        el instanceof UISelect ||
+        el instanceof UISlider ||
+        typeof (el as { focus?: unknown }).focus === 'function';
+      const clickable = el.attrs.onClick !== undefined || el.hasListener('click');
+      if (!disabled && el.type !== 'UIWindow' && (form || clickable)) out.push(el);
+      for (const c of el.children) visit(c);
+    };
+    if (this.root) visit(this.root);
+    return out;
+  }
+
+  /**
+   * 處理按鍵（UIPlugin 自動呼叫）：Tab／Shift+Tab 移動焦點、Enter／空白鍵按下、方向鍵調整滑桿、Esc 取消焦點。
+   * 回傳有沒有處理（處理了要擋掉瀏覽器的預設動作）
+   * @param key 按鍵（KeyboardEvent.key）
+   * @param shift 有沒有按著 Shift
+   */
+  handleKey(key: string, shift = false): boolean {
+    const f = this.keyFocus && !this.keyFocus.isDestroyed && this.keyFocus.visible ? this.keyFocus : null;
+    if (key === 'Tab') {
+      const list = this.focusables();
+      if (!list.length) return false;
+      const i = f ? list.indexOf(f) : -1;
+      const next = i < 0 ? (shift ? list.length - 1 : 0) : (i + (shift ? -1 : 1) + list.length) % list.length;
+      this.setKeyFocus(list[next]);
+      return true;
+    }
+    if (!f) return false;
+    if (key === 'Escape') {
+      this.setKeyFocus(null);
+      return true;
+    }
+    if (key === 'Enter' || key === ' ') {
+      const input = f as { focus?: () => void };
+      if (f instanceof UISelect) this.setOpenSelect(this.openSelect === f ? null : f);
+      else if (typeof input.focus === 'function' && !(f instanceof UIButton)) input.focus();
+      else f.emit('click');
+      this.invalidate(f);
+      return true;
+    }
+    if (
+      f instanceof UISlider &&
+      (key === 'ArrowLeft' || key === 'ArrowRight' || key === 'ArrowUp' || key === 'ArrowDown')
+    ) {
+      const step = num(f.attrs.step, 1) || 1;
+      const dir = key === 'ArrowLeft' || key === 'ArrowDown' ? -1 : 1;
+      const min = num(f.attrs.min, 0);
+      const max = num(f.attrs.max, 100);
+      const v = Math.min(max, Math.max(min, f.value + dir * step));
+      if (v !== f.value) {
+        f.value = v;
+        f.emit('input', { value: v });
+        f.emit('change', { value: v });
+        this.invalidate(f);
+      }
+      return true;
+    }
+    return false;
   }
 
   /** 展開中的下拉選單 */
@@ -810,7 +933,8 @@ export class UI2D {
     else this.docSkins.delete(tag);
     this.mergedSkins = null;
     this.requestLayout(true);
-    this.invalidate();
+    // 分層繪製時：重新套用會比對每個元件的屬性，只重畫改變的；其他情況整張重畫
+    if (!(this.layerCount > 0 && this.renderer?.layered)) this.invalidate();
   }
 
   /**
@@ -1092,6 +1216,7 @@ export class UI2D {
     if (this.hover) {
       const old = this.hover;
       this.hover = null;
+      old.emit('hoverchange', { value: false });
       this.invalidateState(old);
     }
     this.invalidateState(pressed);
@@ -1135,6 +1260,7 @@ export class UI2D {
       if (this.hover) {
         const old = this.hover;
         this.hover = null;
+        old.emit('hoverchange', { value: false });
         this.invalidateState(old);
       }
       return false;
@@ -1164,12 +1290,17 @@ export class UI2D {
       if (hover !== this.hover) {
         const old = this.hover;
         this.hover = hover;
+        // 元件可以聽 hoverchange（value：滑鼠移入 true、移出 false）
+        old?.emit('hoverchange', { value: false });
+        hover?.emit('hoverchange', { value: true });
         this.invalidateState(old, hover);
       }
       this.trackTooltip(hit, x, y);
       return hit !== null;
     }
     if (type === 'down') {
+      // 用滑鼠點：焦點框收起來（鍵盤操作時才顯示）
+      if (this.keyFocus) this.setKeyFocus(null);
       if (!hit) return false;
       // 由內往外通知「在裡面按下了」（視窗：移到最上層）
       for (let el: UIElement | null = hit; el; el = el.parent) el.pressedInside?.();
@@ -1245,6 +1376,7 @@ export class UI2D {
         this.invalidate();
       }
       if (this.hover) {
+        this.hover.emit('hoverchange', { value: false });
         this.hover = null;
         this.invalidate();
       }
@@ -1654,8 +1786,12 @@ export class UI2D {
     if (!Ctor) throw new Error(`不認識的元件 <${tag}>`);
     const el = new Ctor(this.ctx, tag, attrs, text) as T;
     el.onBuilt?.();
-    // 建立後立刻計算屬性（不能在建構函式裡做：子類別的欄位那時還沒初始化）
-    el.walk((e) => e.resolve());
+    // 建立後立刻計算屬性並套用到排版節點（不能在建構函式裡做：子類別的欄位那時還沒初始化）。
+    // 加到介面後只要 requestLayout() 就會依屬性排版（不用整份重新套用）
+    el.walk((e) => {
+      e.resolve();
+      e.applyLayout();
+    });
     return el;
   }
 

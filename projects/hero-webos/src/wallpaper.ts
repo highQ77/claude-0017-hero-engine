@@ -4,7 +4,7 @@
  */
 import type { World } from '@engine/ecs';
 import { Color } from '@engine/math';
-import { MeshRenderer, spawn } from '@engine/render';
+import { MeshRenderer, create, spawn } from '@engine/render';
 import { shaderFns, tsl } from '@engine/shaders';
 import { shaders } from './engine';
 
@@ -22,7 +22,7 @@ export const PALETTES = {
 } as const satisfies Record<string, Palette>;
 export type PaletteName = keyof typeof PALETTES;
 
-const { clamp, float, fract, length, mix, screenUV, smoothstep, vec2, vec4 } = tsl;
+const { clamp, float, fract, length, min, mix, screenUV, smoothstep, vec2, vec4 } = tsl;
 const { fbm2, hash12 } = shaderFns;
 
 shaders.define({
@@ -37,6 +37,10 @@ shaders.define({
     speed: 0.035,
     /** 0 深色、1 淺色（淺色時不壓暗、暗角很淡） */
     light: 0,
+    /** 自訂的桌布圖片（useImage = 1 時用；圖片的寬高比 imageAspect，鋪滿畫面、多的裁掉） */
+    image: null,
+    useImage: 0,
+    imageAspect: 1,
   },
   color: (c) => {
     const u = c.uniforms;
@@ -68,6 +72,12 @@ shaders.define({
     // 暗角
     const d = length(uv.sub(0.5).mul(vec2(aspect.mul(0.75), 1)));
     col = col.mul(clamp(float(1).sub(d.mul(d).mul(mix(float(0.7), float(0.15), u.light))), 0, 1));
+    // 自訂圖片：鋪滿畫面（多的裁掉；貼圖上下翻轉）
+    const screenAspect = res.x.div(res.y);
+    const fit = vec2(min(float(1), screenAspect.div(u.imageAspect)), min(float(1), u.imageAspect.div(screenAspect)));
+    const iuv = uv.sub(0.5).mul(fit).add(0.5);
+    const img = (u.image as unknown as { sample(uv: unknown): typeof col }).sample(vec2(iuv.x, iuv.y.oneMinus()));
+    col = mix(col, img.rgb as typeof col, u.useImage);
     // 很淡的顆粒：打散漸層的色階（3D 畫面用較低的解析度畫，顆粒會被放大，所以要很淡）
     const grain = hash12(uv.mul(res).add(fract(c.time.mul(7.3)).mul(97)))
       .sub(0.5)
@@ -130,6 +140,22 @@ export function createWallpaper(world: World, palette: PaletteName): void {
 
 /** 目前的配色 */
 export const currentPalette = (): PaletteName => current;
+
+/**
+ * 自訂桌布圖片（null：回到流動漸層）
+ * @param image 圖片（已載入）；null 取消
+ */
+export function setWallpaperImage(image: HTMLImageElement | ImageBitmap | null): void {
+  const m = material;
+  if (!m) return;
+  const u = m.uniforms as Record<string, { value: unknown }>;
+  if (image) {
+    const tex = create.texture(image as HTMLImageElement);
+    u.image.value = tex;
+    u.imageAspect.value = image.width / Math.max(1, image.height);
+  }
+  u.useImage.value = image ? 1 : 0;
+}
 
 /**
  * 換配色：一秒內慢慢過渡到新的顏色

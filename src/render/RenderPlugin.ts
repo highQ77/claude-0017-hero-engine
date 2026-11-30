@@ -93,6 +93,56 @@ const BACKDROP_GROUP = 6;
 /** 段數：最下面一段（第一個毛玻璃之下）＋下面的毛玻璃共用的一段＋每個最上面的毛玻璃一段 */
 const BACKDROP_STAGES = BACKDROP_STOPS + 1;
 
+/** 毛玻璃的一段：圖層範圍 [from, to)，與要填進前一段模糊的繪製順序範圍 (lo, hi]（null：不用） */
+export interface BackdropBound {
+  from: number;
+  to: number;
+  mix: [number, number] | null;
+}
+
+/**
+ * 把圖層分成固定的 BACKDROP_STAGES 段（純計算，方便測試）：
+ * 第 0 段＝第一個毛玻璃圖層之下；第 1 段＝下面的毛玻璃圖層（共用第 0 段的模糊）；
+ * 之後每段的最後是最上面的毛玻璃之一（用前一段累積的畫面模糊）。最上面的 BACKDROP_STOPS 個毛玻璃圖層各自分段。
+ * @param layerOrders 每個圖層的繪製順序（由下往上，遞增）
+ * @param glassOrders 每個毛玻璃範圍的繪製順序（屬於 lo < order <= 圖層順序 的那個圖層）
+ * @returns bounds：每一段的範圍（固定 BACKDROP_STAGES 個）；glassStage：每個毛玻璃要用第幾段的模糊
+ */
+export function partitionBackdrop(
+  layerOrders: readonly number[],
+  glassOrders: readonly number[],
+): { bounds: BackdropBound[]; glassStage: number[] } {
+  // 每一層的繪製順序範圍 (lo, hi]，與裡面有沒有毛玻璃
+  const lo: number[] = [];
+  let prev = -1;
+  for (const o of layerOrders) {
+    lo.push(prev);
+    prev = Math.max(prev, o);
+  }
+  const layerOf = (o: number) => layerOrders.findIndex((order, k) => o > lo[k] && o <= order);
+  const hasGlass = layerOrders.map((_, i) => glassOrders.some((o) => layerOf(o) === i));
+  const glassIdx = hasGlass.flatMap((h, i) => (h ? [i] : []));
+  const stops = glassIdx.slice(-BACKDROP_STOPS);
+  const firstGlass = glassIdx[0] ?? layerOrders.length;
+  const bounds: BackdropBound[] = [
+    { from: 0, to: firstGlass, mix: null },
+    { from: firstGlass, to: stops[0] ?? firstGlass, mix: null },
+  ];
+  if (bounds[1].to > bounds[1].from) bounds[1].mix = [lo[bounds[1].from], lo[bounds[1].to]];
+  for (let j = 1; j < BACKDROP_STOPS; j++) {
+    const a = stops[j - 1];
+    const b = stops[j];
+    if (a === undefined || b === undefined) bounds.push({ from: 0, to: 0, mix: null });
+    else bounds.push({ from: a, to: b, mix: [lo[a], layerOrders[a]] });
+  }
+  // 每個毛玻璃用第幾段的模糊：最上面的毛玻璃 → 它前面那一段；下面的毛玻璃 → 第 0 段
+  const glassStage = glassOrders.map((o) => {
+    const j = stops.indexOf(layerOf(o));
+    return j >= 0 ? j + 1 : 0;
+  });
+  return { bounds, glassStage };
+}
+
 /** 畫面上的洞的預設上限（RenderOptions.maxScreenHoles 可以調整） */
 export const MAX_SCREEN_HOLES = 8;
 
@@ -440,8 +490,20 @@ export class RenderPlugin implements Plugin {
   private readonly glassSpread = uniform(1);
   /** 目前有沒有毛玻璃（沒有時不做模糊，不花時間） */
   private glassActive = false;
+  /**
+   * 每秒最多畫幾幀（0：不限制，跟著螢幕更新）。畫面變化很慢時（例如閒置時只有桌布在慢慢流動）調低可以省電；
+   * 遊戲暫停時補畫（draw()）不受影響
+   */
+  maxFrameRate = 0;
+  private lastFrameTime = 0;
   /** 毛玻璃後面的介面圖層（依繪製順序；空的時候只模糊 3D 畫面） */
   private backdropLayers: BackdropLayer[] = [];
+  /** 逐層模糊每一段的處理（著色器建立時記下，每幀依用到哪幾段開關：沒用到的不畫） */
+  private backdropRuntime: {
+    rtts: { autoUpdate: boolean }[];
+    blurs: { updateBeforeType: string }[];
+    ready: boolean;
+  }[] = [];
   /** 逐層模糊每一段的著色器參數（固定 BACKDROP_STAGES 段） */
   private readonly backdropStages: BackdropStage[] = Array.from({ length: BACKDROP_STAGES }, () => ({
     slots: Array.from({ length: BACKDROP_GROUP }, () => ({
@@ -866,7 +928,14 @@ export class RenderPlugin implements Plugin {
         this.sync();
       },
     });
-    ecs.addSystem({ name: 'render-draw', phase: 'render', priority: RENDER_DRAW_PRIORITY, run: () => this.draw() });
+    ecs.addSystem({
+      name: 'render-draw',
+      phase: 'render',
+      priority: RENDER_DRAW_PRIORITY,
+      run: () => {
+        if (this.frameDue()) this.draw();
+      },
+    });
 
     // 移除 RenderLayer：下一次同步時恢復成 default 圖層
     this.offLayerHook = world.onRemove(RenderLayer, (e) => this.layerReset.add(e));
@@ -1130,35 +1199,12 @@ export class RenderPlugin implements Plugin {
     const layers = this.backdropLayers;
     const g = this.glass;
     const count = g.countValue.value;
-    // 每一層的繪製順序範圍 (lo, hi]，與裡面有沒有毛玻璃
-    const lo: number[] = [];
-    let prev = -1;
-    for (const l of layers) {
-      lo.push(prev);
-      prev = Math.max(prev, l.order);
-    }
-    const hasGlass = layers.map((l, i) => {
-      for (let r = 0; r < count; r++) {
-        const o = g.paramValues[r].z;
-        if (o > lo[i] && o <= l.order) return true;
-      }
-      return false;
-    });
-    const glassIdx = hasGlass.flatMap((h, i) => (h ? [i] : []));
-    const stops = glassIdx.slice(-BACKDROP_STOPS);
-    const firstGlass = glassIdx[0] ?? layers.length;
-    // 每一段的圖層範圍 [from, to)，與要填進前一段模糊的毛玻璃範圍
-    const bounds: { from: number; to: number; mix: [number, number] | null }[] = [
-      { from: 0, to: firstGlass, mix: null },
-      { from: firstGlass, to: stops[0] ?? firstGlass, mix: null },
-    ];
-    if (bounds[1].to > bounds[1].from) bounds[1].mix = [lo[bounds[1].from], lo[bounds[1].to]];
-    for (let j = 1; j < BACKDROP_STOPS; j++) {
-      const a = stops[j - 1];
-      const b = stops[j];
-      if (a === undefined || b === undefined) bounds.push({ from: 0, to: 0, mix: null });
-      else bounds.push({ from: a, to: b, mix: [lo[a], layers[a].order] });
-    }
+    const glassOrders: number[] = [];
+    for (let r = 0; r < count; r++) glassOrders.push(g.paramValues[r].z);
+    const { bounds, glassStage } = partitionBackdrop(
+      layers.map((l) => l.order),
+      glassOrders,
+    );
     bounds.forEach((bd, si) => {
       const st = this.backdropStages[si];
       st.mixLo.value = bd.mix ? bd.mix[0] : 2e9;
@@ -1178,12 +1224,19 @@ export class RenderPlugin implements Plugin {
         slot.hi.value = use ? l.order : 2e9;
       });
     });
-    // 每個毛玻璃用第幾段的模糊：最上面的毛玻璃 → 它前面那一段；下面的毛玻璃 → 第 0 段
+    const used = new Set<number>();
     for (let r = 0; r < count; r++) {
-      const o = g.paramValues[r].z;
-      const i = layers.findIndex((l, k) => o > lo[k] && o <= l.order);
-      const j = stops.indexOf(i);
-      g.paramValues[r].w = j >= 0 ? j + 1 : 0;
+      g.paramValues[r].w = glassStage[r];
+      if (g.paramValues[r].y > 0.001) used.add(glassStage[r]);
+    }
+    // 沒有毛玻璃用到的段不模糊；最上面用到的那段之後連合成都不用
+    const top = used.size ? Math.max(...used) : -1;
+    for (const rt of this.backdropRuntime) {
+      if (!rt.ready) continue;
+      rt.blurs.forEach((b, si) => {
+        b.updateBeforeType = used.has(si) ? 'frame' : 'none';
+        rt.rtts[si].autoUpdate = si <= top;
+      });
     }
   }
 
@@ -1208,6 +1261,20 @@ export class RenderPlugin implements Plugin {
     const p = screenUV.mul(this.holes.size);
     let input: ShaderNode = vec4(color.rgb, 1);
     const blurred: ShaderNode[] = [];
+    const runtime = {
+      rtts: [] as { autoUpdate: boolean }[],
+      blurs: [] as { updateBeforeType: string }[],
+      ready: false,
+    };
+    // 建立著色器時要全部啟用：three.js 在建立的那一刻決定哪些節點每幀更新，那時暫停的之後打開也不會恢復。
+    // 畫過一陣子之後才開始依需要暫停
+    setTimeout(() => {
+      runtime.ready = true;
+      this.updateBackdrop();
+    }, 1000);
+    // 後製可能留著較早建立的那一份：保留最近幾份
+    this.backdropRuntime.push(runtime);
+    if (this.backdropRuntime.length > 4) this.backdropRuntime.shift();
     this.backdropStages.forEach((st, si) => {
       let col = (si === 0 ? input : at(input)).rgb as ShaderNode;
       if (si > 0) col = mix(col, blurred[si - 1].rgb, rangeCover(this.glass, st.mixLo, st.mixHi));
@@ -1223,7 +1290,10 @@ export class RenderPlugin implements Plugin {
         col = mix(col, srgb ? sRGBTransferOETF(ts.rgb) : ts.rgb, a);
       }
       input = low(vec4(col, 1));
-      blurred.push(this.blurNode(input, BACKDROP_SCALE));
+      runtime.rtts.push(input as unknown as { autoUpdate: boolean });
+      const b = this.makeBlur(input, BACKDROP_SCALE);
+      runtime.blurs.push(b.node);
+      blurred.push(b.sample);
     });
     // 每個像素：最上面那個毛玻璃要的那一段
     const w = topRegionW(this.glass);
@@ -1231,6 +1301,16 @@ export class RenderPlugin implements Plugin {
     for (let si = blurred.length - 2; si >= 0; si--)
       out = select(w.lessThan(si + 0.5) as ShaderNode, blurred[si], out) as ShaderNode;
     return out;
+  }
+
+  /** 這一幀要不要畫（maxFrameRate） */
+  private frameDue(): boolean {
+    if (this.maxFrameRate <= 0) return true;
+    const now = performance.now();
+    // 留 2 ms 的誤差：螢幕 60 Hz、限制 30 幀時，每兩幀畫一次
+    if (now - this.lastFrameTime < 1000 / this.maxFrameRate - 2) return false;
+    this.lastFrameTime = now;
+    return true;
   }
 
   /** 繪製器的像素比（毛玻璃換算用） */
@@ -1313,6 +1393,11 @@ export class RenderPlugin implements Plugin {
 
   /** 把畫面模糊（毛玻璃用）：低解析度的高斯模糊，用螢幕座標取樣 */
   private blurNode(color: ShaderNode, scale = GLASS_SCALE): ShaderNode {
+    return this.makeBlur(color, scale).sample;
+  }
+
+  /** 模糊節點本身（可以暫停：updateBeforeType = 'none'）與它在螢幕座標的取樣 */
+  private makeBlur(color: ShaderNode, scale: number): { node: { updateBeforeType: string }; sample: ShaderNode } {
     // 取樣間距是以 GLASS_SCALE 換算的：解析度不同時跟著調整，模糊的範圍才一樣
     const spread = scale === GLASS_SCALE ? this.glassSpread : (this.glassSpread as ShaderNode).mul(scale / GLASS_SCALE);
     // 不是貼圖的節點（例如後製輸出的顏色）：先在低解析度轉成貼圖（否則會先以全解析度轉一次，多一次全螢幕的處理）
@@ -1321,8 +1406,9 @@ export class RenderPlugin implements Plugin {
       : (rtt(color) as unknown as { setResolutionScale(s: number): ShaderNode }).setResolutionScale(scale);
     const blur = gaussianBlur(src, spread, GLASS_SIGMA, { resolutionScale: scale }) as unknown as {
       getTextureNode(): ShaderNode;
+      updateBeforeType: string;
     };
-    return blur.getTextureNode().sample(screenUV) as ShaderNode;
+    return { node: blur, sample: blur.getTextureNode().sample(screenUV) as ShaderNode };
   }
 
   /** 有沒有要畫的額外畫面（CameraViewport） */
@@ -1339,10 +1425,24 @@ export class RenderPlugin implements Plugin {
   /** WebGPU 有介面時，3D 畫面先畫到這裡（線性、高動態範圍；反鋸齒時多重取樣） */
   private frameTarget(renderer: WebGPURenderer): THREE.RenderTarget {
     const size = renderer.getDrawingBufferSize(_size);
-    const samples = (this.options.antialias ?? true) ? 4 : 0;
+    // 3D 解析度降低時（renderScale < 1），場景已經在低解析度的緩衝區畫好（有自己的反鋸齒），
+    // 這裡只是把它放大貼上：不用多重取樣（Safari 上全解析度的多重取樣很貴，約 36 → 60 幀）
+    const samples = (this.options.antialias ?? true) && this._scale >= 1 ? 4 : 0;
     let f = this.frame;
     if (!f || f.target.samples !== samples) {
-      f?.target.dispose();
+      // 換掉時連介面緩衝區、合成用的四邊形一起釋放（舊的材質還指著舊的貼圖）。
+      // 下一幀才釋放：這一幀稍早可能已經綁定過舊的緩衝區
+      if (f) {
+        const old = f;
+        requestAnimationFrame(() => {
+          old.target.dispose();
+          old.ui.dispose();
+          for (const q of old.quads.values()) {
+            q.geometry.dispose();
+            (q.material as THREE.Material).dispose();
+          }
+        });
+      }
       const target = new THREE.RenderTarget(size.x, size.y, { type: THREE.HalfFloatType, depthBuffer: true, samples });
       const ui = new THREE.RenderTarget(size.x, size.y, { type: THREE.HalfFloatType, depthBuffer: false });
       f = this.frame = { target, ui, quads: new Map() };

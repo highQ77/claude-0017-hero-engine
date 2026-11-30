@@ -1,0 +1,120 @@
+<!-- group: 介面 -->
+<h1>桌面式介面：視窗、毛玻璃、主題</h1>
+<p class="lead">很多視窗疊在一起、可以拖曳縮放、後面是模糊的毛玻璃，像電腦桌面一樣的介面（範例：<code>projects/hero-webos</code>）。這一章說明讓這類介面順暢的功能：分層繪製、毛玻璃、視窗的屬性、執行中換主題、鍵盤操作、介面縮放與省電。</p>
+
+<h2>分層繪製：layer="true"</h2>
+<p>一般的介面畫在同一張圖上，任何一個地方改變都要重畫被影響的範圍。會常常移動的大元件（視窗、選單、Dock）加上 <code>layer="true"</code>，引擎把它畫在自己的一張圖上：</p>
+<ul>
+  <li><b>移動不用重畫</b>：拖曳視窗只改變那張圖在畫面上的位置（顯示卡合成），裡面的文字、按鈕不重畫。移動元件時改 <code>offsetX</code>／<code>offsetY</code> 後呼叫 <code>ui.moved(el)</code>。</li>
+  <li><b>陰影在顯示卡上畫</b>：圖層的 <code>shadow</code> 不佔圖的空間，移動、縮放都不用重畫陰影。</li>
+  <li><b>縮放時先用低解析度</b>：拖曳視窗邊緣的期間用比較低的解析度畫，放開後再畫清楚。</li>
+  <li><b>前後順序</b>：圖層照元件樹的順序疊（後面的在上面）；把視窗移到最上層就是把元件移到父元件的最後（<code>parent.add(win)</code>）。</li>
+</ul>
+<script type="text/plain" class="example" data-lang="xml" data-title="分層繪製的視窗" data-height="300">
+<UI background="#2a3550">
+  <UIWindow title="記事" layer="true" position="absolute" left="30" top="30" width="260" height="170"
+            shadow="0 16 40 rgba(0,0,0,0.45)" radius="10">
+    <UILabel padding="12">拖曳標題列移動：視窗是自己的一張圖，移動時不重畫。</UILabel>
+  </UIWindow>
+  <UIWindow title="計算" layer="true" position="absolute" left="200" top="110" width="220" height="150"
+            shadow="0 16 40 rgba(0,0,0,0.45)" radius="10" controls="mac">
+    <UILabel padding="12">controls="mac"：左上角三個圓點</UILabel>
+  </UIWindow>
+</UI>
+</script>
+<div class="note"><p>圖層不要太多（每個圖層一張圖，佔顯示記憶體）。適合：視窗、彈出選單、工作列。不適合：列表裡的每一列。</p></div>
+
+<h2>毛玻璃：backdropBlur</h2>
+<p><code>backdropBlur="模糊半徑"</code> 讓元件後面的畫面變模糊，再蓋上半透明的 <code>background</code>。在圖層上使用時，模糊的是<b>它下面所有東西</b>（3D 畫面、桌面、下層的視窗），每個視窗看到的是自己下面的畫面：</p>
+<script type="text/plain" class="example" data-lang="xml" data-title="毛玻璃" data-height="260">
+<UI background="#1b2233">
+  <UILayout position="absolute" left="20" top="30" gap="8" dir="h">
+    <UILayout width="80" height="80" radius="40" background="#ff5c7a"/>
+    <UILayout width="80" height="80" radius="40" background="#4f7cff"/>
+    <UILayout width="80" height="80" radius="40" background="#3dd68c"/>
+  </UILayout>
+  <UILayout layer="true" position="absolute" left="60" top="70" width="280" height="120" radius="16"
+            backdropBlur="30" background="rgba(255,255,255,0.18)" border="1 rgba(255,255,255,0.3)" padding="16">
+    <UILabel color="#ffffff" fontWeight="bold">毛玻璃面板</UILabel>
+    <UILabel color="#ffffffcc">後面的圓形被模糊了</UILabel>
+  </UILayout>
+</UI>
+</script>
+<ul>
+  <li>模糊在 1/8 解析度上做，再分成固定的幾個階段（從下往上），不管疊幾層視窗，花的時間都差不多（約 1 毫秒）。</li>
+  <li>網頁元件（<code>&lt;UIWeb&gt;</code>，iframe）不在畫布上，毛玻璃看不到網頁的內容；蓋在網頁上的玻璃改用不透明的底色。</li>
+  <li>想全部關掉（例如「減少透明效果」的設定）：把每個元件的 <code>backdropBlur</code> 設成 <code>0</code>，引擎會停掉模糊的計算。</li>
+</ul>
+
+<h2>視窗的屬性</h2>
+<p><code>&lt;UIWindow&gt;</code> 除了標題、關閉按鈕之外，可以調整成各種作業系統的樣子：</p>
+<table>
+  <tr><th>屬性</th><th>說明</th></tr>
+  <tr><td><code>controls="mac"</code></td><td>左上角紅黃綠三個圓點（滑鼠移上去才顯示符號；不是最上層的視窗 <code>inactive="true"</code> 時變灰）。預設是右上角的 ─ □ ✕</td></tr>
+  <tr><td><code>headerHeight</code>、<code>titleFontSize</code>、<code>titleFontWeight</code></td><td>標題列的高度與標題文字</td></tr>
+  <tr><td><code>icon</code></td><td>標題前面的小圖示（圖片網址）</td></tr>
+  <tr><td><code>buttonWidth</code>、<code>buttonRadius</code>、<code>buttonColor</code>、<code>buttonBackground</code>、<code>buttonHoverBackground</code>、<code>closeHoverBackground</code></td><td>標題列按鈕的外觀（Windows 的關閉鈕滑鼠移上去是紅色）</td></tr>
+  <tr><td><code>snap</code></td><td>可以縮放的視窗拖到範圍的左右邊緣時貼齊半邊、拖到上緣時放大（預設開啟，<code>snap="false"</code> 關掉）。貼齊時有 <code>snap</code> 事件；程式裡用 <code>win.snapTo('left' | 'right' | 'top')</code></td></tr>
+</table>
+<p>可以縮放的視窗，邊框外面幾個像素也抓得到；邊框底下是網頁元件時，縮放仍然優先（不會被網頁拿走滑鼠）。</p>
+<p>放大（maximize）時填滿父元件的範圍：把視窗放在一個留好選單列、工作列空間的容器裡，放大就不會蓋住它們。放大中拖曳標題列會先還原再拖。</p>
+
+<h2>執行中換主題：ui.setStyle</h2>
+<p>介面檔裡只寫結構和樣式名稱（<code>style="taskbar"</code>），顏色、圓角、字型由程式依主題設定。<code>ui.setStyle(名稱, 屬性)</code> 換掉一個樣式的內容，用到它的元件都會更新（只重畫外觀改變的元件）：</p>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="切換淺色／深色">
+const themes = {
+  dark: { background: 'rgba(30,30,32,0.72)', color: '#f5f5f7' },
+  light: { background: 'rgba(246,246,246,0.78)', color: '#1d1d1f' },
+};
+function applyTheme(mode: 'dark' | 'light') {
+  ui.setStyle('panel', { ...themes[mode], radius: '12', backdropBlur: '30' });
+  ui.setStyle('panelTitle', { color: themes[mode].color, fontWeight: 'bold' });
+}
+applyTheme(matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+</script>
+<p>只改大小、位置（<code>width</code>、<code>left</code>、<code>hidden</code>…）或只改外觀（<code>opacity</code>、<code>background</code>…）的屬性有快速的路徑：<code>el.set('width', '300')</code> 不會重新計算整份介面的屬性。</p>
+
+<h2>鍵盤操作</h2>
+<p><code>ui.keyboardNavigation = true</code> 之後：</p>
+<ul>
+  <li><kbd>Tab</kbd>／<kbd>Shift</kbd>+<kbd>Tab</kbd> 在按鈕、輸入框、開關之間移動，目前的元件有焦點外框（顏色用元件的 <code>accent</code>）。</li>
+  <li><kbd>Enter</kbd>、<kbd>空白鍵</kbd> 按下按鈕、切換開關；方向鍵調整滑桿。</li>
+  <li><code>ui.focusedElement</code> 是目前的元件，<code>ui.setKeyFocus(el)</code> 移到指定的元件。</li>
+</ul>
+<p>滑鼠移入、移出元件時有 <code>hoverchange</code> 事件（<code>e.value</code> 是 true／false），可以做「停一下才顯示」的預覽：</p>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="停在按鈕上 0.5 秒顯示預覽">
+let timer = 0;
+ui.require('dockItem').on('hoverchange', (e) => {
+  clearTimeout(timer);
+  if (e.value) timer = window.setTimeout(showPreview, 500);
+  else hidePreview();
+});
+</script>
+
+<h2>縮圖：uiPlugin.snapshot</h2>
+<p><code>uiPlugin.snapshot(el, 最大寬度)</code> 取得圖層元件目前畫面的縮圖（<code>&lt;canvas&gt;</code>），例如工作列的視窗預覽。網頁元件的範圍是透明的（網頁不在畫布上）。</p>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="視窗縮圖">
+const shot = uiPlugin.snapshot(ui.require('notesWindow'), 220);
+if (shot) preview.set('src', shot.toDataURL());
+</script>
+
+<h2>介面縮放與省電</h2>
+<ul>
+  <li><code>uiPlugin.uiScale = 1.25</code>：整個介面放大 125%（文字、圖片照樣清楚：用更高的解析度畫，不是把圖放大）。滑鼠位置自動換算。</li>
+  <li><code>render.renderScale = 0.5</code>：3D 畫面用一半的解析度畫再放大（背景是模糊的漸層、粒子時看不出差別，省很多顯示卡的工作）；介面仍然是全解析度。</li>
+  <li><code>render.maxFrameRate = 30</code>：3D 畫面最多每秒畫 30 次（0 是不限制）。例如閒置 3 秒後降到 30，一有滑鼠、鍵盤動作就回到全速；介面有變化時照常立刻更新。</li>
+</ul>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="閒置時降低幀率">
+let idle = 0;
+const wake = () => {
+  render.maxFrameRate = 0;
+  clearTimeout(idle);
+  idle = window.setTimeout(() => (render.maxFrameRate = 30), 3000);
+};
+for (const type of ['pointermove', 'pointerdown', 'keydown', 'wheel'])
+  window.addEventListener(type, wake, { capture: true, passive: true });
+wake();
+</script>
+
+<h2>檢查與量測</h2>
+<p><code>tools/webos-check/</code> 有 WebOS 的自動檢查（不用開發伺服器）：<code>e2e.mjs</code> 功能檢查、<code>perf.mjs</code> 在 WebKit（Safari 的核心）量每幀的時間、<code>themes.mjs</code> 每種主題截圖。用法見那個資料夾的 README。</p>

@@ -106,6 +106,7 @@
 
 /* ───────── 共用 ───────── */
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; }
 body { font-family: var(--font); font-size: 14px; line-height: 20px; color: var(--fg1); background: var(--bg-base); }
 :root[data-design=apple] body { font-size: 13px; line-height: 18px; }

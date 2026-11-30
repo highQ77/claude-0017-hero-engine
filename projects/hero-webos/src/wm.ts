@@ -65,6 +65,38 @@ export class WindowManager {
    */
   constructor(private readonly ui: UI2D) {
     onTheme((t) => this.restyle(t));
+    // 畫面大小改變（視窗縮放、全螢幕）：放大中的視窗跟著重新佔滿，其他的移回畫面內
+    let timer = 0;
+    window.addEventListener('resize', () => {
+      clearTimeout(timer);
+      timer = window.setTimeout(() => this.fitToScreen(), 150);
+    });
+  }
+
+  /** 視窗都留在畫面內：放大、貼齊的重新套用，其他的縮到放得下、標題列在畫面內 */
+  fitToScreen(): void {
+    this.ui.layout();
+    const area = this.container.absoluteRect;
+    for (const { win } of this.windows.values()) {
+      if (!win.visible) continue;
+      if (win.maximized) {
+        win.restore();
+        this.ui.layout();
+        win.maximize();
+        continue;
+      }
+      const r = win.absoluteRect;
+      if (r.width > area.width) win.set('width', Math.max(260, Math.floor(area.width)));
+      if (r.height > area.height) win.set('height', Math.max(180, Math.floor(area.height)));
+      const w = Math.min(r.width, area.width);
+      const x = Math.min(Math.max(r.x, area.x), area.x + area.width - w);
+      const y = Math.min(Math.max(r.y, area.y), area.y + area.height - 40);
+      if (x !== r.x || y !== r.y) {
+        win.offsetX += x - r.x;
+        win.offsetY += y - r.y;
+        this.ui.moved(win, r);
+      }
+    }
   }
 
   /**
@@ -181,7 +213,12 @@ export class WindowManager {
     setPose(win, { alpha: 0, scale: 0.92 });
     this.container.add(win);
     this.ui.requestLayout();
-    void animate(win, { alpha: 1, scale: 1 }, 260, easeOutBack);
+    // 開啟的動畫中先用低解析度畫（第一次整張畫、上傳比較快），動畫結束再畫清晰的
+    win.liveResize = true;
+    void animate(win, { alpha: 1, scale: 1 }, 260, easeOutBack).then(() => {
+      win.liveResize = false;
+      this.ui.invalidate(win);
+    });
     this.changed();
     return entry;
   }
@@ -227,6 +264,25 @@ export class WindowManager {
     }
     if (this.active === w) w.win.minimize();
     else this.focus(id);
+  }
+
+  /**
+   * 切換到下一個（或上一個）視窗：依上下順序輪流移到最上層（最小化的會還原）
+   * @param dir 1 下一個（最上層下面那個）、-1 上一個
+   */
+  cycle(dir: 1 | -1 = 1): void {
+    const order = this.container.children
+      .map((c) => [...this.windows.values()].find((o) => o.win === c))
+      .filter((o): o is OpenWindow => !!o);
+    if (order.length < 2) return;
+    // 往下一個：最下面的移到最上層；往上一個：最上層的移到最下面
+    if (dir === 1) this.focus(order[0].app.id);
+    else {
+      const top = order[order.length - 1];
+      this.container.add(top.win, 0);
+      this.ui.requestLayout();
+      this.focus(order[order.length - 2].app.id);
+    }
   }
 
   /** 恢復上次開著的視窗（依上次的上下順序） */
@@ -276,6 +332,12 @@ export class WindowManager {
   }
 
   private changed(): void {
+    // 不是最上層的視窗：標記 inactive（mac 的圓點變灰）
+    const active = this.active;
+    for (const w of this.windows.values()) {
+      const v = w === active ? null : 'true';
+      if ((w.win.raw.inactive ?? null) !== v) w.win.set('inactive', v);
+    }
     // 開著的視窗（依上下順序，下面的在前）：重新整理後恢復
     const order = this.container.children
       .map((c) => [...this.windows.values()].find((o) => o.win === c)?.app.id)

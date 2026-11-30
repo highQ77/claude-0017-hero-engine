@@ -1,59 +1,319 @@
 <!doctype html>
 <html lang="zh-Hant"><head><meta charset="UTF-8"><title>小畫家</title>
 <script src="../theme.js"></script>
+<script src="../fs.js"></script>
 <link rel="stylesheet" href="../app.css">
 <style>
   body { display: flex; flex-direction: column; }
-  .swatch { width: 26px; height: 26px; border-radius: 50%; border: 3px solid transparent; padding: 0; }
-  .swatch { min-height: 0; border-radius: 50% !important; }
-  .swatch.on { border-color: var(--fg1); }
-  canvas { flex: 1; display: block; background: #fff; cursor: crosshair; touch-action: none; }
-  input[type=range] { width: 90px; }
+  .bar { flex-wrap: wrap; row-gap: 6px; }
+  .swatch { width: 24px; height: 24px; min-height: 0 !important; padding: 0 !important; border-radius: 50% !important; border: 3px solid transparent !important; }
+  .swatch.on { border-color: var(--fg1) !important; }
+  .tool { min-width: 34px; padding: 4px 8px !important; font-size: 15px; }
+  .tool.on { background: var(--brand-bg) !important; color: var(--brand-fg, #fff) !important; }
+  .sep { width: 1px; align-self: stretch; background: var(--stroke-subtle); }
+  .stage { flex: 1; position: relative; min-height: 0; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  #c { background: #fff; }
+  #overlay { pointer-events: none; }
+  input[type=range] { width: 80px; }
+  input[type=color] { width: 28px; height: 26px; padding: 0; border: 0; background: none; }
 </style></head>
 <body>
   <div class="bar" id="bar">
-    <span class="muted">筆刷</span><input id="size" type="range" min="2" max="40" value="8">
+    <span id="tools"></span>
+    <span class="sep"></span>
+    <span id="colors" style="display:flex;gap:4px;align-items:center"></span>
+    <input id="custom" type="color" value="#1d2230" title="其他顏色">
+    <span class="sep"></span>
+    <span class="muted">粗細</span><input id="size" type="range" min="1" max="40" value="6">
     <span class="grow"></span>
+    <button id="undo" class="subtle" title="復原（⌘Z／Ctrl+Z）">↶</button>
+    <button id="redo" class="subtle" title="重做（⇧⌘Z／Ctrl+Y）">↷</button>
     <button id="clear" class="subtle">清除</button>
-    <button id="save" class="primary">存成圖片</button>
+    <button id="save" class="primary" title="存到「圖片」資料夾（⌘S）">儲存</button>
+    <button id="download" class="subtle" title="下載 .png">下載</button>
   </div>
-  <canvas id="c"></canvas>
+  <div class="stage"><canvas id="c"></canvas><canvas id="overlay"></canvas></div>
 <script>
-  const colors = ['#1d2230', '#ff5c7a', '#ffb547', '#3dd68c', '#4f7cff', '#a67bff', '#ffffff'];
-  const bar = document.getElementById('bar');
-  let color = colors[0];
-  for (const c of colors.reverse()) {
+  const $ = (id) => document.getElementById(id);
+  const canvas = $('c');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const overlay = $('overlay');
+  const octx = overlay.getContext('2d');
+  const TOOLS = [
+    ['brush', '✎', '筆刷（B）'],
+    ['eraser', '⌫', '橡皮擦（E）'],
+    ['fill', '◉', '油漆桶（F）'],
+    ['line', '╱', '直線（L）'],
+    ['rect', '▭', '方形（R）'],
+    ['ellipse', '◯', '圓形（O）'],
+  ];
+  const COLORS = ['#1d2230', '#ffffff', '#ff5c7a', '#ffb547', '#ffe14d', '#3dd68c', '#4f7cff', '#a67bff'];
+  let tool = 'brush';
+  let color = COLORS[0];
+  /** 目前的檔案（圖片/xxx.png；還沒存過時 null） */
+  let current = null;
+
+  for (const [id, icon, tip] of TOOLS) {
+    const b = document.createElement('button');
+    b.className = 'tool subtle' + (id === tool ? ' on' : '');
+    b.textContent = icon;
+    b.title = tip;
+    b.dataset.tool = id;
+    b.onclick = () => setTool(id);
+    $('tools').append(b);
+  }
+  function setTool(id) {
+    tool = id;
+    document.querySelectorAll('.tool').forEach((b) => b.classList.toggle('on', b.dataset.tool === id));
+    canvas.style.cursor = id === 'fill' ? 'cell' : 'crosshair';
+  }
+  function setColor(c) {
+    color = c;
+    document.querySelectorAll('.swatch').forEach((s) => s.classList.toggle('on', s.dataset.color === c));
+  }
+  for (const c of COLORS) {
     const b = document.createElement('button');
     b.className = 'swatch' + (c === color ? ' on' : '');
     b.style.background = c;
-    if (c === '#ffffff' || c === '#1d2230') b.style.boxShadow = 'inset 0 0 0 1px rgba(255,255,255,0.35)';
-    b.onclick = () => { color = c; document.querySelectorAll('.swatch').forEach((s) => s.classList.toggle('on', s === b)); };
-    bar.prepend(b);
+    b.dataset.color = c;
+    b.title = c;
+    if (c === '#ffffff') b.style.boxShadow = 'inset 0 0 0 1px rgba(0,0,0,0.25)';
+    b.onclick = () => setColor(c);
+    $('colors').append(b);
   }
-  const canvas = document.getElementById('c');
-  const ctx = canvas.getContext('2d');
+  $('custom').oninput = (e) => setColor(e.target.value);
+
+  // ───────── 畫布大小（跟著視窗；變大時保留原本的內容） ─────────
+  // 畫布一開始是預設的 300×150（透明）：第一次一定要設定大小並塗白
+  let sized = false;
   const fit = () => {
-    const data = canvas.width ? ctx.getImageData(0, 0, canvas.width, canvas.height) : null;
     const r = canvas.getBoundingClientRect();
-    canvas.width = Math.max(1, r.width * devicePixelRatio);
-    canvas.height = Math.max(1, r.height * devicePixelRatio);
-    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-    if (data) ctx.putImageData(data, 0, 0);
+    const w = Math.max(1, Math.round(r.width * devicePixelRatio));
+    const h = Math.max(1, Math.round(r.height * devicePixelRatio));
+    if (sized && w <= canvas.width && h <= canvas.height) {
+      overlay.width = canvas.width;
+      overlay.height = canvas.height;
+      return;
+    }
+    const old = sized ? ctx.getImageData(0, 0, canvas.width, canvas.height) : null;
+    canvas.width = sized ? Math.max(w, canvas.width) : w;
+    canvas.height = sized ? Math.max(h, canvas.height) : h;
+    sized = true;
+    overlay.width = canvas.width;
+    overlay.height = canvas.height;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    if (old) ctx.putImageData(old, 0, 0);
   };
   new ResizeObserver(fit).observe(canvas);
-  let last = null;
-  const pos = (e) => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * devicePixelRatio, (e.clientY - r.top) * devicePixelRatio]; };
-  canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); last = pos(e); draw(e); });
-  canvas.addEventListener('pointermove', (e) => last && draw(e));
-  addEventListener('pointerup', () => (last = null));
-  function draw(e) {
-    const p = pos(e);
-    ctx.strokeStyle = color; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    ctx.lineWidth = document.getElementById('size').value * devicePixelRatio;
-    ctx.beginPath(); ctx.moveTo(...last); ctx.lineTo(...p); ctx.stroke();
-    last = p;
+
+  // ───────── 復原、重做（每一筆之前存一份畫面，最多 30 步） ─────────
+  const undoStack = [];
+  const redoStack = [];
+  function snapshot() {
+    undoStack.push(ctx.getImageData(0, 0, canvas.width, canvas.height));
+    if (undoStack.length > 30) undoStack.shift();
+    redoStack.length = 0;
+    updateHistory();
   }
-  document.getElementById('clear').onclick = () => { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height); };
-  document.getElementById('save').onclick = () => { const a = document.createElement('a'); a.href = canvas.toDataURL('image/png'); a.download = '畫作.png'; a.click(); };
+  function restore(from, to) {
+    const img = from.pop();
+    if (!img) return;
+    to.push(ctx.getImageData(0, 0, canvas.width, canvas.height));
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.putImageData(img, 0, 0);
+    updateHistory();
+  }
+  const undo = () => restore(undoStack, redoStack);
+  const redo = () => restore(redoStack, undoStack);
+  function updateHistory() {
+    $('undo').disabled = !undoStack.length;
+    $('redo').disabled = !redoStack.length;
+  }
+  updateHistory();
+
+  // ───────── 畫 ─────────
+  const pos = (e) => {
+    const r = canvas.getBoundingClientRect();
+    return [(e.clientX - r.left) * devicePixelRatio, (e.clientY - r.top) * devicePixelRatio];
+  };
+  const width = () => $('size').value * devicePixelRatio;
+  let start = null;
+  let last = null;
+
+  function stroke(g, from, to, c) {
+    g.strokeStyle = c;
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    g.lineWidth = width();
+    g.beginPath();
+    g.moveTo(...from);
+    g.lineTo(...to);
+    g.stroke();
+  }
+  function shape(g, a, b, shift) {
+    let [x0, y0] = a;
+    let [x1, y1] = b;
+    // Shift：正方形、正圓、45 度的直線
+    if (shift && tool !== 'line') {
+      const s = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
+      x1 = x0 + Math.sign(x1 - x0 || 1) * s;
+      y1 = y0 + Math.sign(y1 - y0 || 1) * s;
+    } else if (shift) {
+      const ang = Math.round(Math.atan2(y1 - y0, x1 - x0) / (Math.PI / 4)) * (Math.PI / 4);
+      const len = Math.hypot(x1 - x0, y1 - y0);
+      x1 = x0 + Math.cos(ang) * len;
+      y1 = y0 + Math.sin(ang) * len;
+    }
+    g.strokeStyle = color;
+    g.lineWidth = width();
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    g.beginPath();
+    if (tool === 'line') {
+      g.moveTo(x0, y0);
+      g.lineTo(x1, y1);
+    } else if (tool === 'rect') g.rect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+    else g.ellipse((x0 + x1) / 2, (y0 + y1) / 2, Math.abs(x1 - x0) / 2, Math.abs(y1 - y0) / 2, 0, 0, Math.PI * 2);
+    g.stroke();
+  }
+
+  /** 油漆桶：從點的位置往外填滿顏色相近的區域（掃描線） */
+  function fill(x, y) {
+    x = Math.floor(x);
+    y = Math.floor(y);
+    const w = canvas.width;
+    const h = canvas.height;
+    const img = ctx.getImageData(0, 0, w, h);
+    const d = img.data;
+    const i0 = (y * w + x) * 4;
+    const target = [d[i0], d[i0 + 1], d[i0 + 2], d[i0 + 3]];
+    const n = parseInt(color.slice(1), 16);
+    const rgb = [(n >> 16) & 255, (n >> 8) & 255, n & 255, 255];
+    if (target.every((v, k) => Math.abs(v - rgb[k]) < 2)) return;
+    const near = (i) => Math.abs(d[i] - target[0]) + Math.abs(d[i + 1] - target[1]) + Math.abs(d[i + 2] - target[2]) + Math.abs(d[i + 3] - target[3]) < 96;
+    const stack = [[x, y]];
+    const seen = new Uint8Array(w * h);
+    while (stack.length) {
+      const [sx, sy] = stack.pop();
+      let lx = sx;
+      while (lx > 0 && !seen[sy * w + lx - 1] && near((sy * w + lx - 1) * 4)) lx--;
+      let up = false;
+      let down = false;
+      for (let cx = lx; cx < w; cx++) {
+        const p = sy * w + cx;
+        if (seen[p] || !near(p * 4)) break;
+        seen[p] = 1;
+        d.set(rgb, p * 4);
+        if (sy > 0) {
+          const ok = !seen[p - w] && near((p - w) * 4);
+          if (ok && !up) stack.push([cx, sy - 1]);
+          up = ok;
+        }
+        if (sy < h - 1) {
+          const ok = !seen[p + w] && near((p + w) * 4);
+          if (ok && !down) stack.push([cx, sy + 1]);
+          down = ok;
+        }
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    canvas.setPointerCapture(e.pointerId);
+    snapshot();
+    const p = pos(e);
+    if (tool === 'fill') {
+      fill(...p);
+      return;
+    }
+    start = last = p;
+    if (tool === 'brush' || tool === 'eraser') stroke(ctx, p, p, tool === 'eraser' ? '#ffffff' : color);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!start) return;
+    const p = pos(e);
+    if (tool === 'brush' || tool === 'eraser') {
+      stroke(ctx, last, p, tool === 'eraser' ? '#ffffff' : color);
+      last = p;
+    } else {
+      octx.clearRect(0, 0, overlay.width, overlay.height);
+      shape(octx, start, p, e.shiftKey);
+    }
+  });
+  canvas.addEventListener('pointerup', (e) => {
+    if (!start) return;
+    if (tool !== 'brush' && tool !== 'eraser') {
+      octx.clearRect(0, 0, overlay.width, overlay.height);
+      shape(ctx, start, pos(e), e.shiftKey);
+    }
+    start = last = null;
+  });
+
+  // ───────── 檔案 ─────────
+  const blob = () => new Promise((res) => canvas.toBlob(res, 'image/png'));
+  async function save() {
+    if (!current) {
+      const name = prompt('圖片的名稱', '畫作');
+      if (!name || !name.trim()) return;
+      current = await webosFS.uniqueName('圖片', name.trim().replace(/[\\/]/g, '-'), '.png');
+    }
+    await webosFS.write(current, await blob());
+    document.title = current.split('/').pop();
+    flash('已存到「' + current + '」');
+  }
+  function flash(msg) {
+    try {
+      parent.webos && parent.webos.ui.toast(msg);
+    } catch (e) {
+      // 不在 WebOS 裡
+    }
+  }
+  async function openImage(path) {
+    try {
+      const bmp = await createImageBitmap(await webosFS.read(path));
+      snapshot();
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(bmp, 0, 0);
+      current = path;
+      document.title = path.split('/').pop();
+    } catch (e) {
+      flash('這個檔案打不開');
+    }
+  }
+  $('save').onclick = save;
+  $('download').onclick = async () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(await blob());
+    a.download = current ? current.split('/').pop() : '畫作.png';
+    a.click();
+  };
+  $('clear').onclick = () => {
+    snapshot();
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  };
+  $('undo').onclick = undo;
+  $('redo').onclick = redo;
+  addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if (e.metaKey || e.ctrlKey) {
+      if (k === 'z' && !e.shiftKey) undo();
+      else if ((k === 'z' && e.shiftKey) || k === 'y') redo();
+      else if (k === 's') save();
+      else return;
+      e.preventDefault();
+      return;
+    }
+    const t = { b: 'brush', e: 'eraser', f: 'fill', l: 'line', r: 'rect', o: 'ellipse' }[k];
+    if (t) setTool(t);
+  });
+  // 等畫布有大小之後才打開別的應用程式要求的圖片
+  requestAnimationFrame(() => requestAnimationFrame(() => webosFS.onOpen('paint', openImage)));
 </script>
 </body></html>

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="UTF-8"><title>遊戲中心</title>
+<script src="../theme.js"></script>
+<link rel="stylesheet" href="../app.css">
+<style>
+  body { display: flex; flex-direction: column; }
+  [hidden] { display: none !important; }
+  .list { flex: 1; overflow: auto; padding: 20px; background: var(--bg-layer); }
+  h1 { margin: 0 0 4px; font-size: 22px; line-height: 28px; font-weight: 600; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; margin-top: 16px; }
+  .game { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: calc(var(--radius) + 4px); background: var(--bg-base);
+    border: 1px solid var(--stroke-subtle); cursor: pointer; }
+  .game:hover { border-color: var(--brand); }
+  .cover { aspect-ratio: 16 / 10; border-radius: var(--radius); background: var(--brand-bg); color: var(--brand-fg, #fff); display: grid; place-items: center;
+    font-size: 40px; font-weight: 600; overflow: hidden; }
+  .cover img { width: 100%; height: 100%; object-fit: cover; }
+  .game .n { font-weight: 600; }
+  .empty { margin-top: 40px; text-align: center; color: var(--fg3); line-height: 1.8; }
+  .empty code { background: var(--bg-base); padding: 1px 6px; border-radius: 4px; color: var(--fg1); }
+  .play { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  .play iframe { flex: 1; border: 0; background: #000; }
+</style></head>
+<body>
+  <div class="list" id="list">
+    <h1>遊戲中心</h1>
+    <div class="muted" id="sub">選一個遊戲開始玩</div>
+    <div class="grid" id="grid"></div>
+    <div class="empty" id="empty" hidden>
+      還沒有遊戲<br>
+      把遊戲放在 <code>public/games/&lt;名稱&gt;/</code>，再加到 <code>public/games/index.json</code><br>
+      （格式見 <code>public/games/README.txt</code>；Hero Engine 的遊戲用 <code>node hero build</code> 輸出的 web 資料夾）
+    </div>
+  </div>
+  <div class="play" id="play" hidden>
+    <div class="bar">
+      <button id="back" class="subtle">‹ 遊戲列表</button>
+      <span id="title" style="font-weight:600"></span>
+      <span class="grow"></span>
+      <button id="restart" class="subtle">重新開始</button>
+      <button id="full" class="subtle" title="全螢幕">⛶</button>
+    </div>
+    <iframe id="frame" title="遊戲" allow="autoplay; fullscreen; gamepad; pointer-lock" sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-popups"></iframe>
+  </div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const base = new URL('../../games/', location.href);
+  let current = null;
+
+  async function load() {
+    let games = [];
+    try {
+      const res = await fetch(new URL('index.json', base), { cache: 'no-cache' });
+      if (res.ok) games = await res.json();
+    } catch (e) {
+      games = [];
+    }
+    if (!Array.isArray(games)) games = [];
+    $('empty').hidden = games.length > 0;
+    $('sub').hidden = !games.length;
+    for (const g of games) {
+      if (!g || !g.name || !g.url) continue;
+      const el = document.createElement('div');
+      el.className = 'game';
+      const cover = document.createElement('div');
+      cover.className = 'cover';
+      if (g.icon) {
+        const img = document.createElement('img');
+        img.src = new URL(g.icon, base).href;
+        img.alt = '';
+        cover.append(img);
+      } else cover.textContent = [...g.name][0];
+      const n = Object.assign(document.createElement('div'), { className: 'n', textContent: g.name });
+      el.append(cover, n);
+      if (g.description) el.append(Object.assign(document.createElement('div'), { className: 'muted', textContent: g.description }));
+      el.onclick = () => play(g);
+      $('grid').append(el);
+    }
+  }
+
+  function play(g) {
+    current = g;
+    $('title').textContent = g.name;
+    $('frame').src = new URL(g.url, base).href;
+    $('list').hidden = true;
+    $('play').hidden = false;
+    $('frame').focus();
+  }
+  $('back').onclick = () => {
+    $('frame').removeAttribute('src');
+    $('play').hidden = true;
+    $('list').hidden = false;
+  };
+  $('restart').onclick = () => current && play(current);
+  $('full').onclick = () => $('frame').requestFullscreen?.();
+  load();
+</script>
+</body></html>

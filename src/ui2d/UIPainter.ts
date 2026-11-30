@@ -50,6 +50,8 @@ export interface PaintState {
   noOverlays?: boolean;
   /** 分層繪製：圖層本身的陰影不畫（由顯示層在 GPU 上畫，貼圖不用留陰影的空間） */
   gpuShadow?: boolean;
+  /** 鍵盤焦點所在的元件（外面畫一圈焦點框） */
+  focus?: UIElement | null;
 }
 
 /** 已載入的圖片（給繪圖用） */
@@ -316,6 +318,15 @@ export class UIPainter {
       if (!this.skipping && !this.stopped) this.paintScrollbar(ctx, el, x, y, w, h);
     } else {
       for (const c of el.children) this.paintElement(ctx, c, x, y, pr, state);
+    }
+    // 鍵盤焦點框：元件外面 2 px 的一圈（屬性 focusColor，預設藍色）
+    if (state.focus === el && !this.skipping && !this.stopped) {
+      ctx.save();
+      ctx.strokeStyle = a.focusColor ?? '#4c9aff';
+      ctx.lineWidth = 2;
+      roundRectPath(ctx, x - 2, y - 2, w + 4, h + 4, radius + 2);
+      ctx.stroke();
+      ctx.restore();
     }
     // 蓋帽模式：走過指定的元件（含子元件）之後的東西都要畫
     if (el === state.paintAfter) this.skipping = false;

@@ -30,6 +30,17 @@ export const easeOutBack = (k: number): number => {
 
 const running = new WeakMap<UIElement, { frame: number; done: () => void }>();
 
+/** 減少動態效果（設定、或系統的「減少動態效果」）：動畫直接跳到結束 */
+let reduced = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/**
+ * 開關「減少動態效果」
+ * @param on 開啟時動畫直接跳到結束
+ */
+export function setReducedMotion(on: boolean): void {
+  reduced = on;
+}
+
 /** 目前的狀態 */
 export function poseOf(el: UIElement): Required<Pose> {
   return { alpha: el.alpha, scale: el.scale, x: el.offsetX, y: el.offsetY };
@@ -63,6 +74,10 @@ export function animate(el: UIElement, to: Pose, ms: number, ease = easeOut): Pr
   if (prev) {
     cancelAnimationFrame(prev.frame);
     prev.done();
+  }
+  if (reduced) {
+    setPose(el, target);
+    return Promise.resolve();
   }
   return new Promise((done) => {
     const start = performance.now();

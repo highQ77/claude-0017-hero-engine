@@ -27,7 +27,13 @@ export class Shell {
   private menuOpen = false;
   private shownApps: AppDef[] = APPS;
   /** 工作列上的按鈕（應用程式 id → 按鈕；最小化的動畫飛到這裡） */
-  private readonly dockItems = new Map<string, UIElement>();
+  readonly dockItems = new Map<string, UIElement>();
+  /** 桌面圖示（元件 → 應用程式） */
+  readonly desktopTiles = new Map<UIElement, AppDef>();
+  /** 工作列按鈕建立時呼叫（視窗預覽用） */
+  dockItemCreated: (id: string, el: UIElement) => void = () => {};
+  /** 開始選單關閉時呼叫（其他彈出的面板也一起關） */
+  menuClosed: () => void = () => {};
 
   /**
    * @param ui 介面
@@ -53,7 +59,10 @@ export class Shell {
     this.buildTaskbar();
     ui.setHandlers({
       toggleMenu: () => this.setMenu(!this.menuOpen),
-      closeMenu: () => this.setMenu(false),
+      closeMenu: () => {
+        this.setMenu(false);
+        this.menuClosed();
+      },
       search: (e) => this.buildMenuApps(searchApps(String(e.value ?? ''))),
       launchFirst: () => {
         const first = this.shownApps[0];
@@ -113,7 +122,16 @@ export class Shell {
   /** 桌面圖示：雙擊開啟 */
   private buildDesktop(): void {
     const box = this.ui.require('desktopIcons');
-    for (const app of APPS) {
+    // 排列順序：使用者拖曳排過的話照存起來的順序
+    let order: string[] = [];
+    try {
+      order = JSON.parse(localStorage.getItem('webos.iconOrder') ?? '[]');
+    } catch {
+      order = [];
+    }
+    const rank = (id: string) =>
+      order.includes(id) ? order.indexOf(id) : order.length + APPS.findIndex((a) => a.id === id);
+    for (const app of [...APPS].sort((a, b) => rank(a.id) - rank(b.id))) {
       const t = tile(this.ui, app, 'desktop');
       let last = 0;
       t.on('click', () => {
@@ -124,6 +142,7 @@ export class Shell {
         } else last = now;
       });
       box.add(t);
+      this.desktopTiles.set(t, app);
     }
   }
 
@@ -176,6 +195,7 @@ export class Shell {
         item.on('click', () => this.wm.toggle(id));
         box.add(item);
         this.dockItems.set(id, item);
+        this.dockItemCreated(id, item);
       }
       const minimized = !w.win.visible;
       item.set('tooltip', minimized ? `${w.app.name}（已最小化）` : w.app.name);

@@ -12,10 +12,29 @@ import { ENGINE_VERSION } from '@engine/core';
 import { create, load, previewScene } from '@engine/scene';
 import type { UI2D, UIElement, UILabel, UISlider, UITextInput } from '@engine/ui2d';
 import { APPS, appById, appUrl } from './apps';
-import { engine, render, scenes, ui, world } from './engine';
+import { setReducedMotion } from './anim';
+import { engine, render, scenes, ui, uiPlugin, world } from './engine';
+import { DesktopExtras } from './desktop';
 import { Shell } from './shell';
-import { DESIGN_NAMES, type Design, type ModeSetting, buildTheme, resolveMode, setTheme, theme } from './theme';
-import { PALETTES, type PaletteName, createWallpaper, currentPalette, setPalette, setWallpaperMode } from './wallpaper';
+import {
+  ACCENTS,
+  DESIGN_NAMES,
+  type Design,
+  type ModeSetting,
+  buildTheme,
+  resolveMode,
+  setTheme,
+  theme,
+} from './theme';
+import {
+  PALETTES,
+  type PaletteName,
+  createWallpaper,
+  currentPalette,
+  setPalette,
+  setWallpaperImage,
+  setWallpaperMode,
+} from './wallpaper';
 import { WindowManager } from './wm';
 
 const SETTINGS_KEY = 'webos.settings';
@@ -27,8 +46,26 @@ interface Settings {
   design: Design;
   /** 淺色、深色、跟著系統（預設跟著系統） */
   mode: ModeSetting;
+  /** 自訂強調色（null：設計系統原本的） */
+  accent: string | null;
+  /** 介面縮放（1 = 100%） */
+  uiScale: number;
+  /** 減少動態效果（動畫直接跳到結束） */
+  reducedMotion: boolean;
+  /** 有沒有自訂的桌布圖片（存在瀏覽器的檔案空間 OPFS） */
+  wallpaperImage: boolean;
 }
-const settings: Settings = { palette: '極光', blur: 28, user: '訪客', design: 'apple', mode: 'auto' };
+const settings: Settings = {
+  palette: '極光',
+  blur: 28,
+  user: '訪客',
+  design: 'apple',
+  mode: 'auto',
+  accent: null,
+  uiScale: 1,
+  reducedMotion: typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches,
+  wallpaperImage: false,
+};
 try {
   Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}'));
 } catch {
@@ -54,7 +91,7 @@ function applyBlur(value: number): void {
  * 套用主題：介面樣式（ui.setStyle）、字型、桌布的明暗，再通知視窗與外殼（onTheme）
  */
 function applyTheme(): void {
-  const t = buildTheme(settings.design, resolveMode(settings.mode));
+  const t = buildTheme(settings.design, resolveMode(settings.mode), settings.accent);
   for (const [name, attrs] of Object.entries(t.styles)) ui.setStyle(name, attrs);
   for (const tag of ['UILabel', 'UIButton', 'UITextInput']) ui.setDocumentSkin(tag, { fontFamily: t.font });
   setWallpaperMode(t.mode);
@@ -138,10 +175,17 @@ function segmented<T extends string>(
 /** 設定：設計風格、外觀、桌布、透明效果、使用者名稱、全螢幕 */
 appById('settings')!.native = (body: UIElement, u: UI2D) => {
   const t = theme();
-  body.set('gap', t.design === 'apple' ? '8' : '4');
-  body.add(label(u, '個人化', { fontSize: t.design === 'apple' ? '20' : '20', fontWeight: 'bold', padding: '0 0 6' }));
+  // 選項很多：放在可以捲動的區域（視窗可以縮放）
+  const list = u.createElement('UIScrollView', {
+    flex: '1',
+    gap: t.design === 'apple' ? '8' : '4',
+    padding: '0 4 8 0',
+  });
+  body.set('gap', '0');
+  body.add(list);
+  list.add(label(u, '個人化', { fontSize: t.design === 'apple' ? '20' : '20', fontWeight: 'bold', padding: '0 0 6' }));
   // 設計風格、外觀：換了之後整個介面重新套用（設定視窗的內容也會重建）
-  body.add(
+  list.add(
     settingCard(
       u,
       '設計風格',
@@ -163,7 +207,7 @@ appById('settings')!.native = (body: UIElement, u: UI2D) => {
       ),
     ),
   );
-  body.add(
+  list.add(
     settingCard(
       u,
       '外觀',
@@ -184,7 +228,7 @@ appById('settings')!.native = (body: UIElement, u: UI2D) => {
       ),
     ),
   );
-  body.add(
+  list.add(
     settingCard(
       u,
       '桌布',
@@ -202,6 +246,67 @@ appById('settings')!.native = (body: UIElement, u: UI2D) => {
       ),
     ),
   );
+  // 強調色：原本的＋幾個顏色（圓形的色塊，選到的有外圈）
+  const swatches = u.createElement('UILayout', { dir: 'h', gap: '6', align: 'center' });
+  for (const color of [null, ...ACCENTS]) {
+    const on = settings.accent === color;
+    const sw = u.createElement('UIButton', {
+      text: color ? '' : 'A',
+      width: '22',
+      height: '22',
+      padding: '0',
+      radius: '11',
+      fontSize: '11',
+      color: t.colors.fg1,
+      background: color ?? t.colors.control,
+      hoverBackground: color ?? t.colors.controlHover,
+      border: on ? `2 ${t.colors.fg1}` : `1 ${t.colors.separator}`,
+      tooltip: color ? color : '設計系統原本的顏色',
+    });
+    sw.on('click', () =>
+      setTimeout(() => {
+        settings.accent = color;
+        saveSettings();
+        applyTheme();
+      }),
+    );
+    swatches.add(sw);
+  }
+  list.add(settingCard(u, '強調色', '按鈕、選取、焦點的顏色', swatches));
+  // 桌布圖片：選一張圖（存在瀏覽器的檔案空間），或回到流動漸層
+  const pick = u.createElement('UILayout', { dir: 'h', gap: '6' });
+  const choose = u.createElement('UIButton', {
+    text: '選擇圖片…',
+    fontFamily: t.font,
+    ...t.segment.item,
+    color: t.colors.onAccent,
+    background: t.colors.accentBg,
+    hoverBackground: t.colors.accentHover,
+  });
+  choose.on('click', () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (file) void useWallpaperFile(file);
+    };
+    input.click();
+  });
+  pick.add(choose);
+  if (settings.wallpaperImage) {
+    const clear = u.createElement('UIButton', {
+      text: '移除',
+      fontFamily: t.font,
+      ...t.segment.item,
+      color: t.colors.fg1,
+      background: t.colors.control,
+      hoverBackground: t.colors.controlHover,
+    });
+    clear.on('click', () => setTimeout(() => void clearWallpaperFile()));
+    pick.add(clear);
+  }
+  list.add(settingCard(u, '桌布圖片', settings.wallpaperImage ? '使用自訂的圖片' : '目前是流動漸層', pick));
   const slider = u.createElement<UISlider>('UISlider', {
     min: '0',
     max: '48',
@@ -220,7 +325,31 @@ appById('settings')!.native = (body: UIElement, u: UI2D) => {
     applyBlur(settings.blur);
   });
   slider.on('change', () => saveSettings());
-  body.add(settingCard(u, '透明效果', '視窗、工作列、選單後面模糊的程度', slider));
+  // Carbon 不用毛玻璃：透明效果沒有作用，不顯示
+  if (t.design !== 'carbon') list.add(settingCard(u, '透明效果', '視窗、工作列、選單後面模糊的程度', slider));
+  list.add(
+    settingCard(
+      u,
+      '介面大小',
+      '整個介面放大或縮小',
+      segmented(
+        u,
+        [
+          ['0.9', '90%'],
+          ['1', '100%'],
+          ['1.1', '110%'],
+          ['1.25', '125%'],
+        ] as const,
+        String(settings.uiScale) as '0.9' | '1' | '1.1' | '1.25',
+        (v) => {
+          settings.uiScale = Number(v);
+          uiPlugin.uiScale = settings.uiScale;
+          saveSettings();
+          applyTheme();
+        },
+      ),
+    ),
+  );
   const name = u.createElement<UITextInput>('UITextInput', {
     value: settings.user,
     maxLength: '16',
@@ -239,7 +368,7 @@ appById('settings')!.native = (body: UIElement, u: UI2D) => {
     showUser();
     saveSettings();
   });
-  body.add(settingCard(u, '使用者名稱', '顯示在開始選單下面', name));
+  list.add(settingCard(u, '使用者名稱', '顯示在開始選單下面', name));
   const full = u.createElement<UIElement & { checked: boolean }>('UIToggle', {
     checked: isFullscreen() ? 'true' : 'false',
     boxSize: '20',
@@ -250,8 +379,21 @@ appById('settings')!.native = (body: UIElement, u: UI2D) => {
   full.on('change', () => {
     if (full.checked !== isFullscreen()) toggleFullscreen();
   });
-  body.add(settingCard(u, '全螢幕', '整個桌面佔滿螢幕（按 Esc 離開）', full));
-  body.add(muted(u, '設定存在這台電腦的瀏覽器裡。').set('padding', '6 2 0'));
+  list.add(settingCard(u, '全螢幕', '整個桌面佔滿螢幕（按 Esc 離開）', full));
+  const reduce = u.createElement<UIElement & { checked: boolean }>('UIToggle', {
+    checked: settings.reducedMotion ? 'true' : 'false',
+    boxSize: '20',
+    switchWidth: t.design === 'apple' ? '36' : '40',
+    accent: t.colors.accentBg,
+    offColor: t.mode === 'dark' ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.14)',
+  });
+  reduce.on('change', () => {
+    settings.reducedMotion = reduce.checked;
+    setReducedMotion(settings.reducedMotion);
+    saveSettings();
+  });
+  list.add(settingCard(u, '減少動態效果', '開關視窗、選單時不播放動畫', reduce));
+  list.add(muted(u, '設定存在這台電腦的瀏覽器裡。').set('padding', '6 2 0'));
 };
 
 /** 現在是不是全螢幕（Safari 舊版用 webkit 開頭的名稱） */
@@ -306,6 +448,54 @@ appById('about')!.native = (body: UIElement, u: UI2D) => {
   body.add(card);
 };
 
+// ───────── 自訂桌布圖片（存在瀏覽器的檔案空間 OPFS） ─────────
+
+const WALLPAPER_FILE = 'webos-wallpaper';
+
+/** 讀存起來的桌布圖片（沒有時 null） */
+async function loadWallpaperFile(): Promise<ImageBitmap | null> {
+  try {
+    const dir = await navigator.storage.getDirectory();
+    const file = await (await dir.getFileHandle(WALLPAPER_FILE)).getFile();
+    return await createImageBitmap(file);
+  } catch {
+    return null;
+  }
+}
+
+/** 用一張圖片當桌布：存起來、套用、桌布改用全解析度（圖片要清楚） */
+async function useWallpaperFile(file: File): Promise<void> {
+  try {
+    const image = await createImageBitmap(file);
+    const dir = await navigator.storage.getDirectory();
+    const w = await (await dir.getFileHandle(WALLPAPER_FILE, { create: true })).createWritable();
+    await w.write(file);
+    await w.close();
+    setWallpaperImage(image);
+    render.renderScale = 1;
+    settings.wallpaperImage = true;
+    saveSettings();
+    applyTheme();
+  } catch {
+    ui.toast('這張圖片不能當桌布', { icon: 'info' });
+  }
+}
+
+/** 回到流動漸層 */
+async function clearWallpaperFile(): Promise<void> {
+  try {
+    const dir = await navigator.storage.getDirectory();
+    await dir.removeEntry(WALLPAPER_FILE);
+  } catch {
+    // 本來就沒有
+  }
+  setWallpaperImage(null);
+  render.renderScale = 0.4;
+  settings.wallpaperImage = false;
+  saveSettings();
+  applyTheme();
+}
+
 // ───────── 啟動 ─────────
 
 // 先套用主題的樣式，再載入介面檔（介面檔只有結構，外觀都是主題的樣式）
@@ -319,6 +509,16 @@ if (typeof matchMedia !== 'undefined')
 
 const wm = new WindowManager(ui);
 const shell = new Shell(ui, wm);
+const extras = new DesktopExtras(ui, wm, shell, uiPlugin, {
+  nextPalette: () => {
+    const names = Object.keys(PALETTES) as PaletteName[];
+    const v = names[(names.indexOf(currentPalette()) + 1) % names.length];
+    setPalette(world, v);
+    settings.palette = v;
+    saveSettings();
+    applyTheme();
+  },
+});
 /** 開始選單下面的使用者名稱與頭像（名字的第一個字） */
 function showUser(): void {
   ui.get<UILabel>('userName')?.setText(settings.user);
@@ -340,7 +540,46 @@ render.renderScale = 0.4;
 engine.start();
 
 applyBlur(settings.blur);
+setReducedMotion(settings.reducedMotion);
+uiPlugin.uiScale = settings.uiScale;
+if (settings.wallpaperImage)
+  void loadWallpaperFile().then((img) => {
+    if (!img) return;
+    setWallpaperImage(img);
+    render.renderScale = 1;
+  });
 wm.restoreSession();
+
+// 閒置時（3 秒沒有滑鼠、鍵盤）3D 畫面每秒畫 30 幀（只有桌布在慢慢流動），一有動作就回到全速
+let idleTimer = 0;
+const wake = () => {
+  render.maxFrameRate = 0;
+  clearTimeout(idleTimer);
+  idleTimer = window.setTimeout(() => {
+    render.maxFrameRate = 30;
+  }, 3000);
+};
+for (const type of ['pointermove', 'pointerdown', 'keydown', 'wheel'] as const)
+  window.addEventListener(type, wake, { capture: true, passive: true });
+wake();
+
+// 鍵盤：Tab 在介面元件之間移動、Enter／空白鍵按下
+ui.keyboardNavigation = true;
+// 快速鍵（網頁應用程式裡按也有效：引擎會把 Alt、Esc 的按鍵轉給桌面）：
+// Alt+`（數字 1 左邊）切換視窗、Alt+W 關閉最上層的視窗、Esc 關閉開始選單
+window.addEventListener('keydown', (e) => {
+  if (e.altKey && (e.code === 'Backquote' || e.key === '`')) {
+    e.preventDefault();
+    wm.cycle(e.shiftKey ? -1 : 1);
+  } else if (e.altKey && e.code === 'KeyW') {
+    e.preventDefault();
+    const a = wm.active;
+    if (a) a.win.close();
+  } else if (e.key === 'Escape') {
+    shell.setMenu(false);
+    extras.closePopup();
+  }
+});
 ui.toast(`歡迎回來，${settings.user}！`, { icon: 'info' });
 // 除錯、自動測試用：在瀏覽器的主控台可以用 webos.wm.open('notes') 之類的操作
 (window as unknown as { webos: unknown }).webos = { ui, wm, shell, applyTheme, settings };

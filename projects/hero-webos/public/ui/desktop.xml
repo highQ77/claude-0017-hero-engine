@@ -18,7 +18,7 @@
     <UIImage style="menuBarLogo" src="../icons/start.svg"/>
     <UILabel id="menuAppName" style="menuBarBold">Hero WebOS</UILabel>
     <UILayout flex="1"/>
-    <UILabel id="menuClock" style="menuBarText">--</UILabel>
+    <UILabel id="menuClock" style="menuBarText" cursor="pointer" onClick="toggleNotifications" tooltip="通知">--</UILabel>
   </UILayout>
 
   <!-- 工作列（Fluent：下方整條、應用程式置中、時鐘在右邊）／Dock（Apple：浮在下方） -->
@@ -32,7 +32,7 @@
       <UILayout style="separator"/>
       <UILayout id="taskApps" style="taskApps"/>
       <UILayout style="taskRight">
-        <UILayout style="taskClockBox">
+        <UILayout style="taskClockBox" cursor="pointer" onClick="toggleNotifications" tooltip="通知">
           <UILabel id="clock" style="taskClock">--:--</UILabel>
           <UILabel id="date" style="taskClock">----</UILabel>
         </UILayout>

@@ -1,39 +1,256 @@
 <!doctype html>
 <html lang="zh-Hant"><head><meta charset="UTF-8"><title>記事本</title>
 <script src="../theme.js"></script>
+<script src="../fs.js"></script>
 <link rel="stylesheet" href="../app.css">
 <style>
   body { display: flex; flex-direction: column; }
+  main { flex: 1; display: flex; min-height: 0; }
+  /* 左邊：文件列表（視窗窄時收起來） */
+  aside { width: 170px; display: flex; flex-direction: column; border-right: 1px solid var(--stroke-subtle); background: var(--bg-base); overflow-y: auto; }
+  aside.hidden { display: none; }
+  .doc { padding: 8px 12px; cursor: pointer; border-radius: var(--radius); margin: 2px 6px; overflow: hidden; }
+  .doc:hover { background: var(--subtle-hover); }
+  .doc.on { background: var(--brand-bg); color: var(--brand-fg, #fff); }
+  .doc .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .doc .sub { font-size: 11px; opacity: 0.7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .editor { flex: 1; display: flex; flex-direction: column; min-width: 0; }
   textarea { flex: 1; border: 0 !important; outline: none; resize: none; padding: 16px 18px; font: inherit; font-size: 15px; line-height: 1.7; background: var(--bg-layer); color: var(--fg1); border-radius: 0; box-shadow: none !important; }
+  /* 尋找與取代 */
+  .find { display: none; gap: 6px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--stroke-subtle); background: var(--bg-base); flex-wrap: wrap; }
+  .find.on { display: flex; }
+  .find input { width: 140px; padding: 4px 8px; }
+  .title { font-weight: 600; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (max-width: 460px) { aside { display: none; } }
 </style></head>
 <body>
   <div class="bar">
+    <button id="toggleList" class="subtle" title="文件列表">☰</button>
     <button id="new" class="subtle">新文件</button>
-    <button id="download" class="subtle">下載 .txt</button>
+    <button id="import" class="subtle" title="從電腦開啟 .txt">開啟…</button>
+    <button id="download" class="subtle">下載</button>
+    <button id="findBtn" class="subtle" title="尋找與取代（⌘F／Ctrl+F）">尋找</button>
     <span class="grow"></span>
     <span id="status" class="muted">已自動儲存</span>
   </div>
-  <textarea id="text" placeholder="在這裡打字，會自動儲存（可以打中文）"></textarea>
+  <div class="find" id="find">
+    <input id="q" placeholder="尋找">
+    <input id="r" placeholder="取代成">
+    <button id="next">下一個</button>
+    <button id="replace">取代</button>
+    <button id="replaceAll">全部取代</button>
+    <span id="hits" class="muted"></span>
+    <span class="grow"></span>
+    <button id="closeFind" class="subtle" title="關閉（Esc）">✕</button>
+  </div>
+  <main>
+    <aside id="list"></aside>
+    <div class="editor">
+      <textarea id="text" placeholder="在這裡打字，會自動儲存（可以打中文）"></textarea>
+    </div>
+  </main>
 <script>
-  const KEY = 'webos.notes';
-  const text = document.getElementById('text');
-  const status = document.getElementById('status');
-  text.value = localStorage.getItem(KEY) ?? '歡迎使用記事本！\n\n內容會自動儲存在這台電腦的瀏覽器裡，重新整理也還在。';
-  const count = () => `${[...text.value].length} 字・已自動儲存`;
-  status.textContent = count();
+  const DIR = '文件';
+  const $ = (id) => document.getElementById(id);
+  const text = $('text');
+  const status = $('status');
+  /** 目前編輯的檔案（文件/xxx.txt） */
+  let current = null;
   let timer;
+  let dirty = false;
+
+  // 預設不要太空：第一次使用時，把舊版存在 localStorage 的內容搬成一個檔案
+  async function firstRun() {
+    if ((await webosFS.list(DIR)).length) return;
+    const old = localStorage.getItem('webos.notes');
+    await webosFS.write(DIR + '/記事.txt', old ?? '歡迎使用記事本！\n\n每份文件都存成「文件」資料夾裡的檔案（在「檔案」應用程式裡也看得到），自動儲存。\n按 ⌘F／Ctrl+F 尋找與取代。');
+  }
+
+  const fileName = (p) => p.split('/').pop();
+  const count = () => `${[...text.value].length} 字・已自動儲存`;
+
+  async function refreshList() {
+    const items = (await webosFS.list(DIR)).filter((i) => i.kind === 'file');
+    items.sort((a, b) => b.modified - a.modified);
+    const list = $('list');
+    list.textContent = '';
+    for (const it of items) {
+      const el = document.createElement('div');
+      el.className = 'doc' + (it.path === current ? ' on' : '');
+      const d = new Date(it.modified);
+      el.innerHTML = '<div class="name"></div><div class="sub"></div>';
+      el.querySelector('.name').textContent = it.name.replace(/\.txt$/, '');
+      el.querySelector('.sub').textContent = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}・${webosFS.formatSize(it.size)}`;
+      el.onclick = () => openDoc(it.path);
+      el.ondblclick = () => renameDoc(it.path);
+      el.title = '雙擊改名';
+      list.append(el);
+    }
+    return items;
+  }
+
+  async function save() {
+    clearTimeout(timer);
+    if (!current || !dirty) return;
+    dirty = false;
+    await webosFS.write(current, text.value);
+    status.textContent = count();
+    refreshList();
+  }
+
+  async function openDoc(path) {
+    await save();
+    try {
+      text.value = await webosFS.readText(path);
+    } catch (e) {
+      status.textContent = '找不到這個檔案';
+      return;
+    }
+    current = path;
+    localStorage.setItem('webos.notes.current', path);
+    status.textContent = count();
+    document.title = fileName(path);
+    await refreshList();
+    text.focus();
+  }
+
+  async function renameDoc(path) {
+    const name = prompt('新的名稱', fileName(path).replace(/\.txt$/, ''));
+    if (!name || !name.trim()) return;
+    const to = DIR + '/' + name.trim().replace(/[\\/]/g, '-') + '.txt';
+    if (to !== path && (await webosFS.exists(to))) return alert('已經有同名的文件');
+    await save();
+    await webosFS.rename(path, to);
+    if (current === path) current = to;
+    refreshList();
+  }
+
   text.addEventListener('input', () => {
+    dirty = true;
     status.textContent = '儲存中…';
     clearTimeout(timer);
-    timer = setTimeout(() => { localStorage.setItem(KEY, text.value); status.textContent = count(); }, 300);
+    timer = setTimeout(save, 400);
   });
-  document.getElementById('new').onclick = () => { if (!text.value || confirm('清空目前的內容？')) { text.value = ''; localStorage.setItem(KEY, ''); status.textContent = count(); text.focus(); } };
-  document.getElementById('download').onclick = () => {
+  addEventListener('pagehide', save);
+
+  $('new').onclick = async () => {
+    const path = await webosFS.uniqueName(DIR, '未命名', '.txt');
+    await webosFS.write(path, '');
+    openDoc(path);
+  };
+  $('import').onclick = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.txt,.md,text/*';
+    input.onchange = async () => {
+      const f = input.files[0];
+      if (!f) return;
+      const base = f.name.replace(/\.[^.]*$/, '');
+      const path = await webosFS.uniqueName(DIR, base, '.txt');
+      await webosFS.write(path, await f.text());
+      openDoc(path);
+    };
+    input.click();
+  };
+  $('download').onclick = () => {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([text.value], { type: 'text/plain' }));
-    a.download = '記事.txt';
+    a.download = current ? fileName(current) : '記事.txt';
     a.click();
   };
-  text.focus();
+  $('toggleList').onclick = () => $('list').classList.toggle('hidden');
+
+  // ───────── 尋找與取代 ─────────
+  const q = $('q');
+  const r = $('r');
+  function showFind() {
+    $('find').classList.add('on');
+    const sel = text.value.slice(text.selectionStart, text.selectionEnd);
+    if (sel && !sel.includes('\n')) q.value = sel;
+    q.focus();
+    q.select();
+    countHits();
+  }
+  function hideFind() {
+    $('find').classList.remove('on');
+    text.focus();
+  }
+  function countHits() {
+    const n = q.value ? text.value.split(q.value).length - 1 : 0;
+    $('hits').textContent = q.value ? (n ? `${n} 個` : '找不到') : '';
+    return n;
+  }
+  function findNext() {
+    if (!q.value) return false;
+    let i = text.value.indexOf(q.value, text.selectionEnd);
+    if (i < 0) i = text.value.indexOf(q.value); // 到結尾了：從頭找
+    if (i < 0) return false;
+    text.focus();
+    text.setSelectionRange(i, i + q.value.length);
+    // 捲到選取的位置：用行數估計
+    const line = text.value.slice(0, i).split('\n').length;
+    text.scrollTop = Math.max(0, (line - 3) * parseFloat(getComputedStyle(text).lineHeight));
+    return true;
+  }
+  function edit(start, end, value) {
+    // setRangeText 會保留「復原」的紀錄比較少；用 execCommand 讓 ⌘Z 可以復原
+    text.focus();
+    text.setSelectionRange(start, end);
+    if (!document.execCommand('insertText', false, value)) text.setRangeText(value, start, end, 'end');
+    text.dispatchEvent(new Event('input'));
+  }
+  $('findBtn').onclick = showFind;
+  $('closeFind').onclick = hideFind;
+  $('next').onclick = findNext;
+  q.addEventListener('input', countHits);
+  q.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      findNext();
+      q.focus();
+    }
+  });
+  $('replace').onclick = () => {
+    const s = text.value.slice(text.selectionStart, text.selectionEnd);
+    if (s === q.value && q.value) edit(text.selectionStart, text.selectionEnd, r.value);
+    findNext();
+    countHits();
+  };
+  $('replaceAll').onclick = () => {
+    const n = countHits();
+    if (!n) return;
+    edit(0, text.value.length, text.value.split(q.value).join(r.value));
+    $('hits').textContent = `取代了 ${n} 個`;
+  };
+  addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      showFind();
+    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      dirty = true;
+      save();
+    } else if (e.key === 'Escape' && $('find').classList.contains('on')) hideFind();
+  });
+
+  // 別的應用程式改了檔案（例如在「檔案」裡刪除、改名）：更新列表
+  webosFS.onChange(async () => {
+    const items = await refreshList();
+    if (current && !items.some((i) => i.path === current)) {
+      current = null;
+      if (items[0]) openDoc(items[0].path);
+      else text.value = '';
+    }
+  });
+
+  (async () => {
+    await firstRun();
+    // 「檔案」要求打開某個檔案；否則打開上次的、或最新的
+    if (webosFS.onOpen('notes', openDoc)) return;
+    const items = await refreshList();
+    const last = localStorage.getItem('webos.notes.current');
+    const path = items.some((i) => i.path === last) ? last : items[0] && items[0].path;
+    if (path) openDoc(path);
+  })();
 </script>
 </body></html>

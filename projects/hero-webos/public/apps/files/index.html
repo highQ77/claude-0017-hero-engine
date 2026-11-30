@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="UTF-8"><title>檔案</title>
+<script src="../theme.js"></script>
+<script src="../fs.js"></script>
+<link rel="stylesheet" href="../app.css">
+<style>
+  body { display: flex; flex-direction: column; user-select: none; }
+  main { flex: 1; display: flex; min-height: 0; }
+  aside { width: 150px; padding: 8px 6px; border-right: 1px solid var(--stroke-subtle); background: var(--bg-base); display: flex; flex-direction: column; gap: 2px; }
+  .place { padding: 6px 10px; border-radius: var(--radius); cursor: pointer; display: flex; gap: 8px; align-items: center; }
+  .place:hover { background: var(--subtle-hover); }
+  .place.on { background: var(--brand-bg); color: var(--brand-fg, #fff); }
+  .crumbs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; }
+  .crumb { padding: 2px 6px; border-radius: var(--radius); cursor: pointer; white-space: nowrap; }
+  .crumb:hover { background: var(--subtle-hover); }
+  .content { flex: 1; overflow: auto; padding: 12px; background: var(--bg-layer); position: relative; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, 96px); gap: 6px; }
+  .item { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 4px; border-radius: var(--radius); cursor: default; text-align: center; }
+  .item:hover { background: var(--subtle-hover); }
+  .item.sel { background: color-mix(in srgb, var(--brand-bg) 22%, transparent); outline: 1px solid var(--brand); }
+  .item .ic { width: 48px; height: 48px; display: grid; place-items: center; font-size: 34px; line-height: 1; }
+  .item .ic img { max-width: 48px; max-height: 48px; border-radius: 4px; box-shadow: 0 0 0 1px var(--stroke-subtle); }
+  .item .n { font-size: 12px; line-height: 15px; word-break: break-all; max-height: 30px; overflow: hidden; }
+  .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--fg3); text-align: center; pointer-events: none; }
+  .drop { outline: 2px dashed var(--brand); outline-offset: -6px; }
+  .status { padding: 4px 12px; border-top: 1px solid var(--stroke-subtle); background: var(--bg-base); }
+  button:disabled { opacity: 0.4; cursor: default; }
+</style></head>
+<body>
+  <div class="bar">
+    <button id="up" class="subtle" title="上一層">↑</button>
+    <div class="crumbs" id="crumbs"></div>
+    <span class="grow"></span>
+    <button id="mkdir" class="subtle" title="新資料夾">新資料夾</button>
+    <button id="upload" class="subtle" title="從電腦加入檔案（也可以把檔案拖進來）">加入檔案…</button>
+    <button id="rename" class="subtle" disabled>改名</button>
+    <button id="download" class="subtle" disabled>下載</button>
+    <button id="remove" class="subtle" disabled title="刪除（Delete）">刪除</button>
+  </div>
+  <main>
+    <aside id="places"></aside>
+    <div class="content" id="content"><div class="grid" id="grid"></div><div class="empty" id="empty" hidden>這個資料夾是空的<br>把檔案拖進來，或按「加入檔案…」</div></div>
+  </main>
+  <div class="status muted" id="status"></div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const PLACES = [['', '🗂', '全部'], ['文件', '📄', '文件'], ['圖片', '🖼', '圖片']];
+  let dir = localStorage.getItem('webos.files.dir') ?? '文件';
+  let items = [];
+  const selected = new Set();
+  const urls = [];
+
+  const ext = (name) => (name.match(/\.([^.]+)$/) || [])[1]?.toLowerCase() ?? '';
+  const isImage = (name) => ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext(name));
+  const isText = (name) => ['txt', 'md', 'json', 'csv', 'js', 'html', 'css', 'xml'].includes(ext(name));
+  const iconOf = (it) => (it.kind === 'directory' ? '📁' : isText(it.name) ? '📄' : isImage(it.name) ? '🖼' : '📦');
+
+  for (const [path, icon, name] of PLACES) {
+    const el = document.createElement('div');
+    el.className = 'place';
+    el.dataset.path = path;
+    el.innerHTML = `<span>${icon}</span><span>${name}</span>`;
+    el.onclick = () => cd(path);
+    $('places').append(el);
+  }
+
+  async function cd(path) {
+    dir = path;
+    localStorage.setItem('webos.files.dir', dir);
+    selected.clear();
+    await refresh();
+  }
+
+  async function refresh() {
+    try {
+      items = await webosFS.list(dir);
+    } catch (e) {
+      // 資料夾不見了（別的應用程式刪掉）：回到最上層
+      if (dir) return cd('');
+      items = [];
+    }
+    for (const u of urls.splice(0)) URL.revokeObjectURL(u);
+    document.querySelectorAll('.place').forEach((p) => p.classList.toggle('on', p.dataset.path === dir));
+    // 路徑
+    const crumbs = $('crumbs');
+    crumbs.textContent = '';
+    const parts = dir ? dir.split('/') : [];
+    const add = (label, path) => {
+      const c = document.createElement('span');
+      c.className = 'crumb';
+      c.textContent = label;
+      c.onclick = () => cd(path);
+      crumbs.append(c);
+    };
+    add('全部', '');
+    parts.forEach((p, i) => {
+      crumbs.append(Object.assign(document.createElement('span'), { className: 'muted', textContent: '›' }));
+      add(p, parts.slice(0, i + 1).join('/'));
+    });
+    $('up').disabled = !dir;
+    // 檔案
+    const grid = $('grid');
+    grid.textContent = '';
+    for (const it of items) {
+      const el = document.createElement('div');
+      el.className = 'item' + (selected.has(it.path) ? ' sel' : '');
+      el.title = it.kind === 'file' ? `${it.name}\n${webosFS.formatSize(it.size)}・${new Date(it.modified).toLocaleString('zh-TW')}` : it.name;
+      const ic = document.createElement('div');
+      ic.className = 'ic';
+      if (it.kind === 'file' && isImage(it.name) && it.size < 8e6) {
+        const img = document.createElement('img');
+        webosFS.read(it.path).then((f) => {
+          const u = URL.createObjectURL(f);
+          urls.push(u);
+          img.src = u;
+        });
+        ic.append(img);
+      } else ic.textContent = iconOf(it);
+      const n = document.createElement('div');
+      n.className = 'n';
+      n.textContent = it.name;
+      el.append(ic, n);
+      el.onclick = (e) => {
+        if (!(e.metaKey || e.ctrlKey || e.shiftKey)) selected.clear();
+        if (selected.has(it.path)) selected.delete(it.path);
+        else selected.add(it.path);
+        update();
+      };
+      el.ondblclick = () => openItem(it);
+      el.dataset.path = it.path;
+      grid.append(el);
+    }
+    $('empty').hidden = items.length > 0;
+    update();
+  }
+
+  /** 選取改變：更新外觀、按鈕、狀態列 */
+  function update() {
+    document.querySelectorAll('.item').forEach((el) => el.classList.toggle('sel', selected.has(el.dataset.path)));
+    const sel = items.filter((i) => selected.has(i.path));
+    $('rename').disabled = sel.length !== 1;
+    $('download').disabled = !sel.length || sel.some((i) => i.kind !== 'file');
+    $('remove').disabled = !sel.length;
+    const total = items.filter((i) => i.kind === 'file').reduce((a, i) => a + i.size, 0);
+    $('status').textContent = sel.length ? `選取了 ${sel.length} 項` : `${items.length} 項・${webosFS.formatSize(total)}`;
+  }
+
+  /** 雙擊：資料夾 → 進去；文字 → 記事本；圖片 → 小畫家；其他 → 下載 */
+  function openItem(it) {
+    if (it.kind === 'directory') return cd(it.path);
+    if (isText(it.name)) return webosFS.open('notes', it.path);
+    if (isImage(it.name) && ext(it.name) !== 'svg') return webosFS.open('paint', it.path);
+    download([it]);
+  }
+
+  async function download(list) {
+    for (const it of list) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(await webosFS.read(it.path));
+      a.download = it.name;
+      a.click();
+    }
+  }
+
+  const join = (name) => (dir ? dir + '/' : '') + name;
+  async function addFiles(files) {
+    for (const f of files) {
+      const base = f.name.replace(/\.[^.]*$/, '');
+      const e = f.name.slice(base.length);
+      await webosFS.write(await webosFS.uniqueName(dir, base, e), f);
+    }
+    refresh();
+  }
+
+  $('up').onclick = () => cd(dir.split('/').slice(0, -1).join('/'));
+  $('mkdir').onclick = async () => {
+    const name = prompt('資料夾的名稱', '新資料夾');
+    if (!name || !name.trim()) return;
+    await webosFS.mkdir(join(name.trim().replace(/[\\/]/g, '-')));
+    refresh();
+  };
+  $('upload').onclick = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.onchange = () => addFiles(input.files);
+    input.click();
+  };
+  $('rename').onclick = async () => {
+    const it = items.find((i) => selected.has(i.path));
+    if (!it) return;
+    const name = prompt('新的名稱', it.name);
+    if (!name || !name.trim() || name === it.name) return;
+    const to = join(name.trim().replace(/[\\/]/g, '-'));
+    if (items.some((i) => i.path === to)) return alert('已經有同名的項目');
+    if (it.kind === 'directory') return alert('資料夾不能改名（可以建立新資料夾再搬檔案）');
+    await webosFS.rename(it.path, to);
+    selected.clear();
+    selected.add(to);
+    refresh();
+  };
+  $('download').onclick = () => download(items.filter((i) => selected.has(i.path)));
+  async function removeSelected() {
+    const sel = items.filter((i) => selected.has(i.path));
+    if (!sel.length) return;
+    const what = sel.length === 1 ? `「${sel[0].name}」` : `${sel.length} 個項目`;
+    if (!confirm(`刪除${what}？${sel.some((i) => i.kind === 'directory') ? '資料夾裡的檔案也會一起刪除。' : ''}`)) return;
+    for (const it of sel) await webosFS.remove(it.path);
+    selected.clear();
+    refresh();
+  }
+  $('remove').onclick = removeSelected;
+  $('content').onclick = (e) => {
+    if (e.target === $('content') || e.target === $('grid')) {
+      selected.clear();
+      update();
+    }
+  };
+  addEventListener('keydown', (e) => {
+    if ((e.key === 'Delete' || e.key === 'Backspace') && document.activeElement === document.body) removeSelected();
+    else if (e.key === 'Enter' && selected.size === 1) {
+      const it = items.find((i) => selected.has(i.path));
+      if (it) openItem(it);
+    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+      e.preventDefault();
+      for (const i of items) selected.add(i.path);
+      update();
+    }
+  });
+  // 從電腦拖檔案進來
+  const content = $('content');
+  content.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    content.classList.add('drop');
+  });
+  content.addEventListener('dragleave', () => content.classList.remove('drop'));
+  content.addEventListener('drop', (e) => {
+    e.preventDefault();
+    content.classList.remove('drop');
+    if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
+  });
+  // 別的應用程式存了、刪了檔案：更新
+  webosFS.onChange(refresh);
+  refresh();
+</script>
+</body></html>
