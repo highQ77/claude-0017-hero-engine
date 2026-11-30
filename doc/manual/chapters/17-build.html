@@ -91,6 +91,7 @@ EOF
   <li><strong>全螢幕</strong>：加上 <code>-f</code> 時隱藏狀態列與導覽列，內容延伸到瀏海；從螢幕邊緣滑動會暫時出現。</li>
   <li><strong>第一次比較久</strong>：會在 <code>.tauri/專案名稱/src-tauri/gen/android/</code> 建立 Android 專案，並下載 Gradle 與 Android 套件。要調整 Android 的設定（例如固定橫向）可以改那裡的 <code>AndroidManifest.xml</code>，之後打包會沿用（刪掉 <code>.tauri/</code> 會重新產生）。</li>
   <li><strong>WebGPU</strong>：Android 12 以上、WebView 121 以上的手機才有，沒有時引擎自動改用 WebGL2。</li>
+  <li><strong>上架到 Google Play</strong>：帳號、要準備的資料、審核規定見<a href="#/store">上架審核</a>。</li>
 </ul>
 
 <h2>iOS App（Tauri）</h2>
@@ -119,6 +120,7 @@ EOF
   <li><strong>全螢幕</strong>：加上 <code>-f</code> 時隱藏狀態列。</li>
   <li><strong>第一次比較久</strong>：會在 <code>.tauri/專案名稱/src-tauri/gen/apple/</code> 建立 Xcode 專案。要調整 iOS 的設定（例如固定橫向）可以改那裡的 <code>Info.plist</code>，之後打包會沿用（刪掉 <code>.tauri/</code> 會重新產生）。</li>
   <li><strong>WebGPU</strong>：iOS 26 以上的 Safari 才有，沒有時引擎自動改用 WebGL2。</li>
+  <li><strong>上架到 App Store</strong>：帳號、要準備的資料、審核規定見<a href="#/store">上架審核</a>。</li>
 </ul>
 
 <h2>引擎的模組結構</h2>

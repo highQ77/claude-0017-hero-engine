@@ -1,0 +1,122 @@
+<!-- group: 進階 -->
+<h1>上架審核（Google Play、App Store）</h1>
+<p class="lead">用 <code>node hero build --android</code>、<code>--ios</code> 打包好之後，上架到 Google Play 和 App Store 還要準備資料、通過審核。這一章整理兩邊的流程、要準備的東西，以及用網頁技術做的遊戲最常被退回的原因。</p>
+<p>商店的規定每年都會變（以下整理於 2026 年 11 月），送審前請再看一次官方說明：<a href="https://support.google.com/googleplay/android-developer/answer/11926878" target="_blank" rel="noopener">Google Play 的目標 API 規定</a>、<a href="https://play.google.com/about/developer-content-policy/" target="_blank" rel="noopener">Google Play 開發人員政策</a>、<a href="https://developer.apple.com/app-store/review/guidelines/" target="_blank" rel="noopener">App Store 審核準則</a>、<a href="https://developer.apple.com/news/upcoming-requirements/" target="_blank" rel="noopener">Apple 即將生效的規定</a>。</p>
+
+<h2>兩邊的比較</h2>
+<table>
+  <thead><tr><th></th><th>Google Play</th><th>App Store</th></tr></thead>
+  <tbody>
+    <tr><td>開發者帳號</td><td>一次 25 美元，要驗證身分</td><td>每年 99 美元（Apple Developer Program）</td></tr>
+    <tr><td>上傳的檔案</td><td>上架用的 <code>專案名稱.aab</code>（測試用的 <code>-debug.apk</code> 不能上傳）</td><td><code>exportMethod=app-store-connect</code> 打包的 <code>專案名稱.ipa</code></td></tr>
+    <tr><td>上傳方式</td><td>Play Console 網頁</td><td>Transporter App（Mac App Store 免費下載）</td></tr>
+    <tr><td>測試管道</td><td>內部測試、封閉測試、開放測試</td><td>TestFlight</td></tr>
+    <tr><td>審核時間</td><td>通常幾天，新帳號可能要一週以上</td><td>大多 24～48 小時</td></tr>
+    <tr><td>新帳號的限制</td><td>個人帳號要先完成 12 人、連續 14 天的封閉測試</td><td>沒有</td></tr>
+  </tbody>
+</table>
+
+<h2>Google Play：上架流程</h2>
+<ol>
+  <li>註冊 <a href="https://play.google.com/console" target="_blank" rel="noopener">Play Console</a>，完成身分驗證。</li>
+  <li>在專案資料夾放 <code>android-signing.properties</code> 和金鑰（見<a href="#/build/android-app-tauri">打包發佈的 Android App</a>），執行 <code>node hero build --android</code> 得到上架用的 <code>專案名稱.aab</code>。</li>
+  <li>在 Play Console 建立應用程式，先上傳到「內部測試」，裝到自己的手機確認沒問題。第一次上傳時選用「Play 應用程式簽署」：正式的簽章金鑰由 Google 保管，你的 <code>upload.keystore</code> 只是「上傳金鑰」，弄丟了可以向 Google 申請重設（但還是要備份）。</li>
+  <li><strong>2023 年 11 月 13 日以後建立的個人帳號</strong>：要先做「封閉測試」，至少 12 位測試人員、連續 14 天都有加入，才能申請正式版。可以找朋友用 Gmail 加入測試名單，請他們從 Play 商店的測試連結安裝。</li>
+  <li>填完下面「要準備的資料」，送出審核。通過後可以先選「分階段發布」，只給一部分使用者，沒問題再全面發布。</li>
+</ol>
+
+<h2>Google Play：要準備的資料</h2>
+<ul>
+  <li><strong>商店資訊</strong>：App 名稱（30 字以內）、簡短說明（80 字以內）、完整說明（4000 字以內）。</li>
+  <li><strong>圖片</strong>：應用程式圖示 512×512（PNG）、主題圖片 1024×500、手機截圖至少 2 張（橫向遊戲就用橫向截圖）。</li>
+  <li><strong>隱私權政策網址</strong>：每個 App 都要有，放在自己的網站或 GitHub Pages 都可以。</li>
+  <li><strong>資料安全性表單</strong>：說明 App 收集哪些資料。引擎本身不收集任何資料；遊戲有用到排行榜、分析工具、廣告等網路服務時要照實填寫。</li>
+  <li><strong>內容分級問卷</strong>（暴力、賭博、使用者互動等），填完自動得到各國的分級。</li>
+  <li><strong>目標對象與內容</strong>：選擇適合的年齡層。包含 13 歲以下兒童時，要遵守「家庭政策」（廣告與資料收集有額外限制）。</li>
+  <li><strong>廣告聲明</strong>：App 裡有沒有廣告。</li>
+</ul>
+
+<h2>Google Play：技術規定</h2>
+<ul>
+  <li><strong>目標 API</strong>：2026 年 8 月 31 日起，新 App 和更新都要以 Android 16（API 36）以上為目標。Tauri 目前產生的專案是 API 37，符合。</li>
+  <li><strong>64 位元</strong>：符合。引擎只打包 64 位元 ARM，所以少數 x86 的裝置（部分 Chromebook）在商店裡看不到這個 App。</li>
+  <li><strong>16 KB 記憶體分頁</strong>：以 Android 15 以上為目標的 App 都要支援。用新版 NDK（r28 以上）編譯就會符合，hero-desert 打包的 APK 已經檢查過。想自己確認時執行：
+<script type="text/plain" class="example" data-lang="sh" data-readonly data-title="檢查 16 KB 對齊">
+# build-tools 的版本換成自己電腦上的
+~/Library/Android/sdk/build-tools/36.0.0/zipalign -c -P 16 -v 4 dist/my-game/android/my-game.apk
+# 最後一行是 Verification successful 就符合
+</script>
+  </li>
+  <li><strong>versionCode</strong>：每次上傳都要比上一次大。打包時用時間自動產生，符合。</li>
+  <li><strong>權限</strong>：只要求「網路」權限，審核時不需要另外說明。</li>
+  <li><strong>套件名稱</strong>是 <code>com.heroengine.專案名稱</code>（連字號換成底線）。<strong>第一次上傳後就不能改</strong>，專案名稱要先決定好。</li>
+</ul>
+
+<h2>App Store：上架流程</h2>
+<ol>
+  <li>加入 <a href="https://developer.apple.com/programs/" target="_blank" rel="noopener">Apple Developer Program</a>，並在 Xcode 的「Settings → Accounts」登入同一個 Apple 帳號。</li>
+  <li>在 developer.apple.com 的「Certificates, Identifiers &amp; Profiles → Identifiers」註冊 Bundle ID：<code>com.heroengine.專案名稱</code>。</li>
+  <li>在 <a href="https://appstoreconnect.apple.com" target="_blank" rel="noopener">App Store Connect</a> 建立新 App，選剛才的 Bundle ID。</li>
+  <li>在專案資料夾的 <code>ios-signing.properties</code> 設定 <code>exportMethod=app-store-connect</code>（見<a href="#/build/ios-app-tauri">打包發佈的 iOS App</a>），執行 <code>node hero build --ios</code> 得到 <code>專案名稱.ipa</code>。</li>
+  <li>用 Transporter 上傳 <code>.ipa</code>，等 App Store Connect 處理完（通常十幾分鐘）。</li>
+  <li><strong>TestFlight</strong>：內部測試（團隊成員，最多 100 人）不用審核，處理完就能裝；外部測試（最多 10,000 人）第一個版本要先通過測試版審核。</li>
+  <li>填完下面「要準備的資料」，在版本頁面選擇這個建置版本，送出審核。</li>
+</ol>
+
+<h2>App Store：要準備的資料</h2>
+<ul>
+  <li><strong>截圖</strong>：6.9 吋 iPhone 的截圖 1～10 張（直向 1320×2868 或橫向 2868×1320）。App 也能在 iPad 上執行時，另外要 13 吋 iPad 的截圖（2064×2752 或 2752×2064）。可以用模擬器截圖（⌘S）。</li>
+  <li><strong>商店資訊</strong>：名稱（30 字以內）、副標題、說明、關鍵字（100 個字元以內）、支援網址。</li>
+  <li><strong>隱私權政策網址</strong>：每個 App 都要有。</li>
+  <li><strong>App 隱私問卷</strong>：商店頁面上顯示的「隱私權標籤」。引擎本身不收集資料；有用到網路服務時照實填寫。</li>
+  <li><strong>年齡分級問卷</strong>：2025 年起改成新的分級（4+、9+、13+、16+、18+），舊的 App 也要重新回答新問題才能送出更新。</li>
+  <li><strong>出口合規（加密）</strong>：遊戲只用 HTTPS 屬於豁免，回答「沒有使用非豁免的加密」即可。不想每次上傳都回答，可以在 <code>.tauri/專案名稱/src-tauri/gen/apple/專案名稱_iOS/Info.plist</code> 加上：
+<script type="text/plain" class="example" data-lang="xml" data-readonly data-title="Info.plist：宣告沒有使用非豁免的加密">
+<key>ITSAppUsesNonExemptEncryption</key>
+<false/>
+</script>
+  </li>
+  <li><strong>審核備註</strong>：遊戲需要登入時提供測試帳號；玩法不容易看懂時附上簡單說明，或附示範影片的連結。</li>
+</ul>
+
+<h2>App Store：技術規定</h2>
+<ul>
+  <li><strong>Xcode 版本</strong>：2026 年 4 月 28 日起，上傳的 App 要用 Xcode 26 以上（iOS 26 SDK）打包。電腦上的 Xcode 太舊時先更新。</li>
+  <li><strong>圖示不能透明</strong>：App Store 的圖示不接受透明背景，專案的 <code>icon.png</code>（1024×1024）要用不透明的圖。</li>
+  <li><strong>版本號</strong>：建置版本（CFBundleVersion）打包時自動遞增；每次送審新版本時，顯示的版本（引擎 <code>package.json</code> 的 version）也要比上一次大。</li>
+  <li><strong>最低支援 iOS 14</strong>，可以涵蓋幾乎所有使用中的 iPhone。</li>
+</ul>
+
+<h2>網頁技術做的 App 常被退回的原因</h2>
+<p>遊戲用 WebView 執行，畫面看起來像網頁的話，審核人員會認為只是「把網站包成 App」。Apple 特別嚴格（審核準則 4.2「最低功能」），Google Play 也有類似的規定。送審前檢查：</p>
+<ul>
+  <li><strong>遊戲要在 App 裡面</strong>：引擎打包時所有遊戲檔案都在 App 裡面，可以離線玩，符合。不要做成只開啟某個網址的 App。</li>
+  <li><strong>不要有網頁的痕跡</strong>：長按跳出「拷貝」選單、能選取文字、雙指可以縮放整個畫面、拖曳時整頁回彈，都會讓審核人員覺得是網頁。可以在遊戲的 <code>index.html</code> 加上：
+<script type="text/plain" class="example" data-lang="xml" data-readonly data-title="index.html：讓遊戲畫面不像網頁">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<style>
+  html, body {
+    overscroll-behavior: none;      /* 拖曳時不要整頁回彈 */
+    touch-action: none;             /* 不要雙指縮放、捲動整頁 */
+    -webkit-user-select: none;      /* 不能選取文字 */
+    user-select: none;
+    -webkit-touch-callout: none;    /* 長按不跳出選單 */
+  }
+</style>
+</script>
+  </li>
+  <li><strong>瀏海與圓角</strong>：按鈕和文字不要被瀏海、動態島、底部的橫條擋住。上面的 <code>viewport-fit=cover</code> 讓畫面延伸到全螢幕，介面再用 CSS 的 <code>env(safe-area-inset-top)</code> 等數值留出空間。</li>
+  <li><strong>完整、不當機</strong>（Apple 2.1）：送審版本不能有空白畫面、「測試中」「Coming soon」之類的字、壞掉的按鈕。一定要用真的手機從頭玩過一次，特別是較舊、較慢的手機。</li>
+  <li><strong>不要提到其他平台</strong>：App Store 版本不要出現「Android 版」「Google Play」等字樣，反過來也一樣。</li>
+  <li><strong>畫面方向</strong>：橫向遊戲要固定橫向（Android 改 <code>AndroidManifest.xml</code>，iOS 改 <code>Info.plist</code>，見<a href="#/build">打包發佈</a>），截圖也用橫向。</li>
+  <li><strong>遊戲內購買</strong>：販售虛擬物品（金幣、關卡、去廣告）要用 Apple 的 App 內購買與 Google Play 的結帳系統，不能自己接金流。引擎目前沒有內建這兩個功能。</li>
+  <li><strong>帳號</strong>：遊戲可以註冊帳號的話，也要能在 App 裡刪除帳號（兩邊都要求）。用 Google、Facebook 等第三方登入時，Apple 要求同時提供一個同樣重視隱私的登入方式（例如「以 Apple 登入」）。</li>
+  <li><strong>兒童</strong>：目標對象包含兒童時，兩邊對廣告、資料收集、外部連結都有額外限制，最好不要放廣告與外部連結。</li>
+</ul>
+
+<h2>被退回時</h2>
+<ul>
+  <li>退回通知會寫出違反哪一條規定（例如 Apple 的「Guideline 4.2」）。照著修正後重新打包、上傳新的建置版本再送審即可，不用重新建立 App。</li>
+  <li>覺得審核有誤會時：Apple 可以在 App Store Connect 的「App 審核」直接回覆審核人員，或向審核委員會申訴；Google 可以在 Play Console 的政策狀態頁面提出申訴。</li>
+  <li>回覆時具體說明（例如「遊戲所有內容都在 App 內，可以離線遊玩」），附上截圖或影片，通常比較快通過。</li>
+</ul>
