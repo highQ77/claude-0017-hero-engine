@@ -41,7 +41,7 @@ HERO 遊戲引擎 = Threejs 繪圖引擎 x Claude 引擎實作 x William77 組�
 - Node.js（建議 v20 以上）
 - 發佈 macOS App 時另外需要 macOS 與 [Rust](https://rustup.rs)
 - 發佈 Android App 時需要 rustup（加上 `aarch64-linux-android` 目標）與 Android Studio 的 SDK、NDK
-- 發佈 iOS App 時需要 macOS、Xcode、rustup（加上 iOS 目標）與 xcodegen（見使用手冊「打包發佈」）
+- 發佈 iOS App 時需要 macOS、Xcode、rustup（加上 iOS 目標）、iOS 平台（模擬器系統）、xcodegen 與 CocoaPods（見使用手冊「打包發佈」）
 - 發佈 Windows App 時需要 Rust；在 macOS 上跨平台編譯另外需要 rustup 的 Windows 目標、cargo-xwin、lld、NSIS（見使用手冊「打包發佈」）
 
 ## 快速開始
@@ -71,6 +71,8 @@ node hero select [專案名稱]   # 選擇要預覽、編譯的專案（不給�
 node hero remove <專案名稱>   # 刪除專案（需輸入名稱確認，無法復原）
 node hero dev                 # 預覽目前選擇的專案
 node hero build [--web|--mac|--win|--android|--ios] # 檢查後發佈：網頁版（預設）、macOS App、Windows App、Android App、iOS App（加 -f：打開時全螢幕）
+node hero install --android   # 把打包好的 APK 安裝到 Android 模擬器並打開（沒開模擬器時自動啟動）
+node hero install --ios       # 把打包好的 .app 安裝到 iOS 模擬器並打開（只能在 macOS 上）
 node hero api                 # 產生引擎的 API 列表（tips/api.txt）
 ```
 

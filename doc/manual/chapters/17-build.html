@@ -13,6 +13,8 @@ node hero build --win                 # Windows App：dist/my-game/win/（安裝
 node hero build --win -f              # 同上，App 打開時就是全螢幕
 node hero build --android             # Android App：dist/my-game/android/（測試用 APK；有簽章設定時另有上架用 AAB）
 node hero build --android -f          # 同上，隱藏狀態列與導覽列
+node hero install --android           # 把打包好的 APK 安裝到 Android 模擬器並打開（沒開模擬器時自動啟動）
+node hero install --ios               # 把打包好的 .app 安裝到 iOS 模擬器並打開（只能在 macOS 上）
 node hero build --ios                 # iOS App：dist/my-game/ios/（模擬器用 .app；有簽章設定時是 iPhone 用 .ipa；只能在 macOS 上）
 node hero build --ios -f              # 同上，隱藏狀態列
 
@@ -75,6 +77,7 @@ PROJECT=my-game npx vite preview --outDir dist/my-game/web   # 在本機預覽�
     </ul>
   </li>
   <li><strong>測試用 APK</strong>（沒有簽章設定時）：<code>專案名稱-debug.apk</code>，用除錯金鑰簽章，可以直接安裝：手機開啟「開發人員選項 → USB 偵錯」後執行 <code>adb install -r dist/專案名稱/android/專案名稱-debug.apk</code>，或把檔案傳到手機點開安裝。</li>
+  <li><strong>裝到模擬器</strong>：<code>node hero install --android</code>（或入口頁打包選單的「安裝到 Android 模擬器」）把 <code>dist/專案名稱/android/</code> 的 APK 裝進模擬器並打開，不會重新打包。有開著的模擬器就用它；沒有時啟動第一台虛擬裝置。虛擬裝置要先在 Android Studio 的「Device Manager」按 ＋ 建立（Apple Silicon 的 Mac 選 arm64-v8a 的系統映像，和 APK 一樣是 64 位元 ARM）。</li>
   <li><strong>上架用</strong>：在專案資料夾放 <code>android-signing.properties</code> 和金鑰檔，之後就會輸出上架用的 <code>專案名稱.aab</code>（上傳到 Google Play）與 <code>專案名稱.apk</code>。這兩個檔案已經列在 <code>.gitignore</code>，金鑰檔一定要另外備份（弄丟就不能更新同一個 App）：
 <script type="text/plain" class="example" data-lang="sh" data-readonly data-title="建立上架用的金鑰（只要一次）">
 cd projects/my-game
@@ -101,7 +104,8 @@ EOF
     <ul>
       <li>完整的 <a href="https://apps.apple.com/app/xcode/id497799835" target="_blank" rel="noopener">Xcode</a>（只有 Command Line Tools 不夠），裝好後打開一次同意授權，再執行 <code>sudo xcode-select -s /Applications/Xcode.app/Contents/Developer</code>。</li>
       <li>用 rustup 管理的 Rust，加上 iOS 目標：模擬器用 <code>rustup target add aarch64-apple-ios-sim</code>（Intel 的 Mac 是 <code>x86_64-apple-ios</code>），iPhone 用 <code>rustup target add aarch64-apple-ios</code>。</li>
-      <li>xcodegen（產生 Xcode 專案）：<code>brew install xcodegen</code>。</li>
+      <li>iOS 平台（模擬器系統，約 8 GB；Xcode 15 起要另外下載）：Xcode 的「Settings → Components」下載 iOS，或執行 <code>xcodebuild -downloadPlatform iOS</code>。Xcode 更新後要再同意一次授權：<code>sudo xcodebuild -license accept</code>。</li>
+      <li>xcodegen（產生 Xcode 專案）與 CocoaPods（第一次建立 iOS 專案時用）：<code>brew install xcodegen cocoapods</code>。</li>
       <li><code>node hero build --ios</code> 會檢查並列出缺少的項目。</li>
     </ul>
   </li>

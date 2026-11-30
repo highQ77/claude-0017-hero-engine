@@ -13,12 +13,16 @@
  *                                   --android     Android App（Tauri）→ dist/<專案名稱>/android/（測試用 APK；有簽章設定時另有上架用 AAB）
  *                                   --ios         iOS App（Tauri，只能在 macOS 上）→ dist/<專案名稱>/ios/（模擬器用 .app；有簽章設定時是 .ipa）
  *                                   -f            App 打開時就是全螢幕（-f 同 --fullscreen）
+ *   node hero install --android   把打包好的 APK（dist/<專案名稱>/android/）安裝到 Android 模擬器並打開
+ *                                 （沒有開著的模擬器時，啟動 Android Studio 建立的第一台虛擬裝置）
+ *   node hero install --ios       把打包好的模擬器用 .app（dist/<專案名稱>/ios/）安裝到 iOS 模擬器並打開
+ *                                 （沒有開著的模擬器時，啟動最新 iOS 版本的 iPhone；只能在 macOS 上）
  *   node hero api                 產生引擎的 API 列表（tips/api.txt）
  *
  * dev、build 後面的參數會交給 Vite，例如 node hero dev --port 3000
  * 暫時改用別的專案：PROJECT=名稱 node hero dev
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -260,6 +264,18 @@ function hasCommand(cmd, args = ['--version']) {
 function checkRustTools(flag) {
   if (!hasCommand('cargo')) fail(`${flag} 需要 Rust：請先安裝（https://rustup.rs），裝好後重新開終端機`);
   if (!existsSync(TAURI)) fail('找不到 Tauri CLI（@tauri-apps/cli），請先執行 npm install');
+  // macOS 上 Rust 連結（包括 Android、iOS、Windows 的編譯腳本）要用 Xcode 的工具與 SDK：
+  // 沒裝命令列工具、或 Xcode 更新後還沒同意授權時，要到 Rust 連結時才失敗，訊息又長又難懂，先檢查
+  if (process.platform === 'darwin') {
+    const r = spawnSync('xcrun', ['--sdk', 'macosx', '--show-sdk-path'], { encoding: 'utf8' });
+    const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+    if (/license/i.test(out))
+      fail(
+        `${flag} 需要先同意 Xcode 的授權（Xcode 安裝或更新後要同意一次）：在終端機執行 sudo xcodebuild -license accept`,
+      );
+    if (r.error || r.status !== 0)
+      fail(`${flag} 需要 Xcode 的命令列工具：在終端機執行 xcode-select --install\n  ${out.trim()}`);
+  }
 }
 
 /** macOS App 需要的工具：macOS、Rust（cargo）、Tauri CLI */
@@ -615,6 +631,9 @@ function newestFile(dir, ext) {
   return best?.p ?? null;
 }
 
+/** Android 的套件名稱：識別碼和桌面版一樣，但不能有連字號，Tauri 換成底線 */
+const androidPackage = (name) => `com.heroengine.${name.replace(/-/g, '_')}`;
+
 /**
  * 用 Tauri 把網頁版包成 Android App（64 位元 ARM）：
  * - 沒有上架用的簽章設定（projects/<專案>/android-signing.properties）：測試用的 APK（除錯金鑰簽章，可以直接安裝）
@@ -625,8 +644,7 @@ function newestFile(dir, ext) {
  * @returns 輸出的檔案、有沒有用上架用的簽章
  */
 function buildAndroid(name, webDir, { fullscreen = false } = {}) {
-  // 識別碼和桌面版一樣（Tauri 只接受英文、數字、連字號、句點）；Android 的套件名稱不能有連字號，Tauri 換成底線
-  const pkg = `com.heroengine.${name.replace(/-/g, '_')}`;
+  const pkg = androidPackage(name);
   const work = prepareShell(name, webDir, {
     fullscreen: false,
     bundleTargets: [],
@@ -688,6 +706,140 @@ function buildAndroid(name, webDir, { fullscreen = false } = {}) {
   files.push(join(outDir, signing ? `${name}.apk` : `${name}-debug.apk`));
   cpSync(apk, files.at(-1));
   return { files, signed: !!signing };
+}
+
+/** 等一下（同步；只用在指令列等模擬器開機） */
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * 把打包好的 APK（dist/<專案>/android/）安裝到 Android 模擬器並打開：
+ * 1. 有開著的模擬器就用它；沒有時啟動 Android Studio 建立的第一台虛擬裝置（Device Manager），等它開機完成
+ * 2. adb install -r（簽章和模擬器裡的舊版不同時，先移除舊版再裝）
+ * 3. 打開 App
+ */
+function installAndroid(name) {
+  console.log(`▶ 安裝專案 ${name} 到 Android 模擬器`);
+  const apk = newestFile(join(ROOT, 'dist', name, 'android'), '.apk');
+  if (!apk) fail(`還沒有 APK（dist/${name}/android/）：先打包 node hero build --android（或入口頁的打包選單）`);
+  const sdk = androidEnv().ANDROID_HOME;
+  if (!sdk)
+    fail('找不到 Android SDK：安裝 Android Studio（https://developer.android.com/studio），或設定 ANDROID_HOME');
+  const exe = process.platform === 'win32' ? '.exe' : '';
+  const adb = join(sdk, 'platform-tools', `adb${exe}`);
+  const emulator = join(sdk, 'emulator', `emulator${exe}`);
+  if (!existsSync(adb))
+    fail('找不到 adb：Android Studio →「Settings → Android SDK → SDK Tools」勾選「Android SDK Platform-Tools」安裝');
+  const runAdb = (args) => spawnSync(adb, args, { encoding: 'utf8' });
+  /** 開機完成、可以安裝的模擬器（adb devices 裡 emulator-xxxx 而且狀態是 device） */
+  const running = () =>
+    (runAdb(['devices']).stdout ?? '')
+      .split('\n')
+      .map((l) => l.trim().split(/\s+/))
+      .filter(([serial, state]) => serial?.startsWith('emulator-') && state === 'device')
+      .map(([serial]) => serial);
+  const booted = (serial) => runAdb(['-s', serial, 'shell', 'getprop', 'sys.boot_completed']).stdout?.trim() === '1';
+
+  let serial = running().find(booted);
+  if (!serial) {
+    if (!existsSync(emulator))
+      fail('找不到 Android 模擬器：Android Studio →「Settings → Android SDK → SDK Tools」勾選「Android Emulator」安裝');
+    const avds = (spawnSync(emulator, ['-list-avds'], { encoding: 'utf8' }).stdout ?? '')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => /^[\w.-]+$/.test(l));
+    if (!avds.length)
+      fail(
+        '還沒有虛擬裝置：Android Studio →「Device Manager」按 ＋ 建立一台（Apple Silicon 的 Mac 要選 arm64-v8a 的系統映像）',
+      );
+    if (!running().length) {
+      console.log(`\n▶ 啟動模擬器 ${avds[0]}（開機要一點時間）`);
+      // 獨立執行：這個指令結束後模擬器繼續開著
+      spawn(emulator, ['-avd', avds[0]], { detached: true, stdio: 'ignore' }).unref();
+    } else console.log('\n▶ 等模擬器開機');
+    const deadline = Date.now() + 5 * 60_000;
+    while (!(serial = running().find(booted))) {
+      if (Date.now() > deadline)
+        fail('模擬器 5 分鐘內沒有開機完成：請在 Android Studio 的 Device Manager 手動啟動後再試一次');
+      sleep(2000);
+    }
+  }
+
+  const pkg = androidPackage(name);
+  console.log(`\n▶ 安裝 ${relative(ROOT, apk)}（${serial}）`);
+  let r = runAdb(['-s', serial, 'install', '-r', apk]);
+  let out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+  if (r.status !== 0 && /INSTALL_FAILED_UPDATE_INCOMPATIBLE|signatures do not match/i.test(out)) {
+    console.log('  簽章和模擬器裡的舊版不同（例如換了簽章金鑰）：先移除舊版再安裝');
+    runAdb(['-s', serial, 'uninstall', pkg]);
+    r = runAdb(['-s', serial, 'install', '-r', apk]);
+    out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+  }
+  if (r.status !== 0) {
+    const hint = /NO_MATCHING_ABIS/.test(out)
+      ? '\n  APK 是 64 位元 ARM（arm64-v8a）：模擬器也要用 arm64-v8a 的系統映像（Apple Silicon 的 Mac 預設就是）'
+      : '';
+    fail(`安裝失敗：${out.trim()}${hint}`);
+  }
+  console.log('\n▶ 打開 App');
+  runAdb(['-s', serial, 'shell', 'monkey', '-p', pkg, '-c', 'android.intent.category.LAUNCHER', '1']);
+  console.log(`\n✓ 安裝完成\n    ${relative(ROOT, apk)} → 模擬器 ${serial}`);
+}
+
+function install(args) {
+  if (args.includes('--android')) installAndroid(currentProject());
+  else if (args.includes('--ios')) installIos(currentProject());
+  else fail('要安裝到哪裡：node hero install --android（Android 模擬器）或 --ios（iOS 模擬器）');
+}
+
+/**
+ * 把打包好的模擬器用 .app（dist/<專案>/ios/<專案>-simulator.app）安裝到 iOS 模擬器並打開：
+ * 1. 有開著的模擬器就用它；沒有時開機最新 iOS 版本的 iPhone（Xcode 內建的裝置），等它開機完成
+ * 2. 打開 Simulator App（看得到畫面）、xcrun simctl install、xcrun simctl launch
+ */
+function installIos(name) {
+  if (process.platform !== 'darwin') fail('iOS 模擬器只能在 macOS 上使用');
+  console.log(`▶ 安裝專案 ${name} 到 iOS 模擬器`);
+  const outDir = join(ROOT, 'dist', name, 'ios');
+  const app = join(outDir, `${name}-simulator.app`);
+  if (!existsSync(app))
+    fail(
+      existsSync(join(outDir, `${name}.ipa`))
+        ? `dist/${name}/ios/ 是 iPhone 用的 .ipa（有簽章設定），模擬器不能安裝：暫時移開 ${IOS_SIGNING_FILE} 再打包模擬器版`
+        : `還沒有模擬器用的 .app（dist/${name}/ios/）：先打包 node hero build --ios（或入口頁的打包選單）`,
+    );
+  const simctl = (args) => spawnSync('xcrun', ['simctl', ...args], { encoding: 'utf8' });
+  const list = simctl(['list', 'devices', 'available', '--json']);
+  if (list.status !== 0)
+    fail(`找不到 iOS 模擬器（xcrun simctl）：需要 Xcode\n  ${`${list.stdout ?? ''}${list.stderr ?? ''}`.trim()}`);
+  /** iOS 的裝置（依 iOS 版本由新到舊）：{ udid, name, state, os } */
+  const devices = Object.entries(JSON.parse(list.stdout).devices)
+    .map(([runtime, list]) => ({ list, version: /\.iOS-([\d-]+)$/.exec(runtime)?.[1] }))
+    .filter((r) => r.version)
+    .sort((a, b) => b.version.localeCompare(a.version, 'en', { numeric: true }))
+    .flatMap((r) => r.list.map((d) => ({ ...d, os: r.version.replace(/-/g, '.') })));
+  let device = devices.find((d) => d.state === 'Booted');
+  if (!device) {
+    device = devices.find((d) => d.name.startsWith('iPhone')) ?? devices[0];
+    if (!device)
+      fail(
+        '還沒有 iOS 模擬器：Xcode →「Settings → Components」下載 iOS，或在終端機執行 xcodebuild -downloadPlatform iOS',
+      );
+    console.log(`\n▶ 啟動模擬器 ${device.name}（iOS ${device.os}，開機要一點時間）`);
+  }
+  // 打開 Simulator App（才看得到畫面），並等裝置開機完成（-b：還沒開機時開機）
+  spawnSync('open', ['-a', 'Simulator', '--args', '-CurrentDeviceUDID', device.udid]);
+  const boot = simctl(['bootstatus', device.udid, '-b']);
+  if (boot.status !== 0) fail(`模擬器開機失敗：${`${boot.stdout ?? ''}${boot.stderr ?? ''}`.trim()}`);
+
+  console.log(`\n▶ 安裝 ${relative(ROOT, app)}（${device.name}）`);
+  const r = simctl(['install', device.udid, app]);
+  if (r.status !== 0) fail(`安裝失敗：${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim()}`);
+  console.log('\n▶ 打開 App');
+  const id = spawnSync('/usr/libexec/PlistBuddy', ['-c', 'Print CFBundleIdentifier', join(app, 'Info.plist')], {
+    encoding: 'utf8',
+  }).stdout?.trim();
+  if (id) simctl(['launch', device.udid, id]);
+  console.log(`\n✓ 安裝完成\n    ${relative(ROOT, app)} → 模擬器 ${device.name}（iOS ${device.os}）`);
 }
 
 // ───────── iOS ─────────
@@ -764,6 +916,16 @@ function checkIosTools(name) {
       `Rust 的 iOS 目標：rustup target add ${rustTarget}（Homebrew 的 Rust 不能加目標，要改用 rustup：brew uninstall rust && brew install rustup && rustup default stable）`,
     );
   if (!hasCommand('xcodegen', ['--version'])) missing.push('xcodegen（產生 Xcode 專案）：brew install xcodegen');
+  // iOS 平台（模擬器系統）：Xcode 15 起不跟 Xcode 一起裝，要另外下載；沒有時 Tauri 只說「iOS platform not installed」
+  const runtimes = spawnSync('xcrun', ['simctl', 'list', 'runtimes', '--json'], { encoding: 'utf8' });
+  if (runtimes.status === 0 && !/"platform"\s*:\s*"iOS"/.test(runtimes.stdout ?? ''))
+    missing.push(
+      'iOS 平台（約 8 GB）：Xcode →「Settings → Components」下載 iOS，或在終端機執行 xcodebuild -downloadPlatform iOS',
+    );
+  else if (runtimes.status !== 0)
+    missing.push('Xcode 第一次啟動要裝的元件：打開 Xcode 一次，或在終端機執行 xcodebuild -runFirstLaunch');
+  // 第一次建立 iOS 專案（tauri ios init）要用；沒有時 Tauri 會試著用 sudo gem 安裝，從入口頁打包時會失敗
+  if (!hasCommand('pod', ['--version'])) missing.push('CocoaPods（建立 iOS 專案）：brew install cocoapods');
   if (missing.length) fail(`編譯 iOS App 還缺：\n${missing.map((m) => `    - ${m}`).join('\n')}`);
 }
 
@@ -910,6 +1072,8 @@ function help() {
   node hero build --android -f  同上，隱藏狀態列與導覽列
   node hero build --ios         發佈 iOS App（Tauri；需要 macOS、Xcode、rustup、xcodegen）→ dist/<專案名稱>/ios/
   node hero build --ios -f      同上，隱藏狀態列
+  node hero install --android   把打包好的 APK 安裝到 Android 模擬器並打開（沒開模擬器時自動啟動）
+  node hero install --ios       把打包好的 .app 安裝到 iOS 模擬器並打開（只能在 macOS 上）
   node hero api                 產生引擎的 API 列表（tips/api.txt）
 
 目前選擇：${selectedProject()}${existsSync(SELECTION_FILE) ? '' : `（預設 ${DEFAULT_PROJECT}）`}`);
@@ -931,6 +1095,9 @@ switch (command) {
     break;
   case 'build':
     build(rest);
+    break;
+  case 'install':
+    install(rest);
     break;
   case 'api':
     api();

@@ -27,6 +27,8 @@ interface ProjectList {
 /** 打包的狀態（tools/project-build.ts 的 BuildJob） */
 interface BuildJob {
   name: string;
+  /** build：打包；install：安裝到模擬器 */
+  action?: 'build' | 'install';
   target: 'web' | 'mac' | 'win' | 'android' | 'ios';
   fullscreen: boolean;
   state: 'running' | 'done' | 'failed';
@@ -117,7 +119,7 @@ function markCurrent(): void {
     btn.disabled = false;
     btn.toggleAttribute('aria-current', on);
     btn.title = on ? `${btn.dataset.name}（目前的專案）` : `切換到 ${btn.dataset.name}`;
-    btn.querySelector('.tag')!.textContent = packing ? '打包中' : on ? '目前' : '';
+    btn.querySelector('.tag')!.textContent = packing ? `${VERB(building!)}中` : on ? '目前' : '';
     // 打包時：不能再開始另一個打包，也不能刪除正在打包的專案
     for (const b of btn.nextElementSibling?.querySelectorAll('button') ?? [])
       b.disabled = (!!building && b.classList.contains('build')) || (packing && b.classList.contains('del'));
@@ -194,8 +196,12 @@ async function select(name: string, btn: HTMLButtonElement): Promise<void> {
 
 // ───────── 打包 ─────────
 
-const TARGET_LABEL = (job: Pick<BuildJob, 'target' | 'fullscreen'>) =>
-  `${{ web: '網頁版', mac: 'macOS App', win: 'Windows App', android: 'Android App', ios: 'iOS App' }[job.target]}${job.fullscreen ? '（全螢幕）' : ''}`;
+const TARGET_LABEL = (job: Pick<BuildJob, 'target' | 'fullscreen' | 'action'>) =>
+  job.action === 'install'
+    ? `安裝到 ${{ web: '網頁版', mac: 'macOS App', win: 'Windows App', android: 'Android', ios: 'iOS' }[job.target]} 模擬器`
+    : `${{ web: '網頁版', mac: 'macOS App', win: 'Windows App', android: 'Android App', ios: 'iOS App' }[job.target]}${job.fullscreen ? '（全螢幕）' : ''}`;
+/** 打包或安裝 */
+const VERB = (job: Pick<BuildJob, 'action'>) => (job.action === 'install' ? '安裝' : '打包');
 let menu: HTMLElement | null = null;
 
 function closeMenu(): void {
@@ -217,9 +223,13 @@ addEventListener('resize', closeMenu);
 function openBuildMenu(name: string, anchor: HTMLButtonElement): void {
   if (menu) return closeMenu();
   if (switching || building) return;
-  const options: { label: string; hint: string; target: BuildJob['target']; fullscreen: boolean }[] = [
-    { label: '網頁版', hint: `dist/${name}/web/`, target: 'web', fullscreen: false },
-  ];
+  const options: {
+    label: string;
+    hint: string;
+    target: BuildJob['target'];
+    fullscreen: boolean;
+    action?: BuildJob['action'];
+  }[] = [{ label: '網頁版', hint: `dist/${name}/web/`, target: 'web', fullscreen: false }];
   if (canBuildMac)
     options.push(
       { label: 'macOS App', hint: `dist/${name}/mac/${name}.app`, target: 'mac', fullscreen: false },
@@ -235,6 +245,13 @@ function openBuildMenu(name: string, anchor: HTMLButtonElement): void {
       fullscreen: false,
     },
     { label: 'Android App（全螢幕）', hint: '隱藏狀態列與導覽列', target: 'android', fullscreen: true },
+    {
+      label: '安裝到 Android 模擬器',
+      hint: '把打包好的 APK 裝進模擬器並打開（沒開模擬器時自動啟動；不重新打包）',
+      target: 'android',
+      fullscreen: false,
+      action: 'install',
+    },
   );
   if (canBuildMac)
     options.push(
@@ -245,6 +262,13 @@ function openBuildMenu(name: string, anchor: HTMLButtonElement): void {
         fullscreen: false,
       },
       { label: 'iOS App（全螢幕）', hint: '隱藏狀態列', target: 'ios', fullscreen: true },
+      {
+        label: '安裝到 iOS 模擬器',
+        hint: '把打包好的模擬器用 .app 裝進模擬器並打開（沒開模擬器時自動啟動；不重新打包）',
+        target: 'ios',
+        fullscreen: false,
+        action: 'install',
+      },
     );
   const el = h('div', 'menu');
   el.setAttribute('role', 'menu');
@@ -256,7 +280,8 @@ function openBuildMenu(name: string, anchor: HTMLButtonElement): void {
     b.append(h('span', '', o.label), h('span', 'menu-hint', o.hint));
     b.addEventListener('click', () => {
       closeMenu();
-      void build(name, o.target, o.fullscreen);
+      if (o.action === 'install') void install(name, o.target);
+      else void build(name, o.target, o.fullscreen);
     });
     el.append(b);
   }
@@ -280,6 +305,17 @@ async function build(name: string, target: BuildJob['target'], fullscreen: boole
     watchBuild();
   } catch (error) {
     setStatus(`不能打包：${(error as Error).message}`, 'error');
+  }
+}
+
+/** 把打包好的 App 安裝到模擬器（同 PROJECT=名稱 node hero install --android），進度和打包一樣由 watchBuild 更新 */
+async function install(name: string, target: BuildJob['target']): Promise<void> {
+  try {
+    const r = await request<{ job: BuildJob }>('/__projects/install', post({ name, target }));
+    showBuild(r.job);
+    watchBuild();
+  } catch (error) {
+    setStatus(`不能安裝：${(error as Error).message}`, 'error');
   }
 }
 
@@ -309,19 +345,20 @@ function showBuild(job: BuildJob): void {
   building = job.state === 'running' ? job : null;
   if (!switching) markCurrent();
   const what = `${job.name}（${TARGET_LABEL(job)}）`;
+  const verb = VERB(job);
   if (job.state === 'running') {
-    if (!switching) setStatus(`打包 ${what}：${job.step}…`, 'busy');
+    if (!switching) setStatus(`${verb} ${what}：${job.step}…`, 'busy');
     return;
   }
   if (!was) return; // 打開頁面前就結束的打包：不再顯示
   const sec = Math.round(((job.endedAt ?? Date.now()) - job.startedAt) / 1000);
   if (job.state === 'done') {
-    setStatus(`✓ ${what}打包完成（${sec} 秒）：${job.outputs.join('、') || `dist/${job.name}/`}`);
+    setStatus(`✓ ${what}${verb}完成（${sec} 秒）：${job.outputs.join('、') || `dist/${job.name}/`}`);
     return;
   }
-  setStatus(`✗ ${what}打包失敗（在「${job.step}」）`, 'error');
+  setStatus(`✗ ${what}${verb}失敗（在「${job.step}」）`, 'error');
   const tail = job.log.filter((l) => l.trim()).slice(-25);
-  void showAlert(`在「${job.step}」失敗。最後的輸出：\n\n${tail.join('\n')}`, { title: `打包 ${job.name} 失敗` });
+  void showAlert(`在「${job.step}」失敗。最後的輸出：\n\n${tail.join('\n')}`, { title: `${verb} ${job.name} 失敗` });
 }
 
 // ───────── 編輯說明、新增、刪除專案 ─────────

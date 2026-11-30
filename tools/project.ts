@@ -163,6 +163,8 @@ async function savedProject(): Promise<string> {
  *   POST /__projects/build    { name, target: 'web'|'mac', fullscreen? }：在背景打包這個專案（等同 PROJECT=名稱 node hero build；
  *                             不切換專案）。同一時間只能打包一個（tools/project-build.ts）
  *   GET  /__projects/build    → { job }：目前（或最後一次）打包的狀態：步驟、紀錄、輸出位置
+ *   POST /__projects/install  { name, target: 'android'|'ios' }：把打包好的 App 安裝到模擬器並打開
+ *                             （等同 PROJECT=名稱 node hero install --android／--ios；進度一樣用 GET /__projects/build 看）
  *   /__projects/import/…      匯入別人的專案：把瀏覽器選的資料夾或 zip 的內容傳到 projects/<名稱>/（tools/project-import.ts）
  * 做法：改這個程序的環境變數 PROJECT（vite.config.ts 用它決定專案），再讓 Vite 重新讀取設定。
  */
@@ -227,6 +229,17 @@ function projectSwitchPlugin(root: string): Plugin {
               const job = startBuild(name, target as BuildTarget, !!fullscreen, server.config.logger);
               return sendJson(res, 200, { job });
             }
+          }
+          if (req.method === 'POST' && path === '/install') {
+            const { name, target } = JSON.parse(await readBody(req)) as { name?: string; target?: string };
+            if (typeof name !== 'string' || !listProjects().includes(name))
+              return sendJson(res, 400, { error: `找不到專案「${name}」` });
+            if (target !== 'android' && target !== 'ios')
+              return sendJson(res, 400, { error: '要安裝到 android（Android 模擬器）或 ios（iOS 模擬器）' });
+            if (target === 'ios' && process.platform !== 'darwin')
+              return sendJson(res, 400, { error: 'iOS 模擬器只能在 macOS 上使用' });
+            const job = startBuild(name, target, false, server.config.logger, 'install');
+            return sendJson(res, 200, { job });
           }
           if (req.method === 'POST' && path === '/create') {
             const { name } = JSON.parse(await readBody(req)) as { name?: string };
