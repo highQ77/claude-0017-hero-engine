@@ -1,6 +1,6 @@
 /**
  * WebOS 效能量測（WebKit＝Safari 的核心，2 倍像素比，會開一個瀏覽器視窗）：
- * 平常、拖曳視窗、縮放視窗、開關視窗、開始選單、毛玻璃開／關。結果是每幀的毫秒（60 幀 = 16.7 ms）。
+ * 平常、拖曳視窗、縮放視窗、開關視窗、開始選單、捲動、毛玻璃開／關。結果是每幀的毫秒（60 幀 = 16.7 ms）。
  * 執行：node tools/webos-check/perf.mjs
  */
 import { build, frames, open, place } from './lib.mjs';
@@ -61,6 +61,40 @@ log(
     await page.evaluate(() => window.webos.shell.setMenu(false));
     await page.waitForTimeout(500);
   }),
+);
+// 捲動設定（觸控板：每幀幾個小的滾輪事件）
+await page.evaluate(() => window.webos.wm.focus('settings'));
+await page.waitForTimeout(400);
+log(
+  '捲動設定',
+  await frames(page, () =>
+    page.evaluate(
+      () =>
+        new Promise((done) => {
+          const w = window.webos.wm.windows.get('settings').win.absoluteRect;
+          const canvas = document.querySelector('canvas');
+          const r = canvas.getBoundingClientRect();
+          const x = r.left + ((w.x + w.width / 2) * r.width) / window.webos.ui.size.width;
+          const y = r.top + ((w.y + w.height / 2) * r.height) / window.webos.ui.size.height;
+          let i = 0;
+          const step = () => {
+            for (let k = 0; k < 3; k++)
+              canvas.dispatchEvent(
+                new WheelEvent('wheel', {
+                  deltaY: i < 60 ? 5 : -5,
+                  clientX: x,
+                  clientY: y,
+                  bubbles: true,
+                  cancelable: true,
+                }),
+              );
+            if (++i < 120) requestAnimationFrame(step);
+            else done();
+          };
+          requestAnimationFrame(step);
+        }),
+    ),
+  ),
 );
 await page.evaluate(() =>
   window.webos.ui.root.walk((el) => el.attrs.backdropBlur !== undefined && el.set('backdropBlur', '0')),
