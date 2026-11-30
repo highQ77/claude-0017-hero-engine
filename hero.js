@@ -20,7 +20,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { delimiter, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import {
   DEFAULT_PROJECT,
@@ -39,6 +39,17 @@ import {
   removeProject,
   removeTargets,
 } from './tools/project-files.js';
+
+// rustup 裝的 Rust（cargo、rustc、cargo-xwin）在 ~/.cargo/bin：從編輯器、App 啟動的開發伺服器常常沒有讀 shell 的設定，
+// PATH 裡沒有它，入口頁打包時就找不到 Rust。存在但不在 PATH 時補上
+{
+  const cargoBin = join(
+    process.env.CARGO_HOME ?? join(process.env.HOME ?? process.env.USERPROFILE ?? '', '.cargo'),
+    'bin',
+  );
+  const paths = (process.env.PATH ?? '').split(delimiter);
+  if (existsSync(cargoBin) && !paths.includes(cargoBin)) process.env.PATH = [cargoBin, ...paths].join(delimiter);
+}
 
 const bin = (pkg, file) => join(ROOT, 'node_modules', pkg, file);
 const VITE = bin('vite', 'bin/vite.js');
