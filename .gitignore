@@ -2,6 +2,8 @@ node_modules
 dist
 tips
 
+.claude
+
 # 除錯紀錄（?debug=pointer）
 .debug/
 
