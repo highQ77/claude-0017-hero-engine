@@ -1,0 +1,66 @@
+<!--
+  hero-racing 的介面：圈數、名次、時間、速度、倒數與提示、完賽結果。
+  可以用 UI 編輯器（/ui-editor.html）編輯；文字由 src/main.ts 更新（依 id）。
+  根元素沒有背景，透明的地方不擋遊戲。
+-->
+<UI width="auto" height="auto">
+  <UIStyle name="chip" padding="10 14" gap="2" background="rgba(10,14,20,0.62)" radius="10"/>
+  <UIStyle name="big" fontSize="22" fontWeight="bold" color="#ffffff"/>
+  <UIStyle name="small" fontSize="13" color="#c9d4e0"/>
+  <UISkin for="UIButton" radius="10" padding="10 22" background="#9acd32" hoverBackground="#b4e05a" color="#141a07" fontSize="15" fontWeight="bold"/>
+
+  <!-- 左上：圈數、名次、時間 -->
+  <UILayout position="absolute" left="16" top="16" gap="8" pointerEvents="none">
+    <UILayout style="chip">
+      <UILabel id="lap" style="big">第 1 / 3 圈</UILabel>
+      <UILabel id="pos" style="small">名次 - / 4</UILabel>
+    </UILayout>
+    <UILayout style="chip">
+      <UILabel id="time" style="big" fontFamily="monospace">0:00.00</UILabel>
+      <UILabel id="best" style="small" fontFamily="monospace">最佳 --:--.--</UILabel>
+    </UILayout>
+  </UILayout>
+
+  <!-- 右下：速度 -->
+  <UILayout position="absolute" right="20" bottom="18" align="end" gap="0" pointerEvents="none">
+    <UILabel id="surface" fontSize="14" color="#ffd166"> </UILabel>
+    <UILayout dir="h" gap="6" align="end">
+      <UILabel id="speed" fontSize="56" fontWeight="bold" color="#ffffff" fontFamily="monospace">0</UILabel>
+      <UILabel fontSize="16" color="#c9d4e0" marginBottom="10">km/h</UILabel>
+    </UILayout>
+  </UILayout>
+
+  <!-- 左下：操作說明 -->
+  <UILayout position="absolute" left="16" bottom="16" style="chip" pointerEvents="none">
+    <UILabel style="small">W／↑ 油門　S／↓ 煞車・倒車　A D／← → 轉向</UILabel>
+    <UILabel style="small">空白鍵 甩尾　R 重生　C 切換視角　V 電影感　M 靜音</UILabel>
+  </UILayout>
+
+  <!-- 中間上方：倒數、GO!、逆向提示 -->
+  <UILayout position="absolute" left="0" right="0" top="90" align="center" pointerEvents="none">
+    <UILabel id="banner" fontSize="64" fontWeight="bold" color="#ffffff" hidden="true">3</UILabel>
+  </UILayout>
+
+  <!-- 開始畫面：按 GO（或 Enter）才開始倒數；瀏覽器也要先有這一下操作才能出聲。
+       載入天空、音效、音樂時先顯示「載入中…」，準備好了才出現 GO（src/main.ts 的 updateOverlays） -->
+  <UILayout id="start" position="absolute" left="0" right="0" top="0" bottom="0" align="center" justify="center">
+    <UILayout width="360" padding="28" gap="10" background="rgba(10,14,20,0.82)" radius="16" align="center">
+      <UILabel fontSize="13" color="#9acd32" fontWeight="bold">HERO ENGINE</UILabel>
+      <UILabel fontSize="34" fontWeight="bold" color="#ffffff">HERO RACING</UILabel>
+      <UILabel fontSize="14" color="#c9d4e0" textAlign="center" lineHeight="1.6">3 圈・4 輛車　你從第 3 格起跑
+追過前面兩輛車，搶下第一名！</UILabel>
+      <UILabel id="loading" fontSize="16" color="#c9d4e0" marginTop="8">載入中…</UILabel>
+      <UIButton id="goBtn" text="GO" onClick="go" width="200" padding="14 22" fontSize="26" marginTop="8" hidden="true"/>
+      <UILabel id="goHint" fontSize="12" color="#8f9aa8" hidden="true">或按 Enter 開始</UILabel>
+    </UILayout>
+  </UILayout>
+
+  <!-- 完賽結果 -->
+  <UILayout id="results" position="absolute" left="0" right="0" top="0" bottom="0" align="center" justify="center" hidden="true">
+    <UILayout width="320" padding="24" gap="12" background="rgba(10,14,20,0.88)" radius="14" align="center">
+      <UILabel id="resultTitle" fontSize="30" fontWeight="bold" color="#ffd166">完賽</UILabel>
+      <UILabel id="resultText" fontSize="15" color="#e6edf5" lineHeight="1.6" textAlign="center"> </UILabel>
+      <UIButton text="再跑一次（Enter）" onClick="restart"/>
+    </UILayout>
+  </UILayout>
+</UI>
