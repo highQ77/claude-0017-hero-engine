@@ -13,7 +13,7 @@
  *   PUT    /__scenes/files/<名稱>        內容為場景檔（建立或覆蓋；不是正確的 XML／JSON 會拒絕）
  *   DELETE /__scenes/files/<名稱>
  *   POST   /__scenes/rename            { from, to }
- *   GET    /__scenes/assets            → [{ path, size, mtime }]：public 底下的模型、貼圖、音效（素材面板用；ui/ 不列）
+ *   GET    /__scenes/assets            → [{ path, size, mtime }]：public 底下的模型、貼圖、音效、節點圖、粒子特效（素材面板用；ui/ 不列）
  *   GET    /__scenes/scripts           → [{ name, file, line, doc, props }]：專案 src/ 裡的腳本類別與參數（「加入腳本」用）
  *   預製物件：/__prefabs/files…、/__prefabs/rename，用法和場景檔一樣（public/prefabs）
  *
@@ -34,7 +34,7 @@ const VALID_NAME = new RegExp(`^(?:${SEGMENT}/)?${SEGMENT}\\.(?:xml|json)$`);
 const SCENE_FILE = /\.(?:xml|json)$/;
 const VALID_FOLDER = new RegExp(`^${SEGMENT}$`);
 /** 素材面板列出的檔案：模型、貼圖、音效 */
-const ASSET_FILE = /\.(glb|gltf|fbx|obj|png|jpe?g|webp|ktx2|hdr|exr|mp3|ogg|wav|m4a|shader\.json)$/i;
+const ASSET_FILE = /\.(glb|gltf|fbx|obj|png|jpe?g|webp|ktx2|hdr|exr|mp3|ogg|wav|m4a|shader\.json|particle\.json)$/i;
 const MAX_SIZE = 8 * 1024 * 1024;
 
 export function sceneFilesPlugin(): Plugin {

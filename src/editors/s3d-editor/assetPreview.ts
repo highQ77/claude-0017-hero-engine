@@ -4,7 +4,7 @@
  *
  * - 圖檔：圖片與尺寸（透明的地方顯示棋盤格）
  * - 模型（.gltf、.glb）：可以旋轉、縮放的 3D 預覽，有動畫時可以選片段播放；顯示頂點、三角形數
- * - 預製物件（.xml、.json）、節點圖（.shader.json）：可以直接編輯原始碼（XML 上色），「儲存」或 ⌘/Ctrl+S 存回檔案
+ * - 預製物件（.xml、.json）、節點圖（.shader.json）、粒子特效（.particle.json）：可以直接編輯原始碼（XML 上色），「儲存」或 ⌘/Ctrl+S 存回檔案
  * - 音效：播放器
  *
  * 下面的按鈕做原本雙擊的事（放進場景、套用到選取的物件）。
@@ -24,6 +24,8 @@ export interface AssetPreviewActions {
   place(asset: AssetRef): void;
   /** 在著色器編輯器打開節點圖 */
   openShader(url: string): void;
+  /** 在粒子編輯器打開特效檔 */
+  openParticle(url: string): void;
   /** 在音效編輯器打開音效（url 是 .sfx.json） */
   openSound(url: string): void;
   /** 存回編輯過的原始碼（預製物件、節點圖）；格式錯誤或不能存時丟出錯誤（訊息會顯示在視窗下方） */
@@ -37,6 +39,7 @@ const PLACE_LABEL: Record<AssetRef['kind'], string> = {
   texture: '套用到選取的物件',
   audio: '加到選取的物件',
   shader: '套用到選取的物件',
+  particle: '放進場景',
 };
 
 const KIND_LABEL: Record<AssetRef['kind'], string> = {
@@ -45,6 +48,7 @@ const KIND_LABEL: Record<AssetRef['kind'], string> = {
   texture: '貼圖',
   audio: '音效',
   shader: '節點圖',
+  particle: '粒子特效',
 };
 
 /** 音檔 → 音效編輯器的參數檔（sounds/coin.wav → sounds/coin.sfx.json） */
@@ -79,6 +83,7 @@ export class AssetPreview {
   private readonly shaderBtn: HTMLButtonElement;
   private readonly saveBtn: HTMLButtonElement;
   private readonly soundBtn: HTMLButtonElement;
+  private readonly particleBtn: HTMLButtonElement;
   private readonly fullBtn: HTMLButtonElement;
   /** 編輯中的原始碼（不是文字檔時是 null） */
   private editing: { original: string; area: HTMLTextAreaElement } | null = null;
@@ -120,7 +125,9 @@ export class AssetPreview {
     this.soundBtn.title = '這個音效是音效編輯器做的：打開它的合成參數（.sfx.json）';
     this.soundBtn.addEventListener('click', () => this.asset && this.actions.openSound(sfxOf(this.asset.path)));
     this.soundBtn.hidden = true;
-    foot.append(this.info, this.saveBtn, this.shaderBtn, this.soundBtn, this.placeBtn);
+    this.particleBtn = h('button', 'small-btn', '在粒子編輯器打開 ↗');
+    this.particleBtn.addEventListener('click', () => this.asset && this.actions.openParticle(this.asset.path));
+    foot.append(this.info, this.saveBtn, this.shaderBtn, this.particleBtn, this.soundBtn, this.placeBtn);
     this.win.append(head, this.body, foot);
     host.append(this.win);
     this.makeDraggable(head, host);
@@ -156,6 +163,7 @@ export class AssetPreview {
     this.title.title = asset.path;
     this.placeBtn.textContent = PLACE_LABEL[asset.kind];
     this.shaderBtn.hidden = asset.kind !== 'shader';
+    this.particleBtn.hidden = asset.kind !== 'particle';
     this.soundBtn.hidden = true;
     // 音效編輯器做的音效（旁邊有同名的 .sfx.json）：可以打開來編輯
     if (asset.kind === 'audio')

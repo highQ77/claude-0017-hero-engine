@@ -16,7 +16,7 @@ function iconOf(e: SceneFileEntity): string {
   const c = e.components ?? {};
   if (e.prefab) return '📦';
   if ('Model' in c) return '▲';
-  if ('ParticleEmitter' in c) return '✦';
+  if ('ParticleEmitter' in c || 'ParticleFx' in c) return '✦';
   if ('Camera' in c) return '🎥';
   if ('Light' in c) return '💡';
   if ('MeshRenderer' in c) return '◆';

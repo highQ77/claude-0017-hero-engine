@@ -13,6 +13,7 @@ import { transformCodec } from '../src/scene';
 import { modelCodec } from '../src/assets';
 import { animatorCodec } from '../src/animation';
 import { colliderCodec, rigidBodyCodec } from '../src/physics/sceneCodecs';
+import { particleFxCodec } from '../src/particles/ParticleFx';
 import { particleEmitterCodec } from '../src/particles';
 import { audioSourceCodec } from '../src/audio';
 import { text3dCodec } from '../src/text3d';
@@ -75,6 +76,7 @@ describe('3D 場景編輯器：欄位說明', () => {
       RigidBody: rigidBodyCodec,
       Collider: colliderCodec,
       ParticleEmitter: particleEmitterCodec,
+      ParticleFx: particleFxCodec,
       AudioSource: audioSourceCodec,
       Text3D: text3dCodec,
       UIPanel3D: uiPanel3dCodec,

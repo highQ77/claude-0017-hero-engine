@@ -39,7 +39,7 @@ import { applySceneSettings, tick } from '../../scene';
 import { AudioPlugin } from '../../audio';
 import { audioSourceCodec } from '../../audio/sceneCodecs';
 import { AudioSource } from '../../audio';
-import { ParticleEmitter } from '../../particles';
+import { ParticleEmitter, ParticleFx } from '../../particles';
 import { Collider } from '../../physics/components';
 import { Text3DPlugin } from '../../text3d';
 import { ShaderPlugin } from '../../shaders';
@@ -476,7 +476,7 @@ export class SceneViewport {
       if (this.world.has(e, Camera)) want.set(id, 'camera');
       // 環境光、半球光沒有位置與方向：不畫圖示（從階層選）
       else if (lightKind && lightKind !== 'ambient' && lightKind !== 'hemisphere') want.set(id, 'light');
-      else if (this.world.has(e, ParticleEmitter)) want.set(id, 'particles');
+      else if (this.world.has(e, ParticleEmitter) || this.world.has(e, ParticleFx)) want.set(id, 'particles');
       else if (this.world.has(e, AudioSource)) want.set(id, 'audio');
     }
     for (const [id, icon] of this.icons) {

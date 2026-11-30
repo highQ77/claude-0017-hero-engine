@@ -237,3 +237,33 @@ spawnParticleEffect(world, trail, options);
 engine.on('update', (t) => world.require(ball, Transform).position.set(Math.cos(t.elapsed * 2) * 2, 0, Math.sin(t.elapsed * 2) * 2));
 engine.start();
 ```
+
+## ParticleFx
+粒子特效元件：指向粒子編輯器存的特效檔，載入後在這個實體的位置播放（3D 場景編輯器的素材面板可以直接把 `.particle.json` 拖進場景）。這裡用 data 網址代替真的檔案；點畫面讓特效跟著換位置。
+
+```ts
+spawn.camera(world, { position: [0, 2, 6], target: [0, 1, 0] });
+const json = JSON.stringify({ format: 'hero-particles', version: 1, emitters: [{ name: '火', texture: 'builtin:star', emitter: { rate: 30, speed: [0.5, 1.2], spread: 20, acceleration: [0, 1, 0], size: [0.15, 0.25], color: '#ffd36b', colorEnd: '#ff3a10', intensity: 2 } }] });
+const e = world.spawn(Transform, ParticleFx.with({ src: `data:application/json,${encodeURIComponent(json)}` }));
+// 遊戲裡寫成：ParticleFx.with({ src: 'particles/fire.particle.json' })
+addEventListener('pointerdown', () => {
+  world.require(e, Transform).position.set(Math.random() * 4 - 2, 0, 0);
+  console.log('移到', world.require(e, Transform).position.x.toFixed(1));
+});
+engine.start();
+```
+
+## ParticleFxData
+粒子特效元件的資料：`src`（特效檔的網址）與 `repeat`（一次性的特效播完後重新播放）。`play.particleFx` 可以從頭再播。點畫面再播一次。
+
+```ts
+spawn.camera(world, { position: [0, 2, 7], target: [0, 1, 0] });
+const json = JSON.stringify({ format: 'hero-particles', version: 1, emitters: [{ name: '爆', burst: 80, emitter: { rate: 0, duration: 0, loop: false, autoDestroy: true, lifetime: [0.4, 0.9], speed: [2, 6], spread: 180, drag: 2, size: [0.15, 0.4], sizeEnd: 2, color: '#ffe08a', colorEnd: '#b3260a', intensity: 3 } }] });
+const data: ParticleFxData = { src: `data:application/json,${encodeURIComponent(json)}`, repeat: false };
+const e = world.spawn(Transform.at(0, 1, 0), ParticleFx.with(data));
+addEventListener('pointerdown', () => {
+  play.particleFx(world, e);
+  console.log('再播一次');
+});
+engine.start();
+```

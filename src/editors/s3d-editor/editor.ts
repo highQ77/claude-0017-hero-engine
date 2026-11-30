@@ -144,6 +144,10 @@ const prefabs = new PrefabCache(() => refreshView());
 const assetPreview = new AssetPreview($('viewport'), {
   place: (asset) => placeAsset(asset, null),
   openShader: (url) => openShaderEditor(url),
+  openParticle: (url) => {
+    const name = url.replace(/^.*\//, '').replace(/\.particle\.json$/, '');
+    window.open(`/p-editor.html?file=${encodeURIComponent(name)}`, 'hero-p-editor');
+  },
   openSound: (url) => {
     const name = url.replace(/^.*\//, '').replace(/\.sfx\.json$/, '');
     window.open(`/se-editor.html?file=${encodeURIComponent(name)}`, 'hero-se-editor');
@@ -157,6 +161,12 @@ async function saveAssetText(asset: AssetRef, text: string): Promise<void> {
     const name = asset.path.replace(/^shaders\//, '');
     await requestText(`/__shaders/files/${encodeURIComponent(name)}`, { method: 'PUT', body: text });
     return; // 開著的畫面會收到存檔通知，自動重新載入材質
+  }
+  if (asset.kind === 'particle') {
+    const m = /^particles\/([^/]+\.particle\.json)$/.exec(asset.path);
+    if (!m) throw new Error('只能編輯 particles/ 裡的粒子特效檔');
+    await requestText(`/__particles/files/${encodeURIComponent(m[1])}`, { method: 'PUT', body: text });
+    return; // 開著的畫面會收到存檔通知，自動重新載入特效
   }
   const name = prefabName(asset.path);
   if (asset.kind !== 'prefab' || !name) throw new Error('只能編輯 prefabs/ 裡的預製物件與 shaders/ 裡的節點圖');
@@ -204,6 +214,7 @@ const inspector = new Inspector($('props'), doc, {
   suggest: (kind, id) => {
     if (kind === 'models') return assets.paths('model');
     if (kind === 'sounds') return assets.paths('audio');
+    if (kind === 'particles') return assets.paths('particle');
     const e = viewport.sync.entityOf(id);
     return (e !== undefined ? viewport.world.get(e, Model)?.animations : undefined)?.map((c) => c.name) ?? [];
   },
@@ -534,6 +545,19 @@ function placeAsset(asset: AssetRef, at: { point: number[]; id: string | null } 
         id: baseName(asset.path),
         name: baseName(asset.path),
         components: { Transform: { position: point }, AudioSource: source },
+      });
+  } else if (asset.kind === 'particle') {
+    // 拖到物件上：加在那個物件（跟著它移動）；空白處：新增粒子特效物件
+    const target = at ? at.id : null;
+    const fx = { src: asset.path };
+    if (target && entityView(target)) {
+      doc.commit('加上粒子特效', (d) => writeComponent(d, target, 'ParticleFx', fx));
+      select(target);
+    } else
+      addEntity('粒子特效', {
+        id: baseName(asset.path).replace(/\.particle$/, ''),
+        name: baseName(asset.path).replace(/\.particle$/, ''),
+        components: { Transform: { position: point }, ParticleFx: fx },
       });
   } else if (asset.kind === 'shader') {
     const hit = at ? at.id : primary();

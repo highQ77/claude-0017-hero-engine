@@ -1,10 +1,13 @@
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import * as THREE from 'three';
 import { Engine } from '../src/core';
-import { EcsPlugin } from '../src/ecs';
-import { HierarchyKey, ScenePlugin, Transform } from '../src/scene';
+import { EcsPlugin, type Entity } from '../src/ecs';
+import { HierarchyKey, SceneCodecsKey, ScenePlugin, Transform } from '../src/scene';
 import { RenderPlugin } from '../src/render';
 import {
   ParticleEmitter,
+  ParticleFx,
+  play,
   ParticlePlugin,
   parseParticleEffect,
   spawnParticleEffect,
@@ -33,7 +36,7 @@ function setup() {
   const run = (seconds: number) => {
     for (let i = 0; i < Math.round(seconds * 10); i++) clock.frame(100);
   };
-  return { world: ecs.world, run };
+  return { world: ecs.world, run, render };
 }
 
 const file = (emitters: unknown[]) => ({ format: 'hero-particles', version: 1, emitters });
@@ -103,6 +106,21 @@ describe('spawnParticleEffect', () => {
     expect(world.isAlive(kids[0])).toBe(false);
   });
 
+  test('開始噴發在產生的位置（不是原點）：世界矩陣還沒更新的第一幀也一樣', () => {
+    const { world, run, render } = setup();
+    const parent = world.spawn(Transform);
+    world.get(parent, Transform)!.position.set(0, 0, 10);
+    run(0.1); // 父實體的世界矩陣已經更新
+    const fx = parseParticleEffect(file([{ name: 'a', offset: [1, 0, 0], burst: 5, emitter: { rate: 0, speed: 0 } }]));
+    spawnParticleEffect(world, fx, { parent, position: { x: 3, y: 0, z: 0 } });
+    run(0.1);
+    const mesh = render.scene.children.find(
+      (c) => (c as THREE.Mesh).geometry instanceof THREE.InstancedBufferGeometry,
+    ) as THREE.Mesh;
+    const offset = mesh.geometry.getAttribute('offset').array as Float32Array;
+    expect([offset[0], offset[1], offset[2]].map((n) => Math.round(n))).toEqual([4, 0, 10]);
+  });
+
   test('一次性的特效（爆炸範本）跑完後整個自動清掉', () => {
     const { world, run } = setup();
     const explosion = TEMPLATES.find((t) => t.id === 'explosion')!.make();
@@ -152,5 +170,98 @@ describe('粒子貼圖', () => {
     const [a, b] = world.requireResource(HierarchyKey).childrenOf(root);
     expect(world.get(a, ParticleEmitter)!.texture).toBe(builtinParticleTexture('heart'));
     expect(world.get(b, ParticleEmitter)!.texture).toBeNull();
+  });
+});
+
+describe('ParticleFx（場景裡的粒子特效）', () => {
+  const files: Record<string, unknown> = {
+    'particles/loop.particle.json': file([{ name: '火', emitter: { rate: 20 } }]),
+    'particles/boom.particle.json': file([
+      { name: '爆', burst: 30, emitter: { rate: 0, duration: 0, loop: false, autoDestroy: true, lifetime: 0.3 } },
+    ]),
+  };
+  const fetches: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    fetches.push(url);
+    const body = files[url];
+    return { ok: body !== undefined, status: body ? 200 : 404, text: async () => JSON.stringify(body) };
+  });
+  afterEach(() => (fetches.length = 0));
+  /** 等非同步的載入完成 */
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const emittersUnder = (world: ReturnType<typeof setup>['world'], e: Entity) => {
+    const h = world.requireResource(HierarchyKey);
+    const out: Entity[] = [];
+    h.forEachDescendant(e, (d) => {
+      if (world.has(d, ParticleEmitter)) out.push(d);
+    });
+    return out;
+  };
+
+  test('載入特效檔，在實體底下產生發射器；換 src 換特效；移除元件就移除發射器', async () => {
+    const { world, run } = setup();
+    const e = world.spawn(Transform, ParticleFx.with({ src: 'particles/loop.particle.json' }));
+    run(0.1);
+    await settle();
+    run(0.5);
+    const [em] = emittersUnder(world, e);
+    expect(world.get(em, ParticleEmitter)!.aliveCount).toBeGreaterThan(0);
+    world.get(e, ParticleFx)!.src = 'particles/boom.particle.json';
+    run(0.1);
+    expect(world.isAlive(em)).toBe(false);
+    await settle();
+    run(0.1);
+    expect(emittersUnder(world, e)).toHaveLength(1);
+    world.remove(e, ParticleFx);
+    expect(emittersUnder(world, e)).toHaveLength(0);
+  });
+
+  test('一次性特效：播完就停；repeat 時重播；play.particleFx 從頭再播', async () => {
+    const { world, run } = setup();
+    const e = world.spawn(Transform, ParticleFx.with({ src: 'particles/boom.particle.json' }));
+    run(0.1);
+    await settle();
+    run(2);
+    expect(emittersUnder(world, e)).toHaveLength(0);
+    play.particleFx(world, e);
+    run(0.1);
+    expect(emittersUnder(world, e)).toHaveLength(1);
+    run(2);
+    expect(emittersUnder(world, e)).toHaveLength(0); // 沒有 repeat：播完就停
+    world.get(e, ParticleFx)!.repeat = true;
+    // repeat：播完、等 0.5 秒後重播（每 0.1 秒看一次，2 秒內至少重播兩次）
+    let replays = 0;
+    let had = false;
+    for (let i = 0; i < 20; i++) {
+      run(0.1);
+      const has = emittersUnder(world, e).length > 0;
+      if (has && !had) replays++;
+      had = has;
+    }
+    expect(replays).toBeGreaterThanOrEqual(2);
+    expect(fetches.filter((u) => u.includes('boom'))).toHaveLength(1); // 重播不用重新下載
+  });
+
+  test('沒有 Transform 的實體自動加上，特效照常播放', async () => {
+    const { world, run } = setup();
+    const e = world.spawn(ParticleFx.with({ src: 'particles/loop.particle.json' }));
+    run(0.1);
+    expect(world.has(e, Transform)).toBe(true);
+    await settle();
+    run(0.3);
+    expect(emittersUnder(world, e)).toHaveLength(1);
+  });
+
+  test('場景檔存讀：src、repeat', () => {
+    const { world } = setup();
+    const codec = world.requireResource(SceneCodecsKey).get('ParticleFx')!;
+    const ctx = { entity: 'e', component: 'ParticleFx', warn: () => {} };
+    expect(codec.read({ src: 'particles/a.particle.json', repeat: true }, ctx)).toEqual({
+      src: 'particles/a.particle.json',
+      repeat: true,
+    });
+    expect(codec.write({ src: 'particles/a.particle.json', repeat: false } as never)).toEqual({
+      src: 'particles/a.particle.json',
+    });
   });
 });

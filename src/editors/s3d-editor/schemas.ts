@@ -10,7 +10,7 @@ import { Camera, CameraLayers, CameraViewport, Light, RenderLayer } from '../../
 import { Model } from '../../assets';
 import { Animator } from '../../animation';
 import { Collider, RigidBody } from '../../physics/components';
-import { ParticleEmitter } from '../../particles';
+import { ParticleEmitter, ParticleFx } from '../../particles';
 import { AudioSource } from '../../audio';
 import { Text3D } from '../../text3d';
 import { UIPanel3D } from '../../ui3d';
@@ -29,8 +29,8 @@ export type FieldKind =
   /** 秒數或不停止（null） */
   | 'duration';
 
-/** 文字欄位的建議清單：模型網址、音效網址、模型裡的動畫片段 */
-export type SuggestKind = 'models' | 'sounds' | 'clips';
+/** 文字欄位的建議清單：模型網址、音效網址、模型裡的動畫片段、粒子特效檔 */
+export type SuggestKind = 'models' | 'sounds' | 'clips' | 'particles';
 
 export interface FieldDef {
   key: string;
@@ -343,6 +343,22 @@ export const SCHEMAS: readonly ComponentSchema[] = [
     ],
   },
   {
+    name: 'ParticleFx',
+    label: '粒子特效',
+    type: ParticleFx,
+    fields: [
+      {
+        key: 'src',
+        label: '特效檔',
+        kind: 'text',
+        suggest: 'particles',
+        placeholder: 'particles/fire.particle.json',
+        hint: '粒子編輯器（/p-editor）存的特效檔，相對於專案的 public/',
+      },
+      { key: 'repeat', label: '重複播放', kind: 'bool', hint: '一次性的特效（爆炸）播完後重新播放' },
+    ],
+  },
+  {
     name: 'AudioSource',
     label: '音效',
     type: AudioSource,
@@ -560,6 +576,7 @@ export const NEW_COMPONENT: Record<string, unknown> = {
   Collider: {},
   Animator: {},
   ParticleEmitter: {},
+  ParticleFx: {},
   AudioSource: { loop: true, playing: true },
   Text3D: { text: 'Hello' },
   ScriptList: {},

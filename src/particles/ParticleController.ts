@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Entity, World } from '../ecs';
-import { Transform } from '../scene';
+import { Parent, Transform } from '../scene';
 import { ParticleEmitter, type ParticleEmitterData, type Range } from './components';
 import {
   type ParticleMaterial,
@@ -47,6 +47,21 @@ const _a = new THREE.Vector3();
 const _b = new THREE.Vector3();
 const _color = new THREE.Color();
 const UP = new THREE.Vector3(0, 1, 0);
+const _m = new THREE.Matrix4();
+const _local = new THREE.Matrix4();
+
+/** 依父子層級算出實體現在的世界矩陣（不等 lateUpdate 的 Transform 系統） */
+function freshWorldMatrix(world: World, e: Entity, out: THREE.Matrix4): THREE.Matrix4 {
+  out.identity();
+  for (let cur: Entity | undefined = e; cur !== undefined; ) {
+    const t = world.get(cur, Transform);
+    if (!t) break;
+    out.premultiply(_local.compose(t.position, t.rotation, t.scale));
+    const p: { entity: Entity } | undefined = world.get(cur, Parent);
+    cur = p && world.isAlive(p.entity) ? p.entity : undefined;
+  }
+  return out;
+}
 
 function rand(r: Range): number {
   return typeof r === 'number' ? r : r[0] + Math.random() * (r[1] - r[0]);
@@ -116,9 +131,14 @@ export class ParticleController {
         this.release(e);
         pool = undefined;
       }
-      if (!pool) pool = this.create(e, em);
+      let matrix = t.worldMatrix;
+      if (!pool) {
+        pool = this.create(e, em);
+        // 第一幀：世界矩陣要到 lateUpdate 才算，剛產生的實體還是單位矩陣（開始噴發會跑到原點），自己算一次
+        matrix = freshWorldMatrix(this.world, e, _m);
+      }
 
-      t.worldMatrix.decompose(_p, _q, _s);
+      matrix.decompose(_p, _q, _s);
       // 先推進既有粒子，再發射新的（新粒子從年齡 0、發射點開始）
       this.simulate(pool, em, dt);
       this.emit(pool, em, dt);

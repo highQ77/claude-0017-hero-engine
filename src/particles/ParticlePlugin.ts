@@ -2,6 +2,7 @@ import type { Engine, Plugin } from '../core/Engine';
 import type { EcsPlugin, World } from '../ecs';
 import type { RenderPlugin } from '../render/RenderPlugin';
 import { ParticleController } from './ParticleController';
+import { ParticleFxController, particleFxCodec } from './ParticleFx';
 import { ParticlesKey } from './keys';
 import { registerSceneCodecs } from '../scene/SceneFile';
 import { particleCodecs } from './sceneCodecs';
@@ -18,6 +19,7 @@ export class ParticlePlugin implements Plugin {
   readonly name = 'particles';
   readonly dependencies = ['ecs', 'scene', 'render'] as const;
   private _controller: ParticleController | null = null;
+  private fx: ParticleFxController | null = null;
   private ecs: EcsPlugin | null = null;
   private world: World | null = null;
   /** 取消登記場景檔存讀規則 */
@@ -39,7 +41,10 @@ export class ParticlePlugin implements Plugin {
     this.world = ecs.world;
     const controller = (this._controller = new ParticleController(ecs.world, render.scene));
     ecs.world.setResource(ParticlesKey, controller);
-    this.offCodecs = registerSceneCodecs(ecs.world, particleCodecs);
+    this.offCodecs = registerSceneCodecs(ecs.world, [...particleCodecs, particleFxCodec as never]);
+    const fx = (this.fx = new ParticleFxController(ecs.world));
+    // 粒子特效元件（ParticleFx）：先產生、移除發射器，再模擬
+    ecs.addSystem({ name: 'particle-fx', priority: PARTICLE_PRIORITY - 1, run: (_w, time) => fx.update(time.delta) });
     ecs.addSystem({ name: 'particles', priority: PARTICLE_PRIORITY, run: (_w, time) => controller.update(time.delta) });
     ecs.addSystem({ name: 'particles-sync', phase: 'render', priority: 850, run: () => controller.syncMatrices() });
   }
@@ -47,7 +52,9 @@ export class ParticlePlugin implements Plugin {
   uninstall(): void {
     this.offCodecs();
     this.offCodecs = () => {};
-    this.ecs?.removeSystem('particles-sync').removeSystem('particles');
+    this.ecs?.removeSystem('particles-sync').removeSystem('particles').removeSystem('particle-fx');
+    this.fx?.dispose();
+    this.fx = null;
     this._controller?.dispose();
     if (this.world?.getResource(ParticlesKey) === this._controller) this.world?.removeResource(ParticlesKey);
     this._controller = null;

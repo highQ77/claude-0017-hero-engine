@@ -1,13 +1,14 @@
 /**
  * 素材面板：列出預製物件（public/prefabs）、模型與貼圖（public 底下）。
  * 拖到畫面上：模型、預製物件放在滑鼠下的位置；貼圖放到滑鼠下的物件材質上；音效加在滑鼠下的物件上
- * （空白處則新增一個音效物件）；節點圖（public/shaders/*.shader.json）拖到物件上當材質。
+ * （空白處則新增一個音效物件）；節點圖（public/shaders/*.shader.json）拖到物件上當材質；
+ * 粒子特效（public/particles/*.particle.json）放在滑鼠下的位置（拖到物件上時加在那個物件上）。
  * 雙擊：打開預覽小視窗（assetPreview.ts），視窗裡的按鈕放在畫面中央（貼圖、音效、節點圖用選取的物件）。
  */
 import { h } from './fields';
 import { FOLDER, listAssets, listFiles } from './files';
 
-export type AssetKind = 'prefab' | 'model' | 'texture' | 'audio' | 'shader';
+export type AssetKind = 'prefab' | 'model' | 'texture' | 'audio' | 'shader' | 'particle';
 
 /** 拖曳時放在 dataTransfer 裡的資料型別 */
 export const ASSET_MIME = 'application/x-s3d-asset';
@@ -22,12 +23,14 @@ const MODEL = /\.(glb|gltf)$/i;
 const TEXTURE = /\.(png|jpe?g|webp)$/i;
 const AUDIO = /\.(mp3|ogg|wav|m4a)$/i;
 const SHADER = /\.shader\.json$/i;
+const PARTICLE = /\.particle\.json$/i;
 const GROUPS: [AssetKind, string, string][] = [
   ['prefab', '預製物件', '📦'],
   ['model', '模型', '▲'],
   ['texture', '貼圖', '▦'],
   ['audio', '音效', '♪'],
   ['shader', '著色器', '◆'],
+  ['particle', '粒子特效', '✦'],
 ];
 
 export class AssetPanel {
@@ -50,6 +53,7 @@ export class AssetPanel {
         ...assets.filter((a) => TEXTURE.test(a.path)).map((a): AssetRef => ({ kind: 'texture', path: a.path })),
         ...assets.filter((a) => AUDIO.test(a.path)).map((a): AssetRef => ({ kind: 'audio', path: a.path })),
         ...assets.filter((a) => SHADER.test(a.path)).map((a): AssetRef => ({ kind: 'shader', path: a.path })),
+        ...assets.filter((a) => PARTICLE.test(a.path)).map((a): AssetRef => ({ kind: 'particle', path: a.path })),
       ];
     } catch (error) {
       this.el.innerHTML = '';
@@ -85,7 +89,9 @@ export class AssetPanel {
               ? `${item.path}\n拖到物件上：加上音效；拖到空白處：新增一個音效物件；雙擊試聽`
               : kind === 'shader'
                 ? `${item.path}\n拖到畫面上的物件：當作材質（節點圖）；雙擊預覽`
-                : `${item.path}\n拖到畫面上放置；雙擊預覽`;
+                : kind === 'particle'
+                  ? `${item.path}\n拖到空白處：新增一個粒子特效物件；拖到物件上：加在那個物件上；雙擊預覽`
+                  : `${item.path}\n拖到畫面上放置；雙擊預覽`;
         if (kind === 'texture') {
           const img = h('img', 'asset-thumb');
           img.src = item.path;
