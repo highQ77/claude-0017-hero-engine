@@ -10,15 +10,16 @@
  *                                   --web（預設）網頁版 → dist/<專案名稱>/web/
  *                                   --mac         macOS App（Tauri）→ dist/<專案名稱>/mac/<專案名稱>.app
  *                                   --win         Windows App（Tauri）→ dist/<專案名稱>/win/（安裝程式與免安裝的 .exe）
- *                                   -f            桌面版打開時就是全螢幕（-f 同 --fullscreen）
+ *                                   --android     Android App（Tauri）→ dist/<專案名稱>/android/（測試用 APK；有簽章設定時另有上架用 AAB）
+ *                                   -f            App 打開時就是全螢幕（-f 同 --fullscreen）
  *   node hero api                 產生引擎的 API 列表（tips/api.txt）
  *
  * dev、build 後面的參數會交給 Vite，例如 node hero dev --port 3000
  * 暫時改用別的專案：PROJECT=名稱 node hero dev
  */
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import {
   DEFAULT_PROJECT,
@@ -175,33 +176,36 @@ function dev(args) {
   run('', VITE, args, { PROJECT: name });
 }
 
-/** 發佈的平台：--web（預設）、--mac、--win */
-const BUILD_TARGETS = ['web', 'mac', 'win'];
+/** 發佈的平台：--web（預設）、--mac、--win、--android */
+const BUILD_TARGETS = ['web', 'mac', 'win', 'android'];
 /** 平台的其他寫法 */
 const TARGET_ALIASES = { windows: 'win' };
 /** 還沒支援的平台（給清楚的說明，而不是當成 Vite 的參數） */
-const LATER_TARGETS = ['ios', 'android', 'linux'];
+const LATER_TARGETS = ['ios', 'linux'];
 /** 桌面版選項：App 打開時就是全螢幕 */
 const FULLSCREEN_FLAGS = ['-f', '--fullscreen'];
 /** Windows 版的 Rust 目標（64 位元 Windows） */
 const WIN_TARGET = 'x86_64-pc-windows-msvc';
 
-const TARGET_NAMES = { web: '網頁版', mac: 'macOS App', win: 'Windows App' };
+const TARGET_NAMES = { web: '網頁版', mac: 'macOS App', win: 'Windows App', android: 'Android App' };
 
 function build(args) {
   const known = [...BUILD_TARGETS, ...Object.keys(TARGET_ALIASES), ...LATER_TARGETS];
   const flags = args.filter((a) => a.startsWith('--') && known.includes(a.slice(2)));
   const later = flags.map((a) => a.slice(2)).filter((t) => LATER_TARGETS.includes(t));
-  if (later.length) fail(`還不支援發佈到 ${later.join('、')}（目前可以用 --web、--mac、--win）`);
+  if (later.length) fail(`還不支援發佈到 ${later.join('、')}（目前可以用 --web、--mac、--win、--android）`);
   const targets = flags.length ? [...new Set(flags.map((a) => TARGET_ALIASES[a.slice(2)] ?? a.slice(2)))] : ['web'];
   const fullscreen = args.some((a) => FULLSCREEN_FLAGS.includes(a));
-  if (fullscreen && !targets.includes('mac') && !targets.includes('win'))
-    fail('-f（全螢幕）只用在桌面版：node hero build --mac -f、--win -f（網頁版請在遊戲裡用 Fullscreen API）');
+  if (fullscreen && targets.every((t) => t === 'web'))
+    fail(
+      '-f（全螢幕）只用在 App：node hero build --mac -f、--win -f、--android -f（網頁版請在遊戲裡用 Fullscreen API）',
+    );
   const viteArgs = args.filter((a) => !flags.includes(a) && !FULLSCREEN_FLAGS.includes(a));
   const name = currentProject();
   // 先檢查桌面版需要的工具：不要等網頁版編譯完才發現不能做
   if (targets.includes('mac')) checkMacTools();
   if (targets.includes('win')) checkWinTools();
+  if (targets.includes('android')) checkAndroidTools(name);
   const labels = targets.map((t) => `${TARGET_NAMES[t]}${t !== 'web' && fullscreen ? '，全螢幕' : ''}`);
   console.log(`▶ 發佈專案 ${name}（${labels.join('、')}）`);
   // 格式與程式檢查（Biome）：格式不符或有錯誤時停止；修正用 npm run fix
@@ -217,6 +221,12 @@ function build(args) {
   if (targets.includes('win')) {
     const out = buildWin(name, webDir, { fullscreen });
     done.push(`Windows App${full}：${out.map((f) => relative(ROOT, f)).join('、')}`);
+  }
+  if (targets.includes('android')) {
+    const { files, signed } = buildAndroid(name, webDir, { fullscreen });
+    done.push(
+      `Android App${full}：${files.map((f) => relative(ROOT, f)).join('、')}${signed ? '' : `（測試用：用除錯金鑰簽章，可以直接安裝到手機；要上架請見 ${ANDROID_SIGNING_FILE}）`}`,
+    );
   }
   console.log(`\n✓ 發佈完成\n${done.map((d) => `    ${d}`).join('\n')}`);
 }
@@ -267,6 +277,91 @@ function checkWinTools() {
     );
 }
 
+/** Android 版的 Rust 目標（64 位元 ARM：現在的手機都是；Apple Silicon 的模擬器也是） */
+const ANDROID_RUST_TARGET = 'aarch64-linux-android';
+/** 上架用的簽章設定（放在專案資料夾，已經列在 .gitignore） */
+const ANDROID_SIGNING_FILE = 'android-signing.properties';
+
+/** 找第一個存在的路徑 */
+const firstExisting = (...paths) => paths.find((p) => p && existsSync(p));
+
+/**
+ * Android 編譯需要的環境：Android SDK、NDK（取 ndk/ 裡最新的版本）、Java（沒設定 JAVA_HOME 時用 Android Studio 內建的）
+ * @returns 要加的環境變數；找不到的項目是 undefined
+ */
+function androidEnv() {
+  const home = process.env.HOME ?? '';
+  const sdk = firstExisting(
+    process.env.ANDROID_HOME,
+    process.env.ANDROID_SDK_ROOT,
+    join(home, 'Library', 'Android', 'sdk'),
+    join(home, 'Android', 'Sdk'),
+    process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Android', 'Sdk'),
+  );
+  const ndkDir = sdk && join(sdk, 'ndk');
+  const latestNdk =
+    ndkDir && existsSync(ndkDir)
+      ? readdirSync(ndkDir)
+          .filter((d) => existsSync(join(ndkDir, d, 'source.properties')))
+          .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
+          .at(-1)
+      : undefined;
+  const ndk = firstExisting(process.env.NDK_HOME, latestNdk && join(ndkDir, latestNdk));
+  const java = firstExisting(
+    process.env.JAVA_HOME,
+    '/Applications/Android Studio.app/Contents/jbr/Contents/Home',
+    process.env.ProgramFiles && join(process.env.ProgramFiles, 'Android', 'Android Studio', 'jbr'),
+  );
+  return { ANDROID_HOME: sdk, NDK_HOME: ndk, JAVA_HOME: java };
+}
+
+/**
+ * Android App 需要的工具：Rust（rustup，加上 Android 的目標）、Tauri CLI、Android SDK、NDK、Java（JDK 17 以上）
+ * @param name 專案名稱（檢查上架用的簽章設定）
+ */
+function checkAndroidTools(name) {
+  checkRustTools('--android');
+  const env = androidEnv();
+  const missing = [];
+  const sysroot = spawnSync('rustc', ['--print', 'sysroot'], { encoding: 'utf8' }).stdout?.trim() ?? '';
+  if (!sysroot || !existsSync(join(sysroot, 'lib', 'rustlib', ANDROID_RUST_TARGET)))
+    missing.push(
+      `Rust 的 Android 目標：rustup target add ${ANDROID_RUST_TARGET}（Homebrew 的 Rust 不能加目標，要改用 rustup：brew uninstall rust && brew install rustup && rustup default stable）`,
+    );
+  if (!env.ANDROID_HOME)
+    missing.push('Android SDK：安裝 Android Studio（https://developer.android.com/studio），或設定 ANDROID_HOME');
+  else if (!env.NDK_HOME)
+    missing.push('Android NDK：Android Studio →「Settings → Android SDK → SDK Tools」勾選「NDK (Side by side)」安裝');
+  if (!env.JAVA_HOME) missing.push('Java（JDK 17 以上）：安裝 Android Studio（內建），或設定 JAVA_HOME');
+  if (missing.length) fail(`編譯 Android App 還缺：\n${missing.map((m) => `    - ${m}`).join('\n')}`);
+  const signing = join(projectDir(name), ANDROID_SIGNING_FILE);
+  if (existsSync(signing)) readSigning(name); // 設定有錯就先停下來
+}
+
+/**
+ * 讀上架用的簽章設定（projects/<專案>/android-signing.properties）：
+ *   storeFile=upload.keystore     金鑰檔（相對於專案資料夾）
+ *   storePassword=…
+ *   keyAlias=upload
+ *   keyPassword=…
+ * @returns 設定（storeFile 換成絕對路徑）；沒有設定檔時 null
+ */
+function readSigning(name) {
+  const file = join(projectDir(name), ANDROID_SIGNING_FILE);
+  if (!existsSync(file)) return null;
+  const props = {};
+  for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const m = /^\s*([\w.]+)\s*[=:]\s*(.*?)\s*$/.exec(line);
+    if (m && !line.trim().startsWith('#')) props[m[1]] = m[2];
+  }
+  const need = ['storeFile', 'storePassword', 'keyAlias', 'keyPassword'];
+  const lack = need.filter((k) => !props[k]);
+  if (lack.length) fail(`${relative(ROOT, file)} 缺少：${lack.join('、')}`);
+  props.storeFile = resolve(projectDir(name), props.storeFile);
+  if (!existsSync(props.storeFile)) fail(`找不到金鑰檔 ${props.storeFile}（${relative(ROOT, file)} 的 storeFile）`);
+  return props;
+}
+
 /** 頁面的標題（視窗標題用）；沒有時用專案名稱 */
 function pageTitle(name) {
   const html = readFileSync(join(projectDir(name), 'index.html'), 'utf8');
@@ -277,16 +372,17 @@ function pageTitle(name) {
  * 準備桌面版的外殼（macOS、Windows 共用）：.tauri/<專案>/src-tauri/ 放好 tools/tauri/ 的範本、設定與圖示
  * @returns 工作資料夾（.tauri/<專案>/）
  */
-function prepareShell(name, webDir, { fullscreen, bundleTargets }) {
+function prepareShell(name, webDir, { fullscreen, bundleTargets, identifier = `com.heroengine.${name}`, extra = {} }) {
   const work = join(TAURI_WORK, name);
   const shell = join(work, 'src-tauri');
   mkdirSync(join(shell, 'src'), { recursive: true });
-  for (const f of ['Cargo.toml', 'build.rs', 'src/main.rs']) cpSync(join(TAURI_TEMPLATE, f), join(shell, f));
+  for (const f of ['Cargo.toml', 'build.rs', 'src/main.rs', 'src/lib.rs'])
+    cpSync(join(TAURI_TEMPLATE, f), join(shell, f));
   const conf = {
     $schema: 'https://schema.tauri.app/config/2',
     productName: name,
     version: JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version ?? '0.1.0',
-    identifier: `com.heroengine.${name}`,
+    identifier,
     build: { frontendDist: relative(shell, webDir) },
     app: {
       windows: [
@@ -317,6 +413,7 @@ function prepareShell(name, webDir, { fullscreen, bundleTargets }) {
       category: 'Game',
       // Windows：WebView2（Windows 10／11 大多已經內建）沒有時，安裝程式自動下載安裝
       windows: { webviewInstallMode: { type: 'downloadBootstrapper', silent: true } },
+      ...extra,
     },
   };
   writeFileSync(join(shell, 'tauri.conf.json'), `${JSON.stringify(conf, null, 2)}\n`);
@@ -396,6 +493,188 @@ function buildWin(name, webDir, { fullscreen = false } = {}) {
   return [outSetup, outExe];
 }
 
+/**
+ * Android 的 MainActivity：全螢幕時隱藏狀態列與導覽列（從邊緣滑動會暫時出現），內容延伸到瀏海；
+ * 不是全螢幕時和 Tauri 預設的一樣
+ * @param pkg Kotlin 的套件名稱
+ * @param fullscreen 全螢幕
+ */
+function mainActivity(pkg, fullscreen) {
+  if (!fullscreen)
+    return `package ${pkg}
+
+import android.os.Bundle
+import androidx.activity.enableEdgeToEdge
+
+class MainActivity : TauriActivity() {
+  override fun onCreate(savedInstanceState: Bundle?) {
+    enableEdgeToEdge()
+    super.onCreate(savedInstanceState)
+  }
+}
+`;
+  return `package ${pkg}
+
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.enableEdgeToEdge
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+
+// Hero Engine：全螢幕（node hero build --android -f）
+class MainActivity : TauriActivity() {
+  override fun onCreate(savedInstanceState: Bundle?) {
+    enableEdgeToEdge()
+    super.onCreate(savedInstanceState)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+      window.attributes.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    hideSystemBars()
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus) hideSystemBars()
+  }
+
+  private fun hideSystemBars() {
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    controller.hide(WindowInsetsCompat.Type.systemBars())
+  }
+}
+`;
+}
+
+/** app/build.gradle.kts 加上上架用的簽章（keystore.properties 存在時才用；加過就不再加） */
+function patchAndroidSigning(gradleFile) {
+  let s = readFileSync(gradleFile, 'utf8');
+  if (s.includes('heroKeystore')) return;
+  s = s.replace(
+    /\nandroid \{/,
+    `
+// Hero Engine：上架用的簽章（node hero build --android 依 projects/<專案>/${ANDROID_SIGNING_FILE} 產生 keystore.properties）
+val heroKeystore = rootProject.file("keystore.properties")
+val heroKeystoreProps = Properties().apply {
+    if (heroKeystore.exists()) heroKeystore.inputStream().use { load(it) }
+}
+
+android {
+    if (heroKeystore.exists()) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(heroKeystoreProps.getProperty("storeFile"))
+                storePassword = heroKeystoreProps.getProperty("storePassword")
+                keyAlias = heroKeystoreProps.getProperty("keyAlias")
+                keyPassword = heroKeystoreProps.getProperty("keyPassword")
+            }
+        }
+    }`,
+  );
+  s = s.replace(
+    /getByName\("release"\) \{/,
+    `getByName("release") {
+            if (heroKeystore.exists()) signingConfig = signingConfigs.getByName("release")`,
+  );
+  if (!s.includes('signingConfigs.getByName("release")'))
+    fail(`Tauri 產生的 ${relative(ROOT, gradleFile)} 格式和預期的不同，沒辦法加上簽章設定`);
+  writeFileSync(gradleFile, s);
+}
+
+/** 資料夾裡（含子資料夾）副檔名符合、最新的檔案 */
+function newestFile(dir, ext) {
+  let best = null;
+  const walk = (d) => {
+    if (!existsSync(d)) return;
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.name.endsWith(ext)) {
+        const t = statSync(p).mtimeMs;
+        if (!best || t > best.t) best = { p, t };
+      }
+    }
+  };
+  walk(dir);
+  return best?.p ?? null;
+}
+
+/**
+ * 用 Tauri 把網頁版包成 Android App（64 位元 ARM）：
+ * - 沒有上架用的簽章設定（projects/<專案>/android-signing.properties）：測試用的 APK（除錯金鑰簽章，可以直接安裝）
+ * - 有簽章設定：上架用的 AAB（Google Play）與 APK
+ * 第一次會建立 Android 專案（.tauri/<專案>/src-tauri/gen/android/），並下載 Gradle 與 Android 套件（比較久）。
+ * versionCode 用目前的時間（分鐘），每次打包都比上一次大（Google Play 上傳的條件）。
+ * fullscreen：隱藏狀態列與導覽列
+ * @returns 輸出的檔案、有沒有用上架用的簽章
+ */
+function buildAndroid(name, webDir, { fullscreen = false } = {}) {
+  // 識別碼和桌面版一樣（Tauri 只接受英文、數字、連字號、句點）；Android 的套件名稱不能有連字號，Tauri 換成底線
+  const pkg = `com.heroengine.${name.replace(/-/g, '_')}`;
+  const work = prepareShell(name, webDir, {
+    fullscreen: false,
+    bundleTargets: [],
+    extra: { android: { versionCode: Math.floor(Date.now() / 60000) - 28_000_000 } },
+  });
+  const shell = join(work, 'src-tauri');
+  const env = { ...CARGO_ENV(), ...androidEnv(), CI: 'true' };
+  const gen = join(shell, 'gen', 'android');
+  if (!existsSync(join(gen, 'app', 'build.gradle.kts')))
+    run('建立 Android 專案（第一次）', TAURI, ['android', 'init', '--ci'], env, work);
+  // Gradle 編譯時會回頭呼叫 Tauri CLI：改成目前的 node 與 CLI 的絕對路徑
+  // （Tauri 記下的是 init 當時 node 的路徑——升級 node 後就不見了——和相對的 "tauri"，從外殼資料夾找不到）
+  const buildTask = newestFile(join(gen, 'buildSrc'), 'BuildTask.kt');
+  if (!buildTask) fail(`找不到 BuildTask.kt（${relative(ROOT, gen)}）`);
+  const kt = readFileSync(buildTask, 'utf8')
+    .replace(/val executable = """[^"]*""";/, `val executable = """${process.execPath}""";`)
+    .replace(
+      /val args = listOf\("[^"]*", "android", "android-studio-script"\);/,
+      `val args = listOf("""${TAURI}""", "android", "android-studio-script");`,
+    );
+  if (!kt.includes(TAURI)) fail(`Tauri 產生的 ${relative(ROOT, buildTask)} 格式和預期的不同`);
+  writeFileSync(buildTask, kt);
+  // 全螢幕與否：每次都重寫 MainActivity
+  const activity = newestFile(join(gen, 'app', 'src', 'main', 'java'), 'MainActivity.kt');
+  if (!activity) fail(`找不到 MainActivity.kt（${relative(ROOT, gen)}）`);
+  writeFileSync(activity, mainActivity(pkg, fullscreen));
+  // 簽章：有設定時寫 keystore.properties（金鑰檔用絕對路徑），沒有時拿掉
+  const signing = readSigning(name);
+  const keystoreProps = join(gen, 'keystore.properties');
+  patchAndroidSigning(join(gen, 'app', 'build.gradle.kts'));
+  if (signing)
+    writeFileSync(
+      keystoreProps,
+      Object.entries(signing)
+        .map(([k, v]) => `${k}=${String(v).replace(/\\/g, '\\\\')}`)
+        .join('\n'),
+    );
+  else rmSync(keystoreProps, { force: true });
+  const outputs = join(gen, 'app', 'build', 'outputs');
+  rmSync(outputs, { recursive: true, force: true });
+  run(
+    `編譯 Android App（${signing ? '上架用 AAB 與 APK' : '測試用 APK'}；第一次要下載 Gradle 與 Android 套件，可能要十幾分鐘）`,
+    TAURI,
+    ['android', 'build', '--target', 'aarch64', ...(signing ? ['--apk', '--aab'] : ['--debug', '--apk'])],
+    env,
+    work,
+  );
+  const apk = newestFile(outputs, '.apk');
+  const aab = signing ? newestFile(outputs, '.aab') : null;
+  if (!apk || (signing && !aab)) fail(`編譯完成但找不到 Android 的輸出（${relative(ROOT, outputs)}）`);
+  const outDir = join(ROOT, 'dist', name, 'android');
+  rmSync(outDir, { recursive: true, force: true });
+  mkdirSync(outDir, { recursive: true });
+  const files = [];
+  if (aab) {
+    files.push(join(outDir, `${name}.aab`));
+    cpSync(aab, files.at(-1));
+  }
+  files.push(join(outDir, signing ? `${name}.apk` : `${name}-debug.apk`));
+  cpSync(apk, files.at(-1));
+  return { files, signed: !!signing };
+}
+
 /** API 列表：從原始碼整理引擎所有可用的 API，寫到 tips/api.txt */
 function api() {
   const script = join(ROOT, 'tools', 'gen-api.mjs');
@@ -415,6 +694,8 @@ function help() {
   node hero build --mac -f      同上，App 打開時就是全螢幕（-f 同 --fullscreen）
   node hero build --win         發佈 Windows App（Tauri；在 macOS 上跨平台編譯，需要 rustup、cargo-xwin、lld、NSIS）→ dist/<專案名稱>/win/
   node hero build --win -f      同上，App 打開時就是全螢幕
+  node hero build --android     發佈 Android App（Tauri；需要 rustup、Android Studio 的 SDK 與 NDK）→ dist/<專案名稱>/android/
+  node hero build --android -f  同上，隱藏狀態列與導覽列
   node hero api                 產生引擎的 API 列表（tips/api.txt）
 
 目前選擇：${selectedProject()}${existsSync(SELECTION_FILE) ? '' : `（預設 ${DEFAULT_PROJECT}）`}`);

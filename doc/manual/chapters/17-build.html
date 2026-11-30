@@ -1,6 +1,6 @@
 <!-- group: 進階 -->
 <h1>打包發佈與常見問題</h1>
-<p class="lead">把遊戲打包成靜態網站，放到網頁伺服器（GitHub Pages、Netlify、自己的主機）就能玩；也可以包成 macOS App、Windows App，雙擊就能玩。</p>
+<p class="lead">把遊戲打包成靜態網站，放到網頁伺服器（GitHub Pages、Netlify、自己的主機）就能玩；也可以包成 macOS App、Windows App、Android App。</p>
 
 <h2>打包</h2>
 <script type="text/plain" class="example" data-lang="sh" data-readonly data-title="打包">
@@ -11,11 +11,13 @@ node hero build --mac                 # 再包成 macOS App：dist/my-game/mac/m
 node hero build --mac -f              # 同上，App 打開時就是全螢幕（-f 同 --fullscreen）
 node hero build --win                 # Windows App：dist/my-game/win/（安裝程式與免安裝的 .exe；macOS 上是跨平台編譯）
 node hero build --win -f              # 同上，App 打開時就是全螢幕
+node hero build --android             # Android App：dist/my-game/android/（測試用 APK；有簽章設定時另有上架用 AAB）
+node hero build --android -f          # 同上，隱藏狀態列與導覽列
 
 PROJECT=my-game npx vite build        # 只打包（跳過檢查和測試）
 PROJECT=my-game npx vite preview --outDir dist/my-game/web   # 在本機預覽打包結果
 </script>
-<p>開發伺服器開著時，也可以在入口頁 <code>/portal</code> 按專案右邊的方塊圖示打包：選網頁版、macOS App、Windows App（各有全螢幕的版本），效果和 <code>node hero build</code> 一樣（同樣先檢查再打包），但不會切換目前的專案。同一時間只能打包一個專案；打包中的專案不能刪除。</p>
+<p>開發伺服器開著時，也可以在入口頁 <code>/portal</code> 按專案右邊的方塊圖示打包：選網頁版、macOS App、Windows App、Android App（各有全螢幕的版本），效果和 <code>node hero build</code> 一樣（同樣先檢查再打包），但不會切換目前的專案。同一時間只能打包一個專案；打包中的專案不能刪除。</p>
 <p>打包時：</p>
 <ul>
   <li>只會打包遊戲頁面，UI 編輯器等開發工具不會包含在內。</li>
@@ -40,7 +42,7 @@ PROJECT=my-game npx vite preview --outDir dist/my-game/web   # 在本機預覽�
   <li><strong>全螢幕</strong>：加上 <code>-f</code>（或 <code>--fullscreen</code>）時，App 打開就是 macOS 的全螢幕。玩家可以按 <kbd>⌃</kbd> + <kbd>⌘</kbd> + <kbd>F</kbd> 或選單「顯示方式 → 結束全螢幕」離開，離開後回到 1280 × 720 的視窗。<code>-f</code> 只用在桌面版；網頁版要全螢幕請在遊戲裡呼叫瀏覽器的 Fullscreen API（例如按鈕裡呼叫 <code>document.documentElement.requestFullscreen()</code>）。</li>
   <li><strong>圖示</strong>：在專案資料夾放 <code>icon.png</code>（建議 1024 × 1024、正方形）就會用它；沒有時用引擎預設的圖示。</li>
   <li>App 的識別碼是 <code>com.heroengine.專案名稱</code>。沒有簽章：別人的電腦第一次打開時，要在 Finder 裡按右鍵 →「打開」。</li>
-  <li>iOS、Android、Linux 還不支援（<code>--ios</code> 等參數會提示）。</li>
+  <li>iOS、Linux 還不支援（<code>--ios</code> 等參數會提示）。</li>
 </ul>
 
 <h2>Windows App（Tauri）</h2>
@@ -58,6 +60,35 @@ PROJECT=my-game npx vite preview --outDir dist/my-game/web   # 在本機預覽�
   </li>
   <li><strong>全螢幕</strong>：加上 <code>-f</code> 時打開就是全螢幕（無邊框、蓋住工作列），按 <kbd>Alt</kbd> + <kbd>F4</kbd> 關閉。</li>
   <li>沒有程式碼簽章：別人的電腦第一次打開時，Windows SmartScreen 會警告，要按「其他資訊 → 仍要執行」。</li>
+</ul>
+
+<h2>Android App（Tauri）</h2>
+<p><code>node hero build --android</code> 把網頁版包成 Android App（64 位元 ARM，現在的手機都是），輸出到 <code>dist/專案名稱/android/</code>。App 用手機的 WebView（Chrome 的網頁引擎）執行遊戲，檔案從 App 裡面讀取，不需要網路。</p>
+<ul>
+  <li><strong>需要</strong>：
+    <ul>
+      <li><a href="https://developer.android.com/studio" target="_blank" rel="noopener">Android Studio</a>（Android SDK 與內建的 Java），並在「Settings → Android SDK → SDK Tools」勾選安裝「NDK (Side by side)」。</li>
+      <li>用 rustup 管理的 Rust，加上 Android 目標：<code>brew install rustup</code>、<code>rustup default stable</code>、<code>rustup target add aarch64-linux-android</code>（Homebrew 的 <code>rust</code> 不能加目標）。</li>
+      <li><code>node hero build --android</code> 會檢查並列出缺少的項目；SDK、NDK、Java 沒有設定環境變數時會自動找 Android Studio 的預設位置。</li>
+    </ul>
+  </li>
+  <li><strong>測試用 APK</strong>（沒有簽章設定時）：<code>專案名稱-debug.apk</code>，用除錯金鑰簽章，可以直接安裝：手機開啟「開發人員選項 → USB 偵錯」後執行 <code>adb install -r dist/專案名稱/android/專案名稱-debug.apk</code>，或把檔案傳到手機點開安裝。</li>
+  <li><strong>上架用</strong>：在專案資料夾放 <code>android-signing.properties</code> 和金鑰檔，之後就會輸出上架用的 <code>專案名稱.aab</code>（上傳到 Google Play）與 <code>專案名稱.apk</code>。這兩個檔案已經列在 <code>.gitignore</code>，金鑰檔一定要另外備份（弄丟就不能更新同一個 App）：
+<script type="text/plain" class="example" data-lang="sh" data-readonly data-title="建立上架用的金鑰（只要一次）">
+cd projects/my-game
+keytool -genkeypair -v -storetype PKCS12 -keystore upload.keystore -alias upload -keyalg RSA -keysize 2048 -validity 10000
+cat > android-signing.properties <<'EOF'
+storeFile=upload.keystore
+storePassword=你的密碼
+keyAlias=upload
+keyPassword=你的密碼
+EOF
+</script>
+  </li>
+  <li><strong>版本號</strong>：versionCode 用打包的時間自動產生，每次打包都比上一次大（Google Play 的規定）；versionName 是引擎 <code>package.json</code> 的版本。套件名稱是 <code>com.heroengine.專案名稱</code>（連字號換成底線）。</li>
+  <li><strong>全螢幕</strong>：加上 <code>-f</code> 時隱藏狀態列與導覽列，內容延伸到瀏海；從螢幕邊緣滑動會暫時出現。</li>
+  <li><strong>第一次比較久</strong>：會在 <code>.tauri/專案名稱/src-tauri/gen/android/</code> 建立 Android 專案，並下載 Gradle 與 Android 套件。要調整 Android 的設定（例如固定橫向）可以改那裡的 <code>AndroidManifest.xml</code>，之後打包會沿用（刪掉 <code>.tauri/</code> 會重新產生）。</li>
+  <li><strong>WebGPU</strong>：Android 12 以上、WebView 121 以上的手機才有，沒有時引擎自動改用 WebGL2。</li>
 </ul>
 
 <h2>引擎的模組結構</h2>

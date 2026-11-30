@@ -1,9 +1,7 @@
-// Hero Engine 遊戲的桌面版：開一個視窗，載入打包好的遊戲（dist/<專案>/web）。
+// Hero Engine 遊戲的桌面版（macOS、Windows）：程式都在 lib.rs（手機版共用）。
 // 正式版不顯示命令列視窗（Windows）
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    tauri::Builder::default()
-        .run(tauri::generate_context!())
-        .expect("遊戲視窗啟動失敗");
+    hero_game_lib::run()
 }
