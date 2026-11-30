@@ -17,6 +17,7 @@ import {
   uniform,
   uniformArray,
   vec2,
+  vec3,
   vec4,
 } from 'three/tsl';
 import { type ShaderNode, tsl } from './tsl';
@@ -43,6 +44,35 @@ export { RenderKey } from './keys';
 const _size = new THREE.Vector2();
 const _quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
+const _fillColor = new THREE.Color();
+
+/**
+ * CSS 顏色 → sRGB 的 [r, g, b, a]（0～1）；看不懂時 null。透明度很低（幾乎透明）也當成沒有
+ * @param css CSS 顏色（#rgb、#rrggbb、#rrggbbaa、rgb()、rgba()、顏色名稱）
+ */
+function parseFill(css: string): [number, number, number, number] | null {
+  const v = css.trim();
+  let alpha = 1;
+  let base = v;
+  const rgba = /^rgba?\(([^)]*)\)$/i.exec(v);
+  if (rgba) {
+    const parts = rgba[1].split(/[\s,/]+/).filter(Boolean);
+    if (parts.length >= 4) alpha = parts[3].endsWith('%') ? Number.parseFloat(parts[3]) / 100 : Number(parts[3]);
+    base = `rgb(${parts.slice(0, 3).join(',')})`;
+  } else if (/^#[0-9a-f]{8}$/i.test(v)) {
+    alpha = Number.parseInt(v.slice(7), 16) / 255;
+    base = v.slice(0, 7);
+  } else if (v === 'transparent') return null;
+  if (!Number.isFinite(alpha) || alpha < 0.05) return null;
+  try {
+    _fillColor.setStyle(base, THREE.SRGBColorSpace);
+  } catch {
+    return null;
+  }
+  const c = _fillColor.getRGB(new THREE.Color(), THREE.SRGBColorSpace);
+  return [c.r, c.g, c.b, Math.min(1, alpha)];
+}
+
 /**
  * 把介面疊到畫面的顏色上。shown：畫面上的顏色（已經轉成 sRGB）；ui：介面的緩衝區（線性、預乘 alpha）。
  * 介面先還原顏色、轉成 sRGB、再乘回 alpha，在 sRGB 空間混合（和一般網頁的半透明混合一樣）
@@ -62,11 +92,14 @@ function compositeOverlay(
   if (glass && g) shown = mix(shown, glass.blurred, g.x);
   // 畫面上的洞（setScreenHoles）：3D 畫面在洞裡變透明（預乘 alpha：顏色和 alpha 一起乘），露出畫布下面的網頁元素；
   // 介面照常疊在上面（介面自己在洞的範圍裡清掉了它下面的東西，之後畫的元件仍會蓋住網頁）。
-  // 毛玻璃蓋在網頁上時照樣挖洞：網頁由瀏覽器模糊（2D 介面的網頁層在那裡放一塊 CSS backdrop-filter）
+  // 毛玻璃蓋在網頁上：網頁有代表顏色（fill）時不挖洞，顯示引擎模糊的畫面（網頁用代表顏色代替，和旁邊的毛玻璃連續、沒有接縫）；
+  // 沒有代表顏色時照樣挖洞，網頁由瀏覽器模糊（2D 介面的網頁層在那裡放一塊 CSS backdrop-filter）
   let s = shown;
   if (holes) {
     const h = regionMask(holes);
-    s = shown.mul(h.x.oneMinus());
+    let cut = h.x;
+    if (g) cut = cut.mul(float(1).sub(g.x.mul(step(h.y.add(0.5), g.y)).mul(h.z)));
+    s = shown.mul(cut.oneMinus());
   }
   return vec4(uiRgb.add(s.rgb.mul(inv)), u.a.add(s.a.mul(inv)));
 }
@@ -168,6 +201,11 @@ export interface ScreenHole {
    * 改顯示模糊的 3D 畫面（引擎模糊不到畫布下面的網頁）
    */
   order?: number;
+  /**
+   * 洞裡網頁的代表顏色（CSS 顏色，通常是網頁元件的 background）。引擎看不到畫布下面的網頁，
+   * 毛玻璃模糊下面的圖層時用這個顏色代替網頁，網頁旁邊的毛玻璃才會帶到它的顏色（沒有時當成透明）
+   */
+  fill?: string;
 }
 
 /** 洞的著色器參數（節點）與它們的數值（每幀改數值，不用重建著色器） */
@@ -188,6 +226,10 @@ interface ScreenHoleUniforms {
   countValue: { value: number };
   /** size 的數值 */
   sizeValue: THREE.Vector2;
+  /** 每個洞的代表顏色（sRGB 的 rgb，a：1 有顏色、0 沒有） */
+  fills: ShaderNode;
+  /** fills 的數值 */
+  fillValues: THREE.Vector4[];
 }
 
 /** 建立洞的著色器參數 */
@@ -195,8 +237,11 @@ function createHoleUniforms(max: number): ScreenHoleUniforms {
   const rectValues = Array.from({ length: max }, () => new THREE.Vector4());
   const paramValues = Array.from({ length: max }, () => new THREE.Vector4());
   const sizeValue = new THREE.Vector2(1, 1);
+  const fillValues = Array.from({ length: max }, () => new THREE.Vector4());
   const count = uniform(0, 'int');
   return {
+    fills: uniformArray(fillValues, 'vec4') as unknown as ShaderNode,
+    fillValues,
     rects: uniformArray(rectValues, 'vec4') as unknown as ShaderNode,
     params: uniformArray(paramValues, 'vec4') as unknown as ShaderNode,
     count: count as unknown as ShaderNode,
@@ -210,13 +255,14 @@ function createHoleUniforms(max: number): ScreenHoleUniforms {
 
 /**
  * 這個像素在範圍裡的程度（x：0～1；圓角矩形的距離場，邊緣有一個像素的反鋸齒），
- * 以及蓋住這個像素的範圍裡最晚畫的繪製順序（y；沒有時 -1）
+ * 蓋住這個像素的範圍裡最晚畫的繪製順序（y；沒有時 -1），與那個範圍有沒有代表顏色（z：fills 的 a）
  */
 function regionMask(h: ScreenHoleUniforms): ShaderNode {
   return Fn(() => {
     const p = screenUV.mul(h.size);
     const m = float(0).toVar();
     const top = float(-1).toVar();
+    const fill = float(0).toVar();
     Loop(h.count, ({ i }: { i: ShaderNode }) => {
       const r = h.rects.element(i) as ShaderNode;
       const k = h.params.element(i) as ShaderNode;
@@ -224,11 +270,13 @@ function regionMask(h: ScreenHoleUniforms): ShaderNode {
       const d = length(max(q, 0))
         .add(min(max(q.x, q.y), 0))
         .sub(k.x);
-      const a = clamp(float(0.5).sub(d), 0, 1).mul(k.y);
+      const a = clamp(float(0.5).sub(d), 0, 1).mul(k.y) as ShaderNode;
       m.assign(max(m, a));
-      top.assign(select(a.greaterThan(0.01) as ShaderNode, max(top, k.z), top));
+      const later = a.greaterThan(0.01).and(k.z.greaterThan(top)) as ShaderNode;
+      fill.assign(select(later, (h.fills.element(i) as ShaderNode).w, fill));
+      top.assign(select(later, k.z, top));
     });
-    return vec2(m, top);
+    return vec3(m, top, fill);
   })() as ShaderNode;
 }
 /**
@@ -273,6 +321,33 @@ function topRegionW(h: ScreenHoleUniforms): ShaderNode {
       top.assign(select(hit as ShaderNode, k.z, top));
     });
     return w;
+  })() as ShaderNode;
+}
+
+/**
+ * 這個像素在「繪製順序在 (lo, hi] 之間」、有代表顏色的洞裡時，最晚畫的那個洞的顏色（sRGB rgb）與程度（a）
+ * （毛玻璃模糊下面的圖層時，用來代替引擎看不到的網頁）
+ */
+function holeFillInRange(h: ScreenHoleUniforms, lo: ShaderNode, hi: ShaderNode): ShaderNode {
+  return Fn(() => {
+    const p = screenUV.mul(h.size);
+    const top = float(-1).toVar();
+    const out = vec4(0, 0, 0, 0).toVar();
+    Loop(h.count, ({ i }: { i: ShaderNode }) => {
+      const r = h.rects.element(i) as ShaderNode;
+      const k = h.params.element(i) as ShaderNode;
+      const f = h.fills.element(i) as ShaderNode;
+      const q = abs(p.sub(r.xy)).sub(r.zw).add(k.x);
+      const d = length(max(q, 0))
+        .add(min(max(q.x, q.y), 0))
+        .sub(k.x);
+      const a = clamp(float(0.5).sub(d), 0, 1).mul(k.y).mul(f.w) as ShaderNode;
+      const inRange = k.z.greaterThan(lo.add(0.5)).and(k.z.lessThan(hi.add(0.5)));
+      const hit = a.greaterThan(0.001).and(inRange).and(k.z.greaterThan(top));
+      out.assign(select(hit as ShaderNode, vec4(f.xyz, a), out));
+      top.assign(select(hit as ShaderNode, k.z, top));
+    });
+    return out;
   })() as ShaderNode;
 }
 
@@ -324,6 +399,8 @@ interface BackdropSlot {
   opacity: { value: number } & ShaderNode;
   /** 這一層最後畫的東西的繪製順序（比它晚畫的網頁的位置不疊） */
   hi: { value: number } & ShaderNode;
+  /** 前一層最後的繪製順序（這一層的網頁在 (lo, hi] 之間：用網頁的代表顏色填上） */
+  lo: { value: number } & ShaderNode;
 }
 
 /** 一段：先在前一段的毛玻璃範圍填上前一段的模糊，再疊上這一段的圖層 */
@@ -512,6 +589,7 @@ export class RenderPlugin implements Plugin {
       rect: uniform(new THREE.Vector4()) as unknown as BackdropSlot['rect'],
       opacity: uniform(0) as unknown as BackdropSlot['opacity'],
       hi: uniform(2e9) as unknown as BackdropSlot['hi'],
+      lo: uniform(2e9) as unknown as BackdropSlot['lo'],
     })),
     mixLo: uniform(2e9) as unknown as BackdropStage['mixLo'],
     mixHi: uniform(2e9) as unknown as BackdropStage['mixHi'],
@@ -1125,6 +1203,10 @@ export class RenderPlugin implements Plugin {
       const hh = Math.max(0, h.height) / 2;
       rects[i].set(h.x + hw, h.y + hh, hw, hh);
       params[i].set(Math.min(h.radius ?? 0, hw, hh), Math.min(1, Math.max(0, h.strength ?? 1)), h.order ?? 0, 0);
+      const fill = this.holes.fillValues[i];
+      const c = h.fill ? parseFill(h.fill) : null;
+      if (c) fill.set(c[0], c[1], c[2], c[3]);
+      else fill.set(0, 0, 0, 0);
     }
     this.holes.countValue.value = n;
   }
@@ -1222,6 +1304,7 @@ export class RenderPlugin implements Plugin {
         slot.opacity.value = use ? l.opacity : 0;
         if (use) slot.rect.value.set(l.x, l.y, l.width, l.height);
         slot.hi.value = use ? l.order : 2e9;
+        slot.lo.value = use ? (from + k > 0 ? Math.max(...layers.slice(0, from + k).map((x) => x.order)) : -1) : 2e9;
       });
     });
     const used = new Set<number>();
@@ -1254,7 +1337,7 @@ export class RenderPlugin implements Plugin {
    */
   private backdropNode(color: ShaderNode, srgb: boolean, key: string): ShaderNode {
     if (!key) return this.blurNode(color);
-    const { mix, sRGBTransferOETF } = tsl;
+    const { mix, sRGBTransferEOTF, sRGBTransferOETF } = tsl;
     const low = (n: ShaderNode): ShaderNode =>
       (rtt(n) as unknown as { setResolutionScale(s: number): ShaderNode }).setResolutionScale(BACKDROP_SCALE);
     const at = (t: ShaderNode): ShaderNode => (t as unknown as { sample(uv: ShaderNode): ShaderNode }).sample(screenUV);
@@ -1288,6 +1371,9 @@ export class RenderPlugin implements Plugin {
         if (slot.nodes.length > 16) slot.nodes.splice(0, slot.nodes.length - 16);
         const a = ts.a.mul(slot.opacity).mul(inside).mul(holeCoverAbove(this.holes, slot.hi).oneMinus());
         col = mix(col, srgb ? sRGBTransferOETF(ts.rgb) : ts.rgb, a);
+        // 這一層的網頁（貼圖上是透明的洞）：用網頁的代表顏色填上，模糊時旁邊才會帶到它的顏色
+        const web = holeFillInRange(this.holes, slot.lo, slot.hi);
+        col = mix(col, srgb ? web.rgb : sRGBTransferEOTF(web.rgb), web.a.mul(slot.opacity));
       }
       input = low(vec4(col, 1));
       runtime.rtts.push(input as unknown as { autoUpdate: boolean });

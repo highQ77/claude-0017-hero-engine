@@ -168,6 +168,7 @@ export class UIWebLayer {
         radius: f.clipped ? 0 : radius * k * hx,
         strength: f.opacity,
         order: f.order, // 之後畫的毛玻璃蓋在網頁上時，那裡不挖洞（RenderPlugin 比較順序）
+        fill: f.el.attrs.background, // 毛玻璃模糊時代替網頁的顏色
       });
     }
     this.updateFrosts(found, layer, sx, sy);
@@ -179,11 +180,11 @@ export class UIWebLayer {
   }
 
   /**
-   * 毛玻璃蓋在網頁上：在網頁的上面放一塊 CSS 模糊（backdrop-filter），畫布在那裡照樣挖洞，
+   * 毛玻璃蓋在網頁上（網頁沒有底色時）：在網頁的上面放一塊 CSS 模糊（backdrop-filter），畫布在那裡照樣挖洞，
    * 看到的就是模糊的網頁，上面再疊毛玻璃元件半透明的底色。只對比毛玻璃早畫的網頁
    */
   private updateFrosts(
-    found: readonly { visible: Rect; order: number }[],
+    found: readonly { visible: Rect; order: number; el: UIElement }[],
     layer: HTMLDivElement,
     sx: number,
     sy: number,
@@ -197,6 +198,8 @@ export class UIWebLayer {
           const hit = intersect(g, f.visible);
           if (f.order < (g.order ?? 0) && hit.width > 0 && hit.height > 0) top = i;
         });
+        // 有底色（代表顏色）的網頁：繪製外掛直接模糊（用底色代替網頁），不用 CSS 模糊
+        if (top >= 0 && isFill(found[top].el.attrs.background)) continue;
         if (top < 0) continue;
         let d = this.frosts[used];
         if (!d) {
@@ -358,4 +361,19 @@ export class UIWebLayer {
     }
     return b;
   }
+}
+
+/** 有沒有看得到的底色（網頁的代表顏色；透明、幾乎透明的不算） */
+function isFill(css: string | undefined): boolean {
+  if (!css) return false;
+  const v = css.trim().toLowerCase();
+  if (v === 'transparent' || v === 'none') return false;
+  const rgba = /^rgba?\(([^)]*)\)$/.exec(v);
+  if (rgba) {
+    const parts = rgba[1].split(/[\s,/]+/).filter(Boolean);
+    if (parts.length >= 4)
+      return (parts[3].endsWith('%') ? Number.parseFloat(parts[3]) / 100 : Number(parts[3])) >= 0.05;
+  }
+  if (/^#[0-9a-f]{8}$/.test(v)) return Number.parseInt(v.slice(7), 16) / 255 >= 0.05;
+  return true;
 }

@@ -42,7 +42,7 @@
 </script>
 <ul>
   <li>模糊在 1/8 解析度上做，再分成固定的幾個階段（從下往上），不管疊幾層視窗，花的時間都差不多（約 1 毫秒）。</li>
-  <li>網頁元件（<code>&lt;UIWeb&gt;</code>，iframe）不在畫布上，毛玻璃看不到網頁的內容；蓋在網頁上的玻璃改用不透明的底色。</li>
+  <li>網頁元件（<code>&lt;UIWeb&gt;</code>，iframe）不在畫布上，引擎看不到網頁的內容：毛玻璃模糊時用網頁元件的 <code>background</code> 代替網頁（給網頁元件和網頁一樣的底色），網頁旁邊、上面的毛玻璃連成一片、沒有接縫。沒有 <code>background</code> 的網頁元件改由瀏覽器模糊（CSS <code>backdrop-filter</code>），看得到模糊的網頁內容，但和旁邊的毛玻璃之間會有一條接縫。</li>
   <li>想全部關掉（例如「減少透明效果」的設定）：把每個元件的 <code>backdropBlur</code> 設成 <code>0</code>，引擎會停掉模糊的計算。</li>
 </ul>
 
