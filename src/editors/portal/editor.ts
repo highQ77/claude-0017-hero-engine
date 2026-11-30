@@ -27,7 +27,7 @@ interface ProjectList {
 /** 打包的狀態（tools/project-build.ts 的 BuildJob） */
 interface BuildJob {
   name: string;
-  target: 'web' | 'mac' | 'win' | 'android';
+  target: 'web' | 'mac' | 'win' | 'android' | 'ios';
   fullscreen: boolean;
   state: 'running' | 'done' | 'failed';
   step: string;
@@ -195,7 +195,7 @@ async function select(name: string, btn: HTMLButtonElement): Promise<void> {
 // ───────── 打包 ─────────
 
 const TARGET_LABEL = (job: Pick<BuildJob, 'target' | 'fullscreen'>) =>
-  `${{ web: '網頁版', mac: 'macOS App', win: 'Windows App', android: 'Android App' }[job.target]}${job.fullscreen ? '（全螢幕）' : ''}`;
+  `${{ web: '網頁版', mac: 'macOS App', win: 'Windows App', android: 'Android App', ios: 'iOS App' }[job.target]}${job.fullscreen ? '（全螢幕）' : ''}`;
 let menu: HTMLElement | null = null;
 
 function closeMenu(): void {
@@ -213,7 +213,7 @@ document.addEventListener('keydown', (e) => {
 });
 addEventListener('resize', closeMenu);
 
-/** 打包按鈕的選單：網頁版、macOS App（開發伺服器在 macOS 上時才有）、Windows App（macOS 上是跨平台編譯）、Android App */
+/** 打包按鈕的選單：網頁版、macOS App（開發伺服器在 macOS 上時才有）、Windows App（macOS 上是跨平台編譯）、Android App、iOS App（macOS 上才有） */
 function openBuildMenu(name: string, anchor: HTMLButtonElement): void {
   if (menu) return closeMenu();
   if (switching || building) return;
@@ -236,6 +236,16 @@ function openBuildMenu(name: string, anchor: HTMLButtonElement): void {
     },
     { label: 'Android App（全螢幕）', hint: '隱藏狀態列與導覽列', target: 'android', fullscreen: true },
   );
+  if (canBuildMac)
+    options.push(
+      {
+        label: 'iOS App',
+        hint: `dist/${name}/ios/（模擬器用 .app；有簽章設定時是 iPhone 用 .ipa）`,
+        target: 'ios',
+        fullscreen: false,
+      },
+      { label: 'iOS App（全螢幕）', hint: '隱藏狀態列', target: 'ios', fullscreen: true },
+    );
   const el = h('div', 'menu');
   el.setAttribute('role', 'menu');
   el.append(h('div', 'menu-title', `打包 ${name}`));

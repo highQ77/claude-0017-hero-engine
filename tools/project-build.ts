@@ -1,7 +1,7 @@
 /**
  * 入口頁的「打包」：在背景執行 node hero build（同一套檢查與輸出），回報目前的步驟與紀錄。
  *
- *   node hero.js build --web|--mac|--win|--android [-f]，環境變數 PROJECT=<專案>（不改 node hero select 的選擇）
+ *   node hero.js build --web|--mac|--win|--android|--ios [-f]，環境變數 PROJECT=<專案>（不改 node hero select 的選擇）
  *
  * 同一時間只打包一個專案。進度存在 globalThis：開發伺服器重新啟動（切換專案）時 vite.config.ts 會重新載入，
  * 這個檔案也會重新執行，放在模組裡的狀態會不見，但打包的子程序還在跑。
@@ -10,12 +10,12 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { ROOT } from './current-project.js';
 
-export type BuildTarget = 'web' | 'mac' | 'win' | 'android';
+export type BuildTarget = 'web' | 'mac' | 'win' | 'android' | 'ios';
 
 export interface BuildJob {
   name: string;
   target: BuildTarget;
-  /** App（macOS、Windows、Android）打開時就是全螢幕（-f） */
+  /** App（macOS、Windows、Android、iOS）打開時就是全螢幕（-f） */
   fullscreen: boolean;
   state: 'running' | 'done' | 'failed';
   /** 目前的步驟（node hero build 印出的「▶ …」） */
@@ -69,7 +69,7 @@ export function startBuild(
   };
   store.job = job;
   const args = [join(ROOT, 'hero.js'), 'build', `--${target}`, ...(job.fullscreen ? ['-f'] : [])];
-  const kind = { web: '網頁版', mac: 'macOS App', win: 'Windows App', android: 'Android App' }[target];
+  const kind = { web: '網頁版', mac: 'macOS App', win: 'Windows App', android: 'Android App', ios: 'iOS App' }[target];
   const label = `${name}（${kind}${job.fullscreen ? '，全螢幕' : ''}）`;
   logger.info(`\n▶ 打包 ${label}（入口頁）`);
   const child = spawn(process.execPath, args, {

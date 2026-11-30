@@ -6,11 +6,12 @@
  *   node hero select [專案名稱]   選擇要預覽、編譯的專案（不給名稱時列出所有專案）
  *   node hero remove <專案名稱>   刪除專案（projects/、dist/、.tauri/ 裡的這個專案；刪除前會要求輸入專案名稱確認）
  *   node hero dev                 預覽目前選擇的專案（開發伺服器；入口頁 /portal 可以切換、新增、匯入、刪除、打包專案；/doc 是使用手冊）
- *   node hero build [--web|--mac|--win] 檢查（格式、程式、型別、測試）後發佈目前選擇的專案：
+ *   node hero build [--web|--mac|--win|--android|--ios] 檢查（格式、程式、型別、測試）後發佈目前選擇的專案：
  *                                   --web（預設）網頁版 → dist/<專案名稱>/web/
  *                                   --mac         macOS App（Tauri）→ dist/<專案名稱>/mac/<專案名稱>.app
  *                                   --win         Windows App（Tauri）→ dist/<專案名稱>/win/（安裝程式與免安裝的 .exe）
  *                                   --android     Android App（Tauri）→ dist/<專案名稱>/android/（測試用 APK；有簽章設定時另有上架用 AAB）
+ *                                   --ios         iOS App（Tauri，只能在 macOS 上）→ dist/<專案名稱>/ios/（模擬器用 .app；有簽章設定時是 .ipa）
  *                                   -f            App 打開時就是全螢幕（-f 同 --fullscreen）
  *   node hero api                 產生引擎的 API 列表（tips/api.txt）
  *
@@ -176,29 +177,29 @@ function dev(args) {
   run('', VITE, args, { PROJECT: name });
 }
 
-/** 發佈的平台：--web（預設）、--mac、--win、--android */
-const BUILD_TARGETS = ['web', 'mac', 'win', 'android'];
+/** 發佈的平台：--web（預設）、--mac、--win、--android、--ios */
+const BUILD_TARGETS = ['web', 'mac', 'win', 'android', 'ios'];
 /** 平台的其他寫法 */
 const TARGET_ALIASES = { windows: 'win' };
 /** 還沒支援的平台（給清楚的說明，而不是當成 Vite 的參數） */
-const LATER_TARGETS = ['ios', 'linux'];
+const LATER_TARGETS = ['linux'];
 /** 桌面版選項：App 打開時就是全螢幕 */
 const FULLSCREEN_FLAGS = ['-f', '--fullscreen'];
 /** Windows 版的 Rust 目標（64 位元 Windows） */
 const WIN_TARGET = 'x86_64-pc-windows-msvc';
 
-const TARGET_NAMES = { web: '網頁版', mac: 'macOS App', win: 'Windows App', android: 'Android App' };
+const TARGET_NAMES = { web: '網頁版', mac: 'macOS App', win: 'Windows App', android: 'Android App', ios: 'iOS App' };
 
 function build(args) {
   const known = [...BUILD_TARGETS, ...Object.keys(TARGET_ALIASES), ...LATER_TARGETS];
   const flags = args.filter((a) => a.startsWith('--') && known.includes(a.slice(2)));
   const later = flags.map((a) => a.slice(2)).filter((t) => LATER_TARGETS.includes(t));
-  if (later.length) fail(`還不支援發佈到 ${later.join('、')}（目前可以用 --web、--mac、--win、--android）`);
+  if (later.length) fail(`還不支援發佈到 ${later.join('、')}（目前可以用 --web、--mac、--win、--android、--ios）`);
   const targets = flags.length ? [...new Set(flags.map((a) => TARGET_ALIASES[a.slice(2)] ?? a.slice(2)))] : ['web'];
   const fullscreen = args.some((a) => FULLSCREEN_FLAGS.includes(a));
   if (fullscreen && targets.every((t) => t === 'web'))
     fail(
-      '-f（全螢幕）只用在 App：node hero build --mac -f、--win -f、--android -f（網頁版請在遊戲裡用 Fullscreen API）',
+      '-f（全螢幕）只用在 App：node hero build --mac -f、--win -f、--android -f、--ios -f（網頁版請在遊戲裡用 Fullscreen API）',
     );
   const viteArgs = args.filter((a) => !flags.includes(a) && !FULLSCREEN_FLAGS.includes(a));
   const name = currentProject();
@@ -206,6 +207,7 @@ function build(args) {
   if (targets.includes('mac')) checkMacTools();
   if (targets.includes('win')) checkWinTools();
   if (targets.includes('android')) checkAndroidTools(name);
+  if (targets.includes('ios')) checkIosTools(name);
   const labels = targets.map((t) => `${TARGET_NAMES[t]}${t !== 'web' && fullscreen ? '，全螢幕' : ''}`);
   console.log(`▶ 發佈專案 ${name}（${labels.join('、')}）`);
   // 格式與程式檢查（Biome）：格式不符或有錯誤時停止；修正用 npm run fix
@@ -226,6 +228,12 @@ function build(args) {
     const { files, signed } = buildAndroid(name, webDir, { fullscreen });
     done.push(
       `Android App${full}：${files.map((f) => relative(ROOT, f)).join('、')}${signed ? '' : `（測試用：用除錯金鑰簽章，可以直接安裝到手機；要上架請見 ${ANDROID_SIGNING_FILE}）`}`,
+    );
+  }
+  if (targets.includes('ios')) {
+    const { file, signed, exportMethod } = buildIos(name, webDir, { fullscreen });
+    done.push(
+      `iOS App${full}：${relative(ROOT, file)}${signed ? `（${IOS_EXPORT_METHODS[exportMethod]}）` : `（模擬器用：xcrun simctl install booted ${relative(ROOT, file)}；要裝到 iPhone 或上架請見 ${IOS_SIGNING_FILE}）`}`,
     );
   }
   console.log(`\n✓ 發佈完成\n${done.map((d) => `    ${d}`).join('\n')}`);
@@ -349,11 +357,7 @@ function checkAndroidTools(name) {
 function readSigning(name) {
   const file = join(projectDir(name), ANDROID_SIGNING_FILE);
   if (!existsSync(file)) return null;
-  const props = {};
-  for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
-    const m = /^\s*([\w.]+)\s*[=:]\s*(.*?)\s*$/.exec(line);
-    if (m && !line.trim().startsWith('#')) props[m[1]] = m[2];
-  }
+  const props = readProperties(file);
   const need = ['storeFile', 'storePassword', 'keyAlias', 'keyPassword'];
   const lack = need.filter((k) => !props[k]);
   if (lack.length) fail(`${relative(ROOT, file)} 缺少：${lack.join('、')}`);
@@ -675,6 +679,203 @@ function buildAndroid(name, webDir, { fullscreen = false } = {}) {
   return { files, signed: !!signing };
 }
 
+// ───────── iOS ─────────
+
+/** iOS 的 Rust 目標：iPhone（64 位元 ARM） */
+const IOS_DEVICE_TARGET = 'aarch64-apple-ios';
+/** 模擬器的目標：Apple Silicon 的 Mac 是 ARM，Intel 的 Mac 是 x86_64 */
+const IOS_SIM =
+  process.arch === 'arm64'
+    ? { rust: 'aarch64-apple-ios-sim', tauri: 'aarch64-sim' }
+    : { rust: 'x86_64-apple-ios', tauri: 'x86_64' };
+/** 裝到 iPhone、上架用的簽章設定（放在專案資料夾；只有開發團隊 ID，沒有密碼） */
+const IOS_SIGNING_FILE = 'ios-signing.properties';
+/** Xcode 匯出 .ipa 的方式 */
+const IOS_EXPORT_METHODS = {
+  debugging: '開發測試用：可以裝到開發者帳號登記過的 iPhone',
+  'release-testing': 'TestFlight／Ad Hoc 測試用',
+  'app-store-connect': '上架用：上傳到 App Store Connect',
+};
+
+/** 讀 key=value 格式的設定檔（# 開頭是註解） */
+function readProperties(file) {
+  const props = {};
+  for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const m = /^\s*([\w.]+)\s*[=:]\s*(.*?)\s*$/.exec(line);
+    if (m && !line.trim().startsWith('#')) props[m[1]] = m[2];
+  }
+  return props;
+}
+
+/**
+ * 讀 iOS 的簽章設定（projects/<專案>/ios-signing.properties）：
+ *   developmentTeam=ABCDE12345      Apple 開發團隊 ID（10 個英數字，見 developer.apple.com 的「Membership」）
+ *   exportMethod=debugging          debugging（預設）、release-testing（TestFlight）、app-store-connect（上架）
+ * 也可以用環境變數 APPLE_DEVELOPMENT_TEAM 指定團隊（優先）。
+ * @returns 設定；沒有設定檔也沒有環境變數時 null
+ */
+function readIosSigning(name) {
+  const file = join(projectDir(name), IOS_SIGNING_FILE);
+  const props = existsSync(file) ? readProperties(file) : {};
+  const team = process.env.APPLE_DEVELOPMENT_TEAM || props.developmentTeam;
+  if (!team) {
+    if (existsSync(file)) fail(`${relative(ROOT, file)} 缺少 developmentTeam`);
+    return null;
+  }
+  if (!/^[A-Z0-9]{10}$/.test(team)) fail(`開發團隊 ID「${team}」格式不對：應該是 10 個大寫英文或數字`);
+  const exportMethod = props.exportMethod || 'debugging';
+  if (!IOS_EXPORT_METHODS[exportMethod])
+    fail(`${relative(ROOT, file)} 的 exportMethod 只能是 ${Object.keys(IOS_EXPORT_METHODS).join('、')}`);
+  return { developmentTeam: team, exportMethod };
+}
+
+/**
+ * iOS App 需要的工具：macOS、Xcode（完整版，不是 Command Line Tools）、rustup 加上 iOS 的目標、Tauri CLI、xcodegen
+ * @param name 專案名稱（檢查簽章設定）
+ */
+function checkIosTools(name) {
+  if (process.platform !== 'darwin') fail('--ios 只能在 macOS 上編譯（需要 Xcode）');
+  checkRustTools('--ios');
+  const signing = readIosSigning(name); // 設定有錯就先停下來
+  const missing = [];
+  if (!hasCommand('xcodebuild', ['-version'])) {
+    const dir = spawnSync('xcode-select', ['-p'], { encoding: 'utf8' }).stdout?.trim() ?? '';
+    missing.push(
+      existsSync('/Applications/Xcode.app') && dir.includes('CommandLineTools')
+        ? 'Xcode 已經安裝但沒有啟用：sudo xcode-select -s /Applications/Xcode.app/Contents/Developer'
+        : 'Xcode：從 App Store 安裝（https://apps.apple.com/app/xcode/id497799835），裝好後打開一次同意授權，再執行 sudo xcode-select -s /Applications/Xcode.app/Contents/Developer',
+    );
+  }
+  const sysroot = spawnSync('rustc', ['--print', 'sysroot'], { encoding: 'utf8' }).stdout?.trim() ?? '';
+  const rustTarget = signing ? IOS_DEVICE_TARGET : IOS_SIM.rust;
+  if (!sysroot || !existsSync(join(sysroot, 'lib', 'rustlib', rustTarget)))
+    missing.push(
+      `Rust 的 iOS 目標：rustup target add ${rustTarget}（Homebrew 的 Rust 不能加目標，要改用 rustup：brew uninstall rust && brew install rustup && rustup default stable）`,
+    );
+  if (!hasCommand('xcodegen', ['--version'])) missing.push('xcodegen（產生 Xcode 專案）：brew install xcodegen');
+  if (missing.length) fail(`編譯 iOS App 還缺：\n${missing.map((m) => `    - ${m}`).join('\n')}`);
+}
+
+/**
+ * Xcode 編譯時會回頭呼叫 Tauri CLI（ios xcode-script）：改成目前的 node 與 CLI 的絕對路徑
+ * （Tauri 記下的是 init 當時 node 的路徑——升級 node 後就不見了——和相對的 tauri，從 Xcode 專案的資料夾找不到）
+ * @returns 有沒有找到要改的地方
+ */
+function patchXcodeScript(file) {
+  if (!existsSync(file)) return false;
+  const s = readFileSync(file, 'utf8');
+  const quote = (p) => (/\s/.test(p) ? `'${p}'` : p);
+  const word = `(?:"[^"\\n]*"|'[^'\\n]*'|[^\\s"'\\\\]+)`;
+  const out = s.replace(
+    new RegExp(`${word}[ \\t]+${word}([ \\t]+(?:--[ \\t]+)?ios[ \\t]+xcode-script)`, 'g'),
+    (_m, rest) => `${quote(process.execPath)} ${quote(TAURI)}${rest}`,
+  );
+  if (out !== s) writeFileSync(file, out);
+  return out.includes(TAURI);
+}
+
+/**
+ * 用 Tauri 把網頁版包成 iOS App：
+ * - 沒有簽章設定：模擬器用的 .app（不需要 Apple 開發者帳號；xcrun simctl install booted 安裝到開著的模擬器）
+ * - 有簽章設定（projects/<專案>/ios-signing.properties 或 APPLE_DEVELOPMENT_TEAM）：iPhone 用的 .ipa
+ *   （exportMethod：debugging 裝到登記過的 iPhone、release-testing 給 TestFlight、app-store-connect 上架）
+ * 第一次會建立 Xcode 專案（.tauri/<專案>/src-tauri/gen/apple/）。
+ * CFBundleVersion 用目前的時間（分鐘），每次打包都比上一次大（App Store Connect 上傳的條件）。
+ * fullscreen：隱藏狀態列
+ * @returns 輸出的檔案、有沒有簽章、匯出方式
+ */
+function buildIos(name, webDir, { fullscreen = false } = {}) {
+  const signing = readIosSigning(name);
+  const work = prepareShell(name, webDir, {
+    fullscreen: false,
+    bundleTargets: [],
+    extra: {
+      iOS: {
+        minimumSystemVersion: '14.0',
+        bundleVersion: String(Math.floor(Date.now() / 60000) - 28_000_000),
+        ...(signing ? { developmentTeam: signing.developmentTeam } : {}),
+      },
+    },
+  });
+  const shell = join(work, 'src-tauri');
+  // 全螢幕：Tauri 編譯時會把 src-tauri/Info.ios.plist 合併進 App 的 Info.plist；不是全螢幕時拿掉
+  const plist = join(shell, 'Info.ios.plist');
+  if (fullscreen)
+    writeFileSync(
+      plist,
+      `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Hero Engine：全螢幕（node hero build --ios -f）隱藏狀態列 -->
+<plist version="1.0">
+<dict>
+  <key>UIStatusBarHidden</key>
+  <true/>
+  <key>UIViewControllerBasedStatusBarAppearance</key>
+  <false/>
+</dict>
+</plist>
+`,
+    );
+  else rmSync(plist, { force: true });
+  const env = { ...CARGO_ENV(), CI: 'true', ...(signing ? { APPLE_DEVELOPMENT_TEAM: signing.developmentTeam } : {}) };
+  const gen = join(shell, 'gen', 'apple');
+  if (!existsSync(join(gen, 'project.yml')))
+    run('建立 Xcode 專案（第一次）', TAURI, ['ios', 'init', '--ci', '--skip-targets-install'], env, work);
+  const xcodeproj = existsSync(gen) ? readdirSync(gen).find((f) => f.endsWith('.xcodeproj')) : undefined;
+  const scripts = [join(gen, 'project.yml'), ...(xcodeproj ? [join(gen, xcodeproj, 'project.pbxproj')] : [])];
+  if (!scripts.map(patchXcodeScript).some(Boolean))
+    console.warn(`⚠ 沒有在 ${relative(ROOT, gen)} 找到呼叫 Tauri 的編譯步驟，照 Tauri 產生的設定編譯`);
+  const outputs = join(gen, 'build');
+  rmSync(outputs, { recursive: true, force: true });
+  run(
+    `編譯 iOS App（${signing ? `iPhone 用 .ipa，${signing.exportMethod}` : '模擬器用 .app'}；第一次要下載、編譯 Rust 套件，可能要幾分鐘）`,
+    TAURI,
+    [
+      'ios',
+      'build',
+      '--target',
+      signing ? 'aarch64' : IOS_SIM.tauri,
+      ...(signing ? ['--export-method', signing.exportMethod] : []),
+    ],
+    env,
+    work,
+  );
+  const outDir = join(ROOT, 'dist', name, 'ios');
+  rmSync(outDir, { recursive: true, force: true });
+  mkdirSync(outDir, { recursive: true });
+  if (signing) {
+    const ipa = newestFile(outputs, '.ipa');
+    if (!ipa) fail(`編譯完成但找不到 .ipa（${relative(ROOT, outputs)}）`);
+    const out = join(outDir, `${name}.ipa`);
+    cpSync(ipa, out);
+    return { file: out, signed: true, exportMethod: signing.exportMethod };
+  }
+  const app = newestDir(outputs, '.app');
+  if (!app) fail(`編譯完成但找不到模擬器用的 .app（${relative(ROOT, outputs)}）`);
+  const out = join(outDir, `${name}-simulator.app`);
+  cpSync(app, out, { recursive: true, verbatimSymlinks: true });
+  return { file: out, signed: false };
+}
+
+/** 資料夾裡（含子資料夾）名稱結尾符合、最新的資料夾（例如 .app）；找到的不再往裡面找 */
+function newestDir(dir, ext) {
+  let best = null;
+  const walk = (d) => {
+    if (!existsSync(d)) return;
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (!e.isDirectory()) continue;
+      const p = join(d, e.name);
+      if (!e.name.endsWith(ext)) walk(p);
+      else {
+        const t = statSync(p).mtimeMs;
+        if (!best || t > best.t) best = { p, t };
+      }
+    }
+  };
+  walk(dir);
+  return best?.p ?? null;
+}
+
 /** API 列表：從原始碼整理引擎所有可用的 API，寫到 tips/api.txt */
 function api() {
   const script = join(ROOT, 'tools', 'gen-api.mjs');
@@ -696,6 +897,8 @@ function help() {
   node hero build --win -f      同上，App 打開時就是全螢幕
   node hero build --android     發佈 Android App（Tauri；需要 rustup、Android Studio 的 SDK 與 NDK）→ dist/<專案名稱>/android/
   node hero build --android -f  同上，隱藏狀態列與導覽列
+  node hero build --ios         發佈 iOS App（Tauri；需要 macOS、Xcode、rustup、xcodegen）→ dist/<專案名稱>/ios/
+  node hero build --ios -f      同上，隱藏狀態列
   node hero api                 產生引擎的 API 列表（tips/api.txt）
 
 目前選擇：${selectedProject()}${existsSync(SELECTION_FILE) ? '' : `（預設 ${DEFAULT_PROJECT}）`}`);

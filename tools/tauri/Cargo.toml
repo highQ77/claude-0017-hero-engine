@@ -1,10 +1,10 @@
-# Hero Engine 遊戲的桌面版、手機版外殼（node hero build --mac／--win／--android 會複製到 .tauri/<專案>/src-tauri/ 再編譯）
+# Hero Engine 遊戲的桌面版、手機版外殼（node hero build --mac／--win／--android／--ios 會複製到 .tauri/<專案>/src-tauri/ 再編譯）
 [package]
 name = "hero-game"
 version = "0.1.0"
 edition = "2021"
 
-# 手機版（Android）要把程式編成函式庫，由 Android 的 App 載入；桌面版的 main.rs 也呼叫同一個 run()
+# 手機版（Android、iOS）要把程式編成函式庫，由手機的 App 載入；桌面版的 main.rs 也呼叫同一個 run()
 [lib]
 name = "hero_game_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]

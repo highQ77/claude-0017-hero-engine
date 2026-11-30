@@ -215,12 +215,15 @@ function projectSwitchPlugin(root: string): Plugin {
               };
               if (typeof name !== 'string' || !listProjects().includes(name))
                 return sendJson(res, 400, { error: `找不到專案「${name}」` });
-              if (!['web', 'mac', 'win', 'android'].includes(String(target)))
+              if (!['web', 'mac', 'win', 'android', 'ios'].includes(String(target)))
                 return sendJson(res, 400, {
-                  error: '要打包成 web（網頁版）、mac（macOS App）、win（Windows App）或 android（Android App）',
+                  error:
+                    '要打包成 web（網頁版）、mac（macOS App）、win（Windows App）、android（Android App）或 ios（iOS App）',
                 });
               if (target === 'mac' && process.platform !== 'darwin')
                 return sendJson(res, 400, { error: 'macOS App 只能在 macOS 上打包' });
+              if (target === 'ios' && process.platform !== 'darwin')
+                return sendJson(res, 400, { error: 'iOS App 只能在 macOS 上打包' });
               const job = startBuild(name, target as BuildTarget, !!fullscreen, server.config.logger);
               return sendJson(res, 200, { job });
             }

@@ -1,6 +1,6 @@
 <!-- group: 進階 -->
 <h1>打包發佈與常見問題</h1>
-<p class="lead">把遊戲打包成靜態網站，放到網頁伺服器（GitHub Pages、Netlify、自己的主機）就能玩；也可以包成 macOS App、Windows App、Android App。</p>
+<p class="lead">把遊戲打包成靜態網站，放到網頁伺服器（GitHub Pages、Netlify、自己的主機）就能玩；也可以包成 macOS App、Windows App、Android App、iOS App。</p>
 
 <h2>打包</h2>
 <script type="text/plain" class="example" data-lang="sh" data-readonly data-title="打包">
@@ -13,11 +13,13 @@ node hero build --win                 # Windows App：dist/my-game/win/（安裝
 node hero build --win -f              # 同上，App 打開時就是全螢幕
 node hero build --android             # Android App：dist/my-game/android/（測試用 APK；有簽章設定時另有上架用 AAB）
 node hero build --android -f          # 同上，隱藏狀態列與導覽列
+node hero build --ios                 # iOS App：dist/my-game/ios/（模擬器用 .app；有簽章設定時是 iPhone 用 .ipa；只能在 macOS 上）
+node hero build --ios -f              # 同上，隱藏狀態列
 
 PROJECT=my-game npx vite build        # 只打包（跳過檢查和測試）
 PROJECT=my-game npx vite preview --outDir dist/my-game/web   # 在本機預覽打包結果
 </script>
-<p>開發伺服器開著時，也可以在入口頁 <code>/portal</code> 按專案右邊的方塊圖示打包：選網頁版、macOS App、Windows App、Android App（各有全螢幕的版本），效果和 <code>node hero build</code> 一樣（同樣先檢查再打包），但不會切換目前的專案。同一時間只能打包一個專案；打包中的專案不能刪除。</p>
+<p>開發伺服器開著時，也可以在入口頁 <code>/portal</code> 按專案右邊的方塊圖示打包：選網頁版、macOS App、Windows App、Android App、iOS App（各有全螢幕的版本；macOS App 與 iOS App 只有開發伺服器在 macOS 上時才有），效果和 <code>node hero build</code> 一樣（同樣先檢查再打包），但不會切換目前的專案。同一時間只能打包一個專案；打包中的專案不能刪除。</p>
 <p>打包時：</p>
 <ul>
   <li>只會打包遊戲頁面，UI 編輯器等開發工具不會包含在內。</li>
@@ -89,6 +91,34 @@ EOF
   <li><strong>全螢幕</strong>：加上 <code>-f</code> 時隱藏狀態列與導覽列，內容延伸到瀏海；從螢幕邊緣滑動會暫時出現。</li>
   <li><strong>第一次比較久</strong>：會在 <code>.tauri/專案名稱/src-tauri/gen/android/</code> 建立 Android 專案，並下載 Gradle 與 Android 套件。要調整 Android 的設定（例如固定橫向）可以改那裡的 <code>AndroidManifest.xml</code>，之後打包會沿用（刪掉 <code>.tauri/</code> 會重新產生）。</li>
   <li><strong>WebGPU</strong>：Android 12 以上、WebView 121 以上的手機才有，沒有時引擎自動改用 WebGL2。</li>
+</ul>
+
+<h2>iOS App（Tauri）</h2>
+<p><code>node hero build --ios</code> 把網頁版包成 iOS App，輸出到 <code>dist/專案名稱/ios/</code>，只能在 macOS 上編譯。App 用 iPhone 的 WKWebView（Safari 的網頁引擎）執行遊戲，檔案從 App 裡面讀取，不需要網路。</p>
+<ul>
+  <li><strong>需要</strong>：
+    <ul>
+      <li>完整的 <a href="https://apps.apple.com/app/xcode/id497799835" target="_blank" rel="noopener">Xcode</a>（只有 Command Line Tools 不夠），裝好後打開一次同意授權，再執行 <code>sudo xcode-select -s /Applications/Xcode.app/Contents/Developer</code>。</li>
+      <li>用 rustup 管理的 Rust，加上 iOS 目標：模擬器用 <code>rustup target add aarch64-apple-ios-sim</code>（Intel 的 Mac 是 <code>x86_64-apple-ios</code>），iPhone 用 <code>rustup target add aarch64-apple-ios</code>。</li>
+      <li>xcodegen（產生 Xcode 專案）：<code>brew install xcodegen</code>。</li>
+      <li><code>node hero build --ios</code> 會檢查並列出缺少的項目。</li>
+    </ul>
+  </li>
+  <li><strong>模擬器用</strong>（沒有簽章設定時）：<code>專案名稱-simulator.app</code>，不需要 Apple 開發者帳號。打開模擬器（<code>open -a Simulator</code>）後執行 <code>xcrun simctl install booted dist/專案名稱/ios/專案名稱-simulator.app</code>，再點模擬器裡的圖示。</li>
+  <li><strong>iPhone 用與上架</strong>：在專案資料夾放 <code>ios-signing.properties</code>，寫上 Apple 開發團隊 ID（在 developer.apple.com 的「Membership」可以看到；Xcode 要先登入同一個帳號），之後就會輸出 <code>專案名稱.ipa</code>。這個檔案只有團隊 ID，沒有密碼；也可以改用環境變數 <code>APPLE_DEVELOPMENT_TEAM</code>：
+<script type="text/plain" class="example" data-lang="sh" data-readonly data-title="iOS 的簽章設定">
+cd projects/my-game
+cat > ios-signing.properties <<'EOF'
+developmentTeam=ABCDE12345
+# debugging（預設，裝到登記過的 iPhone）、release-testing（TestFlight）、app-store-connect（上架）
+exportMethod=debugging
+EOF
+</script>
+  </li>
+  <li><strong>版本號</strong>：CFBundleVersion 用打包的時間自動產生，每次打包都比上一次大（App Store Connect 的規定）；顯示的版本是引擎 <code>package.json</code> 的版本。Bundle ID 是 <code>com.heroengine.專案名稱</code>，最低支援 iOS 14。</li>
+  <li><strong>全螢幕</strong>：加上 <code>-f</code> 時隱藏狀態列。</li>
+  <li><strong>第一次比較久</strong>：會在 <code>.tauri/專案名稱/src-tauri/gen/apple/</code> 建立 Xcode 專案。要調整 iOS 的設定（例如固定橫向）可以改那裡的 <code>Info.plist</code>，之後打包會沿用（刪掉 <code>.tauri/</code> 會重新產生）。</li>
+  <li><strong>WebGPU</strong>：iOS 26 以上的 Safari 才有，沒有時引擎自動改用 WebGL2。</li>
 </ul>
 
 <h2>引擎的模組結構</h2>

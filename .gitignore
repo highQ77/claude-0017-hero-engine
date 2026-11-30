@@ -13,7 +13,7 @@ doc/.check/
 doc/.check-api/
 doc/.check-chrome/
 
-# App 的外殼與 Rust 編譯結果（node hero build --mac／--win／--android）
+# App 的外殼與 Rust 編譯結果（node hero build --mac／--win／--android／--ios）
 .tauri/
 
 # Android 上架用的簽章設定與金鑰（不能進版本控制）

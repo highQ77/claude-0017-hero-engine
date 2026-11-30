@@ -2,7 +2,7 @@
 
 HERO 遊戲引擎 = Threejs 繪圖引擎 x Claude 引擎實作 x William77 組織與規劃
 
-以 TypeScript 撰寫、建立在 [three.js](https://threejs.org/) 之上的網頁 3D 遊戲引擎，用 WebGPU 繪製（瀏覽器不支援時自動改用 WebGL2），自訂著色器與後製特效用 TSL 節點。採用 ECS（實體、元件、系統）架構，功能以外掛形式組合，內建場景、介面、著色器與音效編輯器，遊戲可以發佈成網頁版、macOS App、Windows App 或 Android App。
+以 TypeScript 撰寫、建立在 [three.js](https://threejs.org/) 之上的網頁 3D 遊戲引擎，用 WebGPU 繪製（瀏覽器不支援時自動改用 WebGL2），自訂著色器與後製特效用 TSL 節點。採用 ECS（實體、元件、系統）架構，功能以外掛形式組合，內建場景、介面、著色器與音效編輯器，遊戲可以發佈成網頁版、macOS App、Windows App、Android App 或 iOS App。
 
 **免費開源**：採用 [MIT 授權](LICENSE)，可以自由使用、修改、散布，也可以用來製作商業遊戲。
 
@@ -41,6 +41,7 @@ HERO 遊戲引擎 = Threejs 繪圖引擎 x Claude 引擎實作 x William77 組�
 - Node.js（建議 v20 以上）
 - 發佈 macOS App 時另外需要 macOS 與 [Rust](https://rustup.rs)
 - 發佈 Android App 時需要 rustup（加上 `aarch64-linux-android` 目標）與 Android Studio 的 SDK、NDK
+- 發佈 iOS App 時需要 macOS、Xcode、rustup（加上 iOS 目標）與 xcodegen（見使用手冊「打包發佈」）
 - 發佈 Windows App 時需要 Rust；在 macOS 上跨平台編譯另外需要 rustup 的 Windows 目標、cargo-xwin、lld、NSIS（見使用手冊「打包發佈」）
 
 ## 快速開始
@@ -69,7 +70,7 @@ node hero create <專案名稱>   # 建立空專案 projects/<專案名稱>/
 node hero select [專案名稱]   # 選擇要預覽、編譯的專案（不給名稱時列出所有專案）
 node hero remove <專案名稱>   # 刪除專案（需輸入名稱確認，無法復原）
 node hero dev                 # 預覽目前選擇的專案
-node hero build [--web|--mac|--win|--android] # 檢查後發佈：網頁版（預設）、macOS App、Windows App、Android App（加 -f：打開時全螢幕）
+node hero build [--web|--mac|--win|--android|--ios] # 檢查後發佈：網頁版（預設）、macOS App、Windows App、Android App、iOS App（加 -f：打開時全螢幕）
 node hero api                 # 產生引擎的 API 列表（tips/api.txt）
 ```
 
@@ -90,6 +91,8 @@ node hero api                 # 產生引擎的 API 列表（tips/api.txt）
 | `--win -f`      | 同上，App 打開時就是全螢幕（Alt+F4 關閉）                                                                 |
 | `--android`     | `dist/<專案名稱>/android/`：測試用 APK；專案有 `android-signing.properties` 時輸出上架用 AAB 與 APK        |
 | `--android -f`  | 同上，隱藏狀態列與導覽列                                                                                  |
+| `--ios`         | `dist/<專案名稱>/ios/`：模擬器用 `<專案名稱>-simulator.app`；專案有 `ios-signing.properties` 時是 iPhone 用的 `<專案名稱>.ipa` |
+| `--ios -f`      | 同上，隱藏狀態列                                                                                          |
 
 App 的圖示：專案目錄放 `icon.png`（建議 1024×1024）就會使用，否則用引擎預設圖示。
 
