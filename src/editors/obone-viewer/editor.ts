@@ -323,6 +323,7 @@ function onPlayerReady(player: OBonePlayer): void {
 
 /** 狀態機的輸入：bool 勾選、number 滑桿、trigger 按鈕（同時設定所有畫面） */
 function renderInputs(): void {
+  updateUsage(); // 範例程式用目前狀態機的輸入
   const sm = mainEl()?.player?.stateMachine;
   inputsEl.replaceChildren();
   if (!sm) {
@@ -407,6 +408,48 @@ function showMessage(which: ViewKey, text: string | null, error = false): void {
   m.classList.toggle('error', error);
 }
 
+/** 「切換動作」的範例程式：依目前檔案的狀態機輸入、動畫名稱產生 */
+function switchingCode(): string {
+  const player = mainEl()?.player;
+  const lines: string[] = [];
+  lines.push('// 切換動作（hero 是 2D 介面的 <UIOpenBone id="hero">；3D 面板裡的換成 hero3d）');
+  lines.push(`const hero = ui.require<UIOpenBone>('hero');`);
+  lines.push('const player = await hero.whenReady(); // 檔案載入完成後才有播放器');
+  // 輸入取自檔案裡的狀態機（播單一動畫時也列出來）
+  const smName = player?.stateMachine?.name ?? player?.stateMachineNames[0] ?? null;
+  const inputs = player?.doc.stateMachines.find((m) => m.name === smName)?.inputs ?? [];
+  if (smName) {
+    lines.push('', `// 狀態機「${smName}」：設定輸入，由狀態機決定播哪個動作`);
+    for (const i of inputs) {
+      if (i.type === 'bool') lines.push(`player.setInput('${i.name}', true); // bool`);
+      else if (i.type === 'number') lines.push(`player.setInput('${i.name}', 0.5); // number`);
+      else lines.push(`player.fireTrigger('${i.name}'); // trigger：觸發一次`);
+    }
+    if (inputs.length)
+      lines.push(`console.log(player.stateMachine?.input('${inputs[0].name}'), player.stateMachine?.stateNames);`);
+  }
+  const anims = player?.animationNames ?? [];
+  if (anims.length) {
+    const a = anims[anims.length > 2 ? 2 : anims.length - 1];
+    lines.push('', `// 直接播一段動畫（不用狀態機）：${anims.join('、')}`);
+    lines.push(`player.play('${a}', false); // 第二個參數：是否循環`);
+    if (smName) lines.push(`player.useStateMachine('${smName}'); // 回到狀態機`);
+    lines.push('player.restart(); // 從頭播放');
+    lines.push('', '// 也可以用屬性切換（XML 也一樣）');
+    lines.push(`hero.set('animation', '${anims[Math.min(1, anims.length - 1)]}');`);
+    if (smName) lines.push(`hero.set('animation', null); // 拿掉 animation：回到狀態機`);
+  }
+  const ev = player?.doc.events[0];
+  if (ev) {
+    lines.push('', '// 動畫事件（腳步聲、落地…）');
+    lines.push(`hero.on('animationEvent', (e) => {`);
+    lines.push('  const ev = e.value as OBoneFiredEvent;');
+    lines.push(`  if (ev.name === '${ev.name}') console.log(ev.name, ev.string);`);
+    lines.push('});');
+  }
+  return lines.join('\n');
+}
+
 function updateUsage(): void {
   const [kind, ...rest] = state.play.split(':');
   const name = rest.join(':');
@@ -415,16 +458,16 @@ function updateUsage(): void {
   usageEl.textContent =
     `// main.ts（一次）\n` +
     `import { OpenBonePlugin, registerUIOpenBone } from '@engine/openbone';\n` +
+    `import type { OBoneFiredEvent, UIOpenBone } from '@engine/openbone';\n` +
     `registerUIOpenBone();\n` +
     `engine.use(new OpenBonePlugin()); // layer 不是 ui 時要裝\n\n` +
     `<!-- 2D 介面 XML -->\n` +
-    `<UIOpenBone src="${src}"${attr}\n` +
+    `<UIOpenBone id="hero" src="${src}"${attr}\n` +
     `  layer="belowUI" width="240" height="240"/>\n` +
     `<!-- layer：ui（預設）、aboveUI、belowUI、belowScene -->\n\n` +
     `// 3D 場景裡的 UI3D（3D 介面面板；要裝 UI3DPlugin）\n` +
     `import { Transform } from '@engine/scene';\n` +
     `import { UIPanel3D } from '@engine/ui3d';\n` +
-    `import type { UIOpenBone } from '@engine/openbone';\n` +
     `const panel = world.spawn(\n` +
     `  Transform.at(0, 1.2, 0),\n` +
     `  UIPanel3D.with({\n` +
@@ -435,9 +478,10 @@ function updateUsage(): void {
     `    worldWidth: 2.4, // 面板在世界裡的寬（公尺）\n` +
     `  }),\n` +
     `);\n` +
-    `// 面板載入完成後（status === 'ready'）取得播放器\n` +
-    `const hero = world.get(panel, UIPanel3D)?.ui?.get<UIOpenBone>('hero');\n` +
-    `hero?.whenReady().then((player) => player.setInput('walk', true));`;
+    `// 面板載入完成後（status === 'ready'）取得面板裡的元件\n` +
+    `const hero3d = world.get(panel, UIPanel3D)?.ui?.get<UIOpenBone>('hero');\n\n` +
+    switchingCode();
+  syncUsageFull();
 }
 
 /** 每幀：狀態文字、輸入面板 */
@@ -610,16 +654,50 @@ webglBtn.addEventListener('click', () => {
   logLine('log', OBoneRenderer.forceWebGL ? '改用 WebGL2 繪製' : '改回自動（支援 WebGPU 時用 WebGPU）');
 });
 $('clearBtn').addEventListener('click', () => eventsEl.replaceChildren());
-$('copyBtn').addEventListener('click', async () => {
+async function copyUsage(): Promise<void> {
   try {
     await navigator.clipboard.writeText(usageEl.textContent ?? '');
     logLine('log', '已複製使用方式');
   } catch {
     logLine('err', '無法寫入剪貼簿');
   }
+}
+$('copyBtn').addEventListener('click', () => void copyUsage());
+
+// 「在遊戲裡使用」的滿版檢視
+const usageFull = $('usageFull');
+const usageFullCode = $('usageFullCode');
+/** 開著滿版檢視時，範例程式更新（換檔案、換動作）也跟著更新 */
+function syncUsageFull(): void {
+  if (!usageFull.hidden) usageFullCode.textContent = usageEl.textContent;
+}
+function openUsageFull(): void {
+  usageFull.hidden = false;
+  syncUsageFull();
+  usageFullCode.scrollTop = 0;
+  $('usageFullClose').focus();
+}
+function closeUsageFull(): void {
+  usageFull.hidden = true;
+  $('usageFullBtn').focus();
+}
+$('usageFullBtn').addEventListener('click', openUsageFull);
+$('usageFullClose').addEventListener('click', closeUsageFull);
+$('usageFullCopy').addEventListener('click', () => void copyUsage());
+// 點外面的暗色區域關閉
+usageFull.addEventListener('click', (e) => {
+  if (e.target === usageFull) closeUsageFull();
 });
 
 addEventListener('keydown', (e) => {
+  // 滿版檢視開著時：Esc 關閉，其他快速鍵（空白鍵暫停…）不作用
+  if (!usageFull.hidden) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeUsageFull();
+    }
+    return;
+  }
   const t = e.target as HTMLElement;
   if (/INPUT|TEXTAREA|SELECT/.test(t.tagName) || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === ' ') {

@@ -58,6 +58,14 @@
       /* 程式碼太長時換行（右邊的面板很窄，不要左右捲動） */
       .usage { margin: 0; max-height: 300px; overflow: auto; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--field); border: 1px solid var(--line);
         font: 11px/1.55 var(--mono); color: var(--accent-hi); white-space: pre-wrap; overflow-wrap: anywhere; }
+      /* 滿版檢視：蓋住整個頁面，程式碼不換行、放大字級 */
+      .usage-full { position: fixed; inset: 0; z-index: 1000; display: grid; padding: 28px; background: rgba(8, 10, 7, 0.72);
+        backdrop-filter: blur(3px); }
+      .usage-full-box { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border: 1px solid var(--line-hi);
+        border-radius: var(--radius); box-shadow: var(--shadow-lg); overflow: hidden; }
+      .usage-full-box .panel-head button { font-size: 12px; padding: 4px 12px; }
+      .usage-full-code { flex: 1; min-height: 0; margin: 0; overflow: auto; padding: 16px 22px; background: var(--field);
+        font: 13px/1.65 var(--mono); color: var(--accent-hi); white-space: pre; tab-size: 2; }
       body.dragging main { outline: 2px dashed var(--accent); outline-offset: -6px; }
     </style>
   </head>
@@ -161,7 +169,11 @@
           <div class="panel-body"><dl id="info"></dl></div>
         </div>
         <div class="section">
-          <div class="panel-head"><span class="title">在遊戲裡使用</span></div>
+          <div class="panel-head">
+            <span class="title">在遊戲裡使用</span>
+            <span class="spacer"></span>
+            <button id="usageFullBtn" class="ghost" title="滿版檢視範例程式（Esc 關閉）">⤢ 滿版檢視</button>
+          </div>
           <div class="panel-body"><pre id="usage" class="usage"></pre></div>
         </div>
         <div class="events-section">
@@ -174,6 +186,18 @@
         </div>
       </aside>
     </main>
+    <!-- 「在遊戲裡使用」的滿版檢視 -->
+    <div id="usageFull" class="usage-full" hidden role="dialog" aria-modal="true" aria-labelledby="usageFullTitle">
+      <div class="usage-full-box">
+        <div class="panel-head">
+          <span id="usageFullTitle" class="title">在遊戲裡使用</span>
+          <span class="spacer"></span>
+          <button id="usageFullCopy" class="ghost" title="複製範例程式">複製程式碼</button>
+          <button id="usageFullClose" title="關閉（Esc）">關閉</button>
+        </div>
+        <pre id="usageFullCode" class="usage-full-code"></pre>
+      </div>
+    </div>
     <script type="module" src="./editor.ts"></script>
   </body>
 </html>
