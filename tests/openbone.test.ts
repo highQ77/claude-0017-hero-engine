@@ -171,3 +171,71 @@ describe('OBoneStateMachine', () => {
     expect(sm.pointer('click', 300, 300)).toBe(false);
   });
 });
+
+describe('UIOpenBone', () => {
+  /** 假的播放器：記錄切換動作的呼叫（不需要 GPU） */
+  function fakePlayer() {
+    const calls: string[] = [];
+    const p = {
+      speed: 1,
+      paused: false,
+      fit: 'contain',
+      showBones: false,
+      showHitAreas: false,
+      background: null as string | null,
+      audio: { muted: false },
+      doc: { background: null },
+      track: null as { anim: { name: string; id: string }; loop: boolean } | null,
+      stateMachine: { name: 'character', data: { id: 'sm1' } } as { name: string; data: { id: string } } | null,
+      stateMachineNames: ['character'],
+      animationNames: ['idle', 'walk', 'jump'],
+      play(name: string, loop = true) {
+        calls.push(`play ${name}`);
+        p.track = { anim: { name, id: name }, loop };
+        p.stateMachine = null;
+        return true;
+      },
+      useStateMachine(name: string) {
+        calls.push(`sm ${name}`);
+        p.track = null;
+        p.stateMachine = { name, data: { id: name } };
+        return true;
+      },
+      update() {},
+      render() {},
+      dispose() {},
+    };
+    return { p, calls };
+  }
+
+  test('程式直接切換的動作，重新排版時不會被屬性換回去；屬性改了才切換', async () => {
+    const { registerUIOpenBone } = await import('../src/openbone/UIOpenBone');
+    const { UI2D, measure } = await import('../src/ui2d');
+    registerUIOpenBone();
+    const ui = await UI2D.create({ container: null, width: 300, height: 300, measure: measure.fixed(0.5) });
+    ui.loadString('<UI><UIOpenBone id="ob" stateMachine="character"/></UI>');
+    const el = ui.require<import('../src/openbone/UIOpenBone').UIOpenBone>('ob');
+    const { p, calls } = fakePlayer();
+    el.player = p as unknown as NonNullable<typeof el.player>;
+    // 第一次套用屬性：已經在播 character，不用切換
+    el.set('speed', 1);
+    ui.layout();
+    expect(calls).toEqual([]);
+    // 程式直接播 jump，之後改了別的屬性（重新排版）：維持 jump
+    p.play('jump', false);
+    el.set('speed', 2);
+    ui.layout();
+    expect(p.track?.anim.name).toBe('jump');
+    expect(p.speed).toBe(2);
+    // animation 屬性改了：切換
+    el.set('animation', 'walk');
+    ui.layout();
+    expect(p.track?.anim.name).toBe('walk');
+    // 拿掉 animation：回到狀態機
+    el.set('animation', null);
+    ui.layout();
+    expect(p.stateMachine?.name).toBe('character');
+    expect(calls).toEqual(['play jump', 'play walk', 'sm character']);
+    ui.destroy();
+  });
+});

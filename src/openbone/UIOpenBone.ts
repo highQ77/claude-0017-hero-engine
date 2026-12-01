@@ -55,6 +55,8 @@ export class UIOpenBone extends UIElement {
   /** 載入錯誤訊息 */
   error: string | null = null;
   private loadingSrc = '';
+  /** 已經套用到播放器的 animation／stateMachine／loop 屬性（改了才切換） */
+  private appliedPlay = '';
   private loadId = 0;
   private ticking = false;
   private readyWaiters: ((p: OBonePlayer) => void)[] = [];
@@ -119,8 +121,16 @@ export class UIOpenBone extends UIElement {
     p.showHitAreas = bool(a.showHitAreas, false);
     p.audio.muted = bool(a.muted, false);
     p.background = a.stageBackground !== undefined ? a.stageBackground || null : (p.doc.background ?? null);
-    // animation／stateMachine 屬性和正在播的不同：切換（相同時什麼都不做，所以每次排版都可以呼叫）
+    // animation／stateMachine／loop 屬性改了才切換：程式直接呼叫 player.play、useStateMachine 換的動作，
+    // 之後重新排版時不會被屬性換回去
     const loop = bool(a.loop, true);
+    const key = `${a.animation ?? ''}|${a.stateMachine ?? ''}|${loop}`;
+    if (key === this.appliedPlay) {
+      this.startTicking();
+      this.invalidate();
+      return;
+    }
+    this.appliedPlay = key;
     if (a.animation) {
       const t = p.track;
       if (!t || (t.anim.name !== a.animation && t.anim.id !== a.animation) || t.loop !== loop)
@@ -142,6 +152,7 @@ export class UIOpenBone extends UIElement {
     this.player?.dispose();
     this.player = null;
     this.error = null;
+    this.appliedPlay = '';
     if (!src) return;
     const a = this.attrs;
     OBonePlayer.load(src, {
