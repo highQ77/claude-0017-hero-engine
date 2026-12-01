@@ -13,5 +13,7 @@ export default defineConfig({
       { find: '@engine', replacement: src },
     ],
   },
+  // OpenBone 骨骼動畫檔是素材（和開發伺服器一樣）
+  assetsInclude: ['**/*.obonb', '**/*.obon'],
   test: { include: ['tests/**/*.test.ts'] },
 });

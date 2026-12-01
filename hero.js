@@ -190,6 +190,7 @@ function dev(args) {
   console.log('    /se-editor      音效編輯器');
   console.log('    /p-editor       粒子編輯器');
   console.log('    /bt-editor      行為樹編輯器（AI）');
+  console.log('    /obone-viewer   OpenBone 骨骼動畫預覽器（.obonb，UI2D／UI3D）');
   console.log('    /doc            使用手冊與 API 參考');
   run('', VITE, args, { PROJECT: name });
 }

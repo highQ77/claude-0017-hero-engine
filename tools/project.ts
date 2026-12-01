@@ -37,7 +37,16 @@ import { uiFilesPlugin } from './ui-files-plugin';
 export const ENGINE_ROOT = resolve(__dirname, '..');
 const ENGINE_SRC = join(ENGINE_ROOT, 'src');
 /** 開發時提供的編輯器：網址 /<名稱>.html，頁面是 src/editors/<名稱>/index.html */
-const EDITORS = ['ui-editor', 's3d-editor', 'shader-editor', 'se-editor', 'p-editor', 'bt-editor', 'portal'] as const;
+const EDITORS = [
+  'ui-editor',
+  's3d-editor',
+  'shader-editor',
+  'se-editor',
+  'p-editor',
+  'bt-editor',
+  'obone-viewer',
+  'portal',
+] as const;
 const editorHtmlPath = (name: string) => join(ENGINE_SRC, 'editors', name, 'index.html');
 /** transformIndexHtml 放進頁面的 Vite 用戶端（熱更新、伺服器重新啟動時整頁重新整理） */
 const VITE_CLIENT = /<script type="module" src="\/@vite\/client"><\/script>\s*/;
@@ -55,6 +64,8 @@ export function defineProject(projectDir: string): UserConfig {
     // 預先打包套件的快取：每個專案一份。Vite 的快取和專案資料夾綁在一起，共用一份時每次切換專案都要整個重新打包，
     // 重新打包到一半時伺服器又重新啟動（切換專案、改 tools/）會留下壞掉的快取（入口頁變成空白）
     cacheDir: join(ENGINE_ROOT, 'node_modules', '.vite', 'projects', basename(root)),
+    // OpenBone 骨骼動畫檔是素材：import url from './hero.obonb?url' 會打包進 assets/
+    assetsInclude: ['**/*.obonb', '**/*.obon'],
     // '@engine' 是總入口（src/index.ts），'@engine/模組' 是各模組
     resolve: {
       alias: [

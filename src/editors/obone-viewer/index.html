@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Hero Engine OpenBone 預覽器</title>
+    <!-- editor-theme -->
+    <style>
+      /* 共用的色票、按鈕、輸入框、面板標題在 shared/theme.css（開發伺服器放在上面）；這裡只放預覽器自己的 */
+      header { display: flex; flex-direction: column; padding: 7px 14px; }
+      header .doc-name { flex-shrink: 1; min-width: 80px; }
+      #playSelect { min-width: 170px; }
+      #pauseBtn { min-width: 76px; }
+
+            /* 五個畫面：上排三個（2D 介面的三層）、下排兩個（3D 場景裡的 UI3D、3D 場景下層）＋右邊的面板 */
+      main { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)) 300px; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); min-height: 0; }
+      main > .viewport { grid-column: span 2; }
+      main > .viewport:nth-of-type(n + 4) { grid-column: span 3; }
+      main > aside.right { grid-column: 7; grid-row: 1 / span 2; }
+
+      /* ───────── 兩個預覽畫面 ───────── */
+      .viewport { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+      .viewport .panel-head { background: var(--panel); }
+      .viewport .panel-head { min-height: 34px; padding-top: 4px; padding-bottom: 4px; }
+      .viewport .panel-head .hint { color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .stage { position: relative; flex: 1; min-height: 0; background: var(--bg); }
+      .stage canvas { display: block; }
+      .overlay { position: absolute; left: 12px; bottom: 10px; color: var(--muted); font: 11.5px var(--mono); pointer-events: none;
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6); white-space: pre; }
+      .message { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; color: var(--text2);
+        background: var(--bg); }
+      .message.error { color: var(--error); }
+
+      /* ───────── 右：輸入、事件、資訊 ───────── */
+      aside.right { overflow: hidden; }
+      .section { border-bottom: 1px solid var(--line); }
+      .section .panel-body { padding: 8px 12px 12px; }
+      #inputs { display: flex; flex-direction: column; gap: 8px; }
+      .input-row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; min-height: 28px; }
+      .input-row label { color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .input-row label small { color: var(--muted); font: 11px var(--mono); margin-left: 6px; }
+      .input-row.number { grid-template-columns: 1fr 120px 44px; }
+      .input-row.number output { font: 11.5px var(--mono); color: var(--muted); text-align: right; }
+      .input-row input[type="range"] { width: 100%; accent-color: var(--accent); }
+      .input-row input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent); }
+      .input-row button { font-size: 12px; padding: 3px 12px; }
+      .events-section { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+      #events { flex: 1; min-height: 0; overflow: auto; font: 11.5px/1.6 var(--mono); padding: 6px 12px; }
+      #events div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      #events .t { color: var(--muted); margin-right: 8px; }
+      #events .ev { color: var(--accent-hi); }
+      #events .err { color: var(--error); }
+      #events .log { color: var(--info); }
+      #info { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; font-size: 12px; }
+      #info dt { color: var(--muted); }
+      #info dd { margin: 0; color: var(--text2); font-family: var(--mono); font-size: 11.5px; }
+      .usage { margin: 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--field); border: 1px solid var(--line);
+        font: 11px/1.55 var(--mono); color: var(--accent-hi); white-space: pre; overflow-x: auto; }
+      body.dragging main { outline: 2px dashed var(--accent); outline-offset: -6px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="bar-row">
+        <div class="brand"><span class="logo">OB</span><h1>OpenBone 預覽器</h1></div>
+        <nav class="editor-nav" aria-label="編輯器">
+          <a href="/portal.html" target="hero-portal" title="專案入口頁：切換、新增、刪除專案（另一個分頁）">專案</a>
+          <a href="/ui-editor.html" target="hero-ui-editor" title="UI 編輯器（另一個分頁）">UI</a>
+          <a href="/s3d-editor.html" target="hero-s3d-editor" title="3D 場景編輯器（另一個分頁）">3D 場景</a>
+          <a href="/shader-editor.html" target="hero-shader-editor" title="著色器編輯器（另一個分頁）">著色器</a>
+          <a href="/se-editor.html" target="hero-se-editor" title="音效編輯器（另一個分頁）">音效</a>
+          <a href="/p-editor.html" target="hero-p-editor" title="粒子編輯器（另一個分頁）">粒子</a>
+          <a href="/bt-editor.html" target="hero-bt-editor" title="行為樹編輯器：AI 的行為（另一個分頁）">AI</a>
+          <a href="/obone-viewer.html" aria-current="page">骨骼</a>
+        </nav>
+        <div class="divider"></div>
+        <button id="openBtn" title="開啟 .obonb／.obon 檔案（也可以把檔案拖進視窗）">開啟檔案…</button>
+        <button id="defaultBtn" class="ghost" title="回到預設的 walker.obonb">預設動畫</button>
+        <input id="fileInput" type="file" accept=".obonb,.obon,.json" hidden />
+        <span id="docName" class="doc-name"></span>
+        <span class="spacer"></span>
+        <button id="copyBtn" class="ghost" title="複製在遊戲裡使用 <UIOpenBone> 的程式碼">複製程式碼</button>
+      </div>
+      <div class="bar-row">
+        <select id="playSelect" title="播放狀態機或單一動畫"></select>
+        <button id="restartBtn" title="從頭播放（R）">⟲ 重播</button>
+        <button id="pauseBtn" title="暫停／繼續（空白鍵）">❚❚ 暫停</button>
+        <select id="speedSelect" title="播放速度">
+          <option value="0.1">0.1×</option>
+          <option value="0.25">0.25×</option>
+          <option value="0.5">0.5×</option>
+          <option value="1" selected>1×</option>
+          <option value="2">2×</option>
+        </select>
+        <div class="divider"></div>
+        <button id="bonesBtn" title="顯示骨頭（B）">骨頭</button>
+        <button id="hitBtn" title="顯示點擊範圍：狀態機的監聽（點了會觸發動作的地方）">點擊範圍</button>
+        <button id="soundBtn" class="on" title="事件的音效（只有「UI2D」畫面出聲，才不會重疊）">音效</button>
+        <button id="webglBtn" title="強制用 WebGL2 繪製（即使瀏覽器支援 WebGPU）：看看 Safari 等不支援 WebGPU 的瀏覽器的樣子。畫面左下角顯示目前用哪一個">強制 WebGL2</button>
+        <div class="divider"></div>
+        <span class="bar-label">UI3D</span>
+        <button id="spinBtn" class="on" title="3D 面板慢慢旋轉">旋轉</button>
+        <button id="gridBtn" class="on" title="地面格線">格線</button>
+      </div>
+    </header>
+    <main>
+      <section class="viewport">
+        <div class="panel-head">
+          <span class="title">UI2D 上層</span>
+          <span class="hint">layer="aboveUI"：蓋在 2D 介面上面</span>
+        </div>
+        <div id="view-above" class="stage"></div>
+        <div id="overlay-above" class="overlay"></div>
+        <div id="message-above" class="message" hidden></div>
+      </section>
+      <section class="viewport">
+        <div class="panel-head">
+          <span class="title">UI2D</span>
+          <span class="hint">layer="ui"（預設）：畫在 2D 介面裡，依 XML 的順序</span>
+        </div>
+        <div id="view-inui" class="stage"></div>
+        <div id="overlay-inui" class="overlay"></div>
+        <div id="message-inui" class="message" hidden></div>
+      </section>
+      <section class="viewport">
+        <div class="panel-head">
+          <span class="title">UI2D 下層</span>
+          <span class="hint">layer="belowUI"：2D 介面下面、3D 場景上面</span>
+        </div>
+        <div id="view-below" class="stage"></div>
+        <div id="overlay-below" class="overlay"></div>
+        <div id="message-below" class="message" hidden></div>
+      </section>
+      <section class="viewport">
+        <div class="panel-head">
+          <span class="title">3D 場景裡的 UI3D</span>
+          <span class="hint">UIPanel3D 裡的 &lt;UIOpenBone&gt;：拖曳旋轉、滾輪縮放</span>
+        </div>
+        <div id="view-ui3d" class="stage"></div>
+        <div id="overlay-ui3d" class="overlay"></div>
+        <div id="message-ui3d" class="message" hidden></div>
+      </section>
+      <section class="viewport">
+        <div class="panel-head">
+          <span class="title">3D 場景下層</span>
+          <span class="hint">layer="belowScene"：當成 3D 場景的背景</span>
+        </div>
+        <div id="view-back" class="stage"></div>
+        <div id="overlay-back" class="overlay"></div>
+        <div id="message-back" class="message" hidden></div>
+      </section>
+      <aside class="right">
+        <div class="section">
+          <div class="panel-head"><span class="title">狀態機輸入</span></div>
+          <div class="panel-body"><div id="inputs"></div></div>
+        </div>
+        <div class="section">
+          <div class="panel-head"><span class="title">檔案</span></div>
+          <div class="panel-body"><dl id="info"></dl></div>
+        </div>
+        <div class="section">
+          <div class="panel-head"><span class="title">在遊戲裡使用</span></div>
+          <div class="panel-body"><pre id="usage" class="usage"></pre></div>
+        </div>
+        <div class="events-section">
+          <div class="panel-head">
+            <span class="title">事件</span>
+            <span class="spacer"></span>
+            <button id="clearBtn" class="ghost" title="清除事件記錄">清除</button>
+          </div>
+          <div id="events"></div>
+        </div>
+      </aside>
+    </main>
+    <script type="module" src="./editor.ts"></script>
+  </body>
+</html>

@@ -63,6 +63,7 @@ node hero dev          # 預覽目前選擇的專案（預設 official-demo-000-
 | `/se-editor`     | 音效編輯器                   |
 | `/p-editor`      | 粒子編輯器                   |
 | `/bt-editor`     | 行為樹編輯器（AI）           |
+| `/obone-viewer`  | OpenBone 骨骼動畫預覽器      |
 | `/doc`           | 使用手冊與 API 參考          |
 
 ## 專案指令（`node hero`）

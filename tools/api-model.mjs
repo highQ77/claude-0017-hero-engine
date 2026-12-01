@@ -41,6 +41,7 @@ export const MODULES = [
   ['ui2d', '2D 介面（XML、Yoga 排版、元件、畫面管理、場景轉場）'],
   ['ui3d', '3D 介面面板'],
   ['web3d', '3D 網頁面板'],
+  ['openbone', 'OpenBone 骨骼動畫（.obonb；WebGPU，不支援時 WebGL2）'],
   ['text3d', '3D 文字'],
   ['postfx', '後製效果'],
   ['shaders', '著色器'],
