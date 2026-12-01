@@ -4,8 +4,110 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Hero Engine 使用手冊</title>
+    <!-- 載入畫面：style.css 由 main.ts 載入，所以載入畫面的樣式寫在這裡（main.ts 第一次顯示章節後移除） -->
+    <style>
+      #boot {
+        position: fixed;
+        inset: 0;
+        z-index: 1000;
+        display: grid;
+        place-items: center;
+        background: #fbfbf8;
+        color: #555d4e;
+        font: 14px/1.6 system-ui, -apple-system, "PingFang TC", "Noto Sans TC", sans-serif;
+        transition: opacity 0.25s ease;
+      }
+      #boot.done {
+        opacity: 0;
+        pointer-events: none;
+      }
+      #boot .boot-box {
+        display: grid;
+        justify-items: center;
+        gap: 14px;
+      }
+      #boot .boot-mark {
+        display: grid;
+        place-items: center;
+        width: 48px;
+        height: 48px;
+        border-radius: 13px;
+        background: #9acd32;
+        color: #141a07;
+        font-weight: 800;
+        font-size: 24px;
+        animation: boot-pulse 1.2s ease-in-out infinite;
+      }
+      #boot .boot-title {
+        font-weight: 700;
+        font-size: 16px;
+        color: #1f231c;
+      }
+      #boot .boot-bar {
+        position: relative;
+        width: 160px;
+        height: 3px;
+        border-radius: 2px;
+        overflow: hidden;
+        background: #e2e5dc;
+      }
+      #boot .boot-bar::after {
+        content: "";
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 40%;
+        border-radius: 2px;
+        background: #5f8a12;
+        animation: boot-slide 1.1s ease-in-out infinite;
+      }
+      #boot.failed .boot-mark,
+      #boot.failed .boot-bar::after {
+        animation: none;
+      }
+      #boot.failed .boot-msg {
+        color: #c0392b;
+      }
+      @keyframes boot-pulse {
+        50% { transform: scale(0.9); opacity: 0.7; }
+      }
+      @keyframes boot-slide {
+        from { transform: translateX(-100%); }
+        to { transform: translateX(250%); }
+      }
+      @media (prefers-color-scheme: dark) {
+        #boot { background: #101310; color: #b3bba8; }
+        #boot .boot-title { color: #e6eadf; }
+        #boot .boot-bar { background: #262c22; }
+        #boot .boot-bar::after { background: #a8d94a; }
+        #boot.failed .boot-msg { color: #ff7b6b; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #boot .boot-mark, #boot .boot-bar::after { animation-duration: 3s; }
+      }
+    </style>
   </head>
   <body>
+    <div id="boot" role="status" aria-live="polite">
+      <div class="boot-box">
+        <div class="boot-mark">H</div>
+        <div class="boot-title">Hero Engine 使用手冊</div>
+        <div class="boot-bar"></div>
+        <div class="boot-msg">載入中…（第一次打開要準備引擎與 API 參考，會久一點）</div>
+      </div>
+    </div>
+    <script>
+      // main.ts 載入失敗（編譯錯誤等）時不要一直停在載入畫面
+      window.addEventListener(
+        'error',
+        (e) => {
+          const boot = document.getElementById('boot');
+          if (!boot || boot.classList.contains('done')) return;
+          boot.classList.add('failed');
+          boot.querySelector('.boot-msg').textContent = `載入失敗：${e.message || '請查看主控台'}`;
+        },
+        true,
+      );
+    </script>
     <header class="topbar">
       <button id="menu-toggle" class="icon-btn" type="button" aria-label="目錄">☰</button>
       <a class="brand" href="#/"><span class="brand-mark">H</span>Hero Engine <span class="brand-sub">使用手冊</span></a>

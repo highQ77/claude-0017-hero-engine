@@ -6,7 +6,7 @@ doc/
 ├── vite.config.ts          文件網站的設定（含執行 TypeScript 範例的伺服器外掛、API 參考的資料；npm run dev 時掛在 /doc）
 ├── public/                 範例用的圖片、音效（網址從根目錄起算：ui/coin.png、sounds/pop.wav）
 ├── manual/                 使用手冊
-│   ├── index.html
+│   ├── index.html          頁面骨架與載入畫面（#boot，樣式寫在這裡；main.ts 顯示第一章後移除）
 │   ├── runner.html         TypeScript 範例的執行環境（預覽框 iframe）
 │   ├── chapters/           章節（依檔名排序；90-api.html 是 API 參考的總覽）
 │   ├── api-examples/       API 參考每個 API 的範例（<模組>.md，見下方「API 參考」）

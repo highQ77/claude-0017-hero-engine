@@ -289,3 +289,11 @@ $('#scrim').addEventListener('click', () => document.body.classList.remove('nav-
 
 window.addEventListener('hashchange', route);
 route();
+
+// 移除載入畫面（index.html 的 #boot）
+const boot = document.getElementById('boot');
+if (boot) {
+  boot.classList.add('done');
+  boot.addEventListener('transitionend', () => boot.remove(), { once: true });
+  setTimeout(() => boot.remove(), 600);
+}
