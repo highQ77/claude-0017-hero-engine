@@ -97,6 +97,22 @@ describe('UIPanel3D 面板', () => {
     expect([mesh.geometry.parameters.width, mesh.geometry.parameters.height]).toEqual([4, 3]);
     expect((mesh.material as THREE.MeshBasicMaterial).map).toBeInstanceOf(THREE.CanvasTexture);
     expect(group.visible).toBe(true);
+    expect(mesh.visible).toBe(true);
+  });
+
+  test('載入中不顯示面片（繪製的 SceneObject 綁定把 group 設成可見也一樣：不會出現白色方塊）', async () => {
+    const { ecs, ui3d } = await setup();
+    const e = ecs.world.spawn(UIPanel3D.with({ xml: XML, width: 400, height: 300 }));
+    ui3d.controller.update();
+    expect(ecs.world.get(e, UIPanel3D)!.status).toBe('loading');
+    // 繪製的 SceneObject 綁定每幀做的事：group.visible = SceneObject.visible（true）
+    const group = ecs.world.get(e, SceneObject)!.object!;
+    group.visible = ecs.world.get(e, SceneObject)!.visible;
+    ui3d.controller.update();
+    group.visible = ecs.world.get(e, SceneObject)!.visible;
+    expect(group.visible).toBe(true);
+    // 還沒有貼圖的面片（白色）不能畫出來
+    expect((group.children[0] as THREE.Mesh).visible).toBe(false);
   });
 
   test('改尺寸會重建平面並重新排版；改 xml 會重新載入', async () => {
@@ -121,7 +137,7 @@ describe('UIPanel3D 面板', () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     const { ecs, e } = await setup({ xml: '<UI><UILabel></UI>' });
     expect(ecs.world.get(e, UIPanel3D)!.status).toBe('error');
-    expect(ecs.world.get(e, SceneObject)!.object!.visible).toBe(false);
+    expect(ecs.world.get(e, SceneObject)!.object!.children[0].visible).toBe(false);
     err.mockRestore();
   });
 

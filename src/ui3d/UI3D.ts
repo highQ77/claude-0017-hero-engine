@@ -188,7 +188,9 @@ export class UI3DController {
       }
       if (st.sourceKey !== sourceKey(data)) this.reload(st, data);
       if (st.shapeKey !== shapeKey(data, st)) this.reshape(st, data);
-      st.group.visible = data.status === 'ready';
+      // 載入完成前不顯示（藏面片，不藏 group：繪製的 SceneObject 綁定每幀會把 group.visible 設成 SceneObject.visible，
+      // 藏 group 會被蓋掉，載入中就會畫出還沒有貼圖的白色面片）
+      st.mesh.visible = data.status === 'ready';
     });
   }
 
@@ -238,7 +240,7 @@ export class UI3DController {
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial());
     mesh.userData.ui3dPanel = e;
     group.add(mesh);
-    group.visible = false;
+    mesh.visible = false; // 載入完成才顯示（見 update）
     this.world.add(e, SceneObject).object = group;
     return {
       entity: e,
@@ -372,7 +374,7 @@ export class UI3DController {
         this.reshape(st, d); // 面片比例、材質、介面尺寸，並立刻畫第一次
         d.ui = ui;
         d.status = 'ready';
-        st.group.visible = true;
+        st.mesh.visible = true;
       });
     }, fail);
   }

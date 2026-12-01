@@ -222,7 +222,7 @@ export class UI3DPlugin implements Plugin {
     unbounded: boolean,
   ): { x: number; y: number; distance: number } | null {
     const data = this.ecs!.world.get(st.entity, UIPanel3D);
-    if (!data || !st.ui || !st.group.visible || !visibleInScene(st.group)) return null;
+    if (!data || !st.ui || !visibleInScene(st.mesh)) return null;
     st.mesh.updateWorldMatrix(true, false);
     const inv = _m.copy(st.mesh.matrixWorld).invert();
     const local = _r.copy(ray).applyMatrix4(inv);
