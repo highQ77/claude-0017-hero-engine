@@ -32,8 +32,9 @@
       .message.error { color: var(--error); }
 
       /* ───────── 右：輸入、事件、資訊 ───────── */
-      aside.right { overflow: hidden; }
-      .section { border-bottom: 1px solid var(--line); }
+      /* 右邊的面板放不下時整欄捲動（區塊不被壓扁、不會超出畫面） */
+      aside.right { overflow-x: hidden; overflow-y: auto; }
+      .section { flex: none; border-bottom: 1px solid var(--line); }
       .section .panel-body { padding: 8px 12px 12px; }
       #inputs { display: flex; flex-direction: column; gap: 8px; }
       .input-row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; min-height: 28px; }
@@ -44,7 +45,7 @@
       .input-row input[type="range"] { width: 100%; accent-color: var(--accent); }
       .input-row input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent); }
       .input-row button { font-size: 12px; padding: 3px 12px; }
-      .events-section { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+      .events-section { flex: 1 0 200px; min-height: 200px; display: flex; flex-direction: column; }
       #events { flex: 1; min-height: 0; overflow: auto; font: 11.5px/1.6 var(--mono); padding: 6px 12px; }
       #events div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       #events .t { color: var(--muted); margin-right: 8px; }
@@ -54,8 +55,9 @@
       #info { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; font-size: 12px; }
       #info dt { color: var(--muted); }
       #info dd { margin: 0; color: var(--text2); font-family: var(--mono); font-size: 11.5px; }
-      .usage { margin: 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--field); border: 1px solid var(--line);
-        font: 11px/1.55 var(--mono); color: var(--accent-hi); white-space: pre; overflow-x: auto; }
+      /* 程式碼太長時換行（右邊的面板很窄，不要左右捲動） */
+      .usage { margin: 0; max-height: 300px; overflow: auto; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--field); border: 1px solid var(--line);
+        font: 11px/1.55 var(--mono); color: var(--accent-hi); white-space: pre-wrap; overflow-wrap: anywhere; }
       body.dragging main { outline: 2px dashed var(--accent); outline-offset: -6px; }
     </style>
   </head>
@@ -79,7 +81,7 @@
         <input id="fileInput" type="file" accept=".obonb,.obon,.json" hidden />
         <span id="docName" class="doc-name"></span>
         <span class="spacer"></span>
-        <button id="copyBtn" class="ghost" title="複製在遊戲裡使用 <UIOpenBone> 的程式碼">複製程式碼</button>
+        <button id="copyBtn" class="ghost" title="複製在遊戲裡使用 <UIOpenBone>（2D 介面、3D 面板）的程式碼">複製程式碼</button>
       </div>
       <div class="bar-row">
         <select id="playSelect" title="播放狀態機或單一動畫"></select>

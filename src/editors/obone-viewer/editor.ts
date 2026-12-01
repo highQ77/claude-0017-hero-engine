@@ -182,8 +182,10 @@ class View3D {
     t.position.set(1.6, 2.0, 4.2);
     math.lookAt(t, target);
     this.render.scene.add(this.grid);
-    // 3D 場景：面板旁邊、稍微後面轉動的圓環（面板轉動時會和它前後交錯）
+    // 3D 場景：面板旁邊、稍微後面轉動的圓環（面板轉動時會和它前後交錯）。
+    // 等面板載入完成（裡面的角色也畫好）才和面板一起出現
     this.torus.position.set(0.9, 1.3, -0.6);
+    this.torus.visible = false;
     this.render.scene.add(this.torus);
     this.grid.visible = storage.get('obone-viewer:grid') !== '0';
     // 面板：半透明的深色卡片，角色站在上面
@@ -205,6 +207,9 @@ class View3D {
 
   private tick(dt: number): void {
     spinTorus(this.torus, dt);
+    // 圓環等面板：面板載入好、裡面的角色也載入好了才顯示（之後換檔案重新載入時不再藏起來）
+    if (!this.torus.visible && this.world.get(this.panel, UIPanel3D)?.status === 'ready' && this.el?.player)
+      this.torus.visible = true;
     const data = this.world.get(this.panel, UIPanel3D);
     if (!this.el && data?.ui) {
       this.el = data.ui.get('ob') as UIOpenBone;
@@ -406,15 +411,33 @@ function updateUsage(): void {
   const [kind, ...rest] = state.play.split(':');
   const name = rest.join(':');
   const attr = kind === 'anim' ? ` animation="${name}"` : name ? ` stateMachine="${name}"` : '';
+  const src = `anim/${fileName}`;
   usageEl.textContent =
     `// main.ts（一次）\n` +
     `import { OpenBonePlugin, registerUIOpenBone } from '@engine/openbone';\n` +
     `registerUIOpenBone();\n` +
     `engine.use(new OpenBonePlugin()); // layer 不是 ui 時要裝\n\n` +
-    `<!-- 介面 XML（2D 介面、3D 面板都可以） -->\n` +
-    `<UIOpenBone src="anim/${fileName}"${attr}\n` +
+    `<!-- 2D 介面 XML -->\n` +
+    `<UIOpenBone src="${src}"${attr}\n` +
     `  layer="belowUI" width="240" height="240"/>\n` +
-    `<!-- layer：ui（預設）、aboveUI、belowUI、belowScene -->`;
+    `<!-- layer：ui（預設）、aboveUI、belowUI、belowScene -->\n\n` +
+    `// 3D 場景裡的 UI3D（3D 介面面板；要裝 UI3DPlugin）\n` +
+    `import { Transform } from '@engine/scene';\n` +
+    `import { UIPanel3D } from '@engine/ui3d';\n` +
+    `import type { UIOpenBone } from '@engine/openbone';\n` +
+    `const panel = world.spawn(\n` +
+    `  Transform.at(0, 1.2, 0),\n` +
+    `  UIPanel3D.with({\n` +
+    `    xml: \`<UI width="480" height="480">\n` +
+    `      <UIOpenBone id="hero" src="${src}"${attr}\n` +
+    `        width="100%" height="100%"/>\n` +
+    `    </UI>\`,\n` +
+    `    worldWidth: 2.4, // 面板在世界裡的寬（公尺）\n` +
+    `  }),\n` +
+    `);\n` +
+    `// 面板載入完成後（status === 'ready'）取得播放器\n` +
+    `const hero = world.get(panel, UIPanel3D)?.ui?.get<UIOpenBone>('hero');\n` +
+    `hero?.whenReady().then((player) => player.setInput('walk', true));`;
 }
 
 /** 每幀：狀態文字、輸入面板 */
