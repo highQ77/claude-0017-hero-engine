@@ -514,3 +514,384 @@ engine.start();
 const modes: SteeringMode[] = ['idle', 'seek', 'arrive', 'flee', 'pursue', 'evade', 'wander'];
 console.log(modes.join('、'));
 ```
+
+## loadBehaviorTree
+載入行為樹編輯器（`/bt-editor`）存的 `public/ai/名稱.bt.json`：`create()` 建立一棵新的樹、`blackboard()` 建立新的黑板（每個角色各一份）。
+
+```ts
+// 遊戲裡是 loadBehaviorTree('ai/guard.bt.json')；這裡先把檔案內容做成網址，範例才能直接執行
+const text = stringifyBTFile(
+  parseBTFile({
+    format: 'hero-bt',
+    blackboard: { points: { type: 'vec3[]', default: [] }, i: { type: 'number', default: 0 } },
+    root: { type: 'patrol', id: 'n1', params: { points: 'points', index: 'i', pause: 0.5 } },
+  }),
+);
+const guardAI = await loadBehaviorTree(URL.createObjectURL(new Blob([text], { type: 'application/json' })));
+spawn.camera(world, { position: [0, 8, 7], target: [0, 0, 0] });
+spawn.defaultLights(world);
+const guard = spawn.mesh(world, { geometry: { capsule: [0.3, 0.6] }, material: '#ffb347', position: [0, 0.6, 0] });
+world.add(guard, SteeringAgent, { maxSpeed: 2 });
+world.add(guard, Brain, { tree: guardAI.create(), blackboard: guardAI.blackboard({ points: [[-3, 0.6, 0], [3, 0.6, 0]] }) });
+engine.timers.every(1, () => console.log('走向第', world.get(guard, Brain)!.blackboard.i, '點'));
+engine.start();
+```
+
+## behaviorTreeAsset
+把已經讀好的行為樹檔案包成和 `loadBehaviorTree` 一樣的物件（檔案有錯時馬上丟出錯誤）。
+
+```ts
+const asset = behaviorTreeAsset({
+  format: 'hero-bt',
+  version: 1,
+  blackboard: { count: { type: 'number', default: 0 } },
+  root: { type: 'sequence', id: 'n1', children: [{ type: 'add', id: 'n2', params: { key: 'count', amount: 1 } }, { type: 'wait', id: 'n3', params: { seconds: 0.5 } }] },
+});
+const e = world.spawn(Transform);
+const brain = world.add(e, Brain, { tree: asset.create(), blackboard: asset.blackboard() });
+engine.timers.every(1, () => console.log('count =', brain.blackboard.count));
+engine.start();
+```
+
+## buildBehaviorTree
+用檔案內容建立一棵行為樹（每個角色要有自己的一棵：節點記錄了執行進度）。節點的 `id` 就是檔案裡的 id。
+
+```ts
+const file = parseBTFile({ format: 'hero-bt', root: { type: 'wait', id: 'w', label: '發呆', params: { seconds: 0.2 } } });
+const tree = buildBehaviorTree(file);
+console.log(tree.root.id, tree.root.label);
+const ctx = { world, entity: NULL_ENTITY, dt: 0.1, blackboard: {} };
+console.log(tree.tick(ctx), tree.tick(ctx));
+```
+
+## createBlackboard
+建立黑板：檔案裡的初始值（vec3 變成 Vector3），再套上覆蓋的值。
+
+```ts
+const file = parseBTFile({
+  format: 'hero-bt',
+  blackboard: { home: { type: 'vec3', default: [1, 0, 2] }, hp: { type: 'number', default: 100 } },
+});
+const bb = createBlackboard(file, { hp: 50 });
+console.log(bb.home, bb.hp);
+```
+
+## parseBTFile
+檢查並讀取行為樹檔案（文字或物件）；格式錯誤時丟出錯誤，說明是哪個節點錯。缺少或重複的 id 會自動補上。
+
+```ts
+const file = parseBTFile('{"format":"hero-bt","root":{"type":"selector","children":[{"type":"wait"}]}}');
+console.log(file.root?.id, file.root?.children?.[0].id);
+try {
+  parseBTFile({ format: 'hero-bt', root: { type: 'sequence', children: [{}] } });
+} catch (error) {
+  console.log('錯誤：', (error as Error).message);
+}
+```
+
+## stringifyBTFile
+行為樹檔案 → 文字（兩格縮排、結尾換行；存檔用）。
+
+```ts
+const text = stringifyBTFile(parseBTFile({ format: 'hero-bt', root: { type: 'stop', id: 'n1' } }));
+console.log(text);
+```
+
+## validateBTFile
+檢查行為樹：不認識的節點、子節點數量、參數、引用的黑板欄位（編輯器把問題標在節點上）。
+
+```ts
+const file = parseBTFile({
+  format: 'hero-bt',
+  root: { type: 'sequence', id: 'r', children: [{ type: 'invert', id: 'a' }, { type: 'patrol', id: 'b', params: { points: 'route' } }] },
+});
+for (const issue of validateBTFile(file)) console.log(issue.level, issue.id, issue.message);
+```
+
+## registerBTNode
+註冊自己的條件或動作節點，行為樹檔案就能用它（要在載入行為樹之前註冊）。行為樹編輯器會掃描專案程式，列在節點清單的「自訂」。
+
+```ts
+registerBTNode({
+  type: 'shout',
+  category: 'action',
+  title: '大喊',
+  params: { text: { type: 'string', label: '內容', default: '嘿！' } },
+  tick(ctx) {
+    console.log(`#${ctx.entity}：${ctx.params.text}`);
+  },
+});
+const tree = buildBehaviorTree(parseBTFile({ format: 'hero-bt', root: { type: 'shout', id: 'n1', params: { text: '有人嗎？' } } }));
+tree.tick({ world, entity: NULL_ENTITY, dt: 0.1, blackboard: {} });
+```
+
+## btNodeDef
+取得節點種類的定義：名稱、說明、參數。
+
+```ts
+const def = btNodeDef('canSee');
+console.log(def?.title, '：', def?.description);
+console.log('參數：', Object.keys(def?.params ?? {}).join('、'));
+```
+
+## btNodeDefs
+所有節點種類（內建的在前面，接著是 registerBTNode 註冊的）。
+
+```ts
+for (const d of btNodeDefs()) console.log(d.category.padEnd(9), d.type.padEnd(10), d.title);
+```
+
+## BTLeaf
+條件、動作節點的類別：每次執行時把參數的 `$名稱` 換成黑板的值，再呼叫節點種類的 tick。
+
+```ts
+const leaf = new BTLeaf(btNodeDef('check')!, { key: 'hp', op: '<', value: 30 }, '血量低？');
+const tree = new BehaviorTree(leaf);
+console.log(tree.tick({ world, entity: NULL_ENTITY, dt: 0.1, blackboard: { hp: 80 } }));
+console.log(tree.tick({ world, entity: NULL_ENTITY, dt: 0.1, blackboard: { hp: 10 } }));
+```
+
+## brainCodec
+Brain 的場景檔存讀規則：`src`、`tickRate`、`enabled`、`vars`（覆蓋黑板的初始值）。
+
+```ts
+const ctx = { entity: 'guard', component: 'Brain', warn: console.warn };
+console.log(brainCodec.read({ src: 'ai/guard.bt.json', tickRate: 10, vars: { alert: true } }, ctx));
+console.log(brainCodec.write({ ...Brain.create(), src: 'ai/guard.bt.json' }));
+```
+
+## BT_FILE_FORMAT
+行為樹檔案的 `format` 欄位（用來認出這是行為樹檔案）。
+
+```ts
+console.log(BT_FILE_FORMAT);
+```
+
+## BT_FILE_VERSION
+目前的行為樹檔案版本；比引擎支援的新的檔案讀取時會失敗。
+
+```ts
+console.log('行為樹檔案版本', BT_FILE_VERSION);
+```
+
+## BTEvent
+行為樹的「發出事件」（emit）節點送出的事件：遊戲程式收到後播動畫、音效、攻擊……
+
+```ts
+world.events.on(BTEvent, ({ entity, name, value }) => console.log(`#${entity} 發出 ${name}`, value));
+const tree = buildBehaviorTree(parseBTFile({ format: 'hero-bt', root: { type: 'emit', id: 'n1', params: { event: 'attack', value: 25 } } }));
+const e = world.spawn(Transform);
+tree.tick({ world, entity: e, dt: 0.1, blackboard: {} });
+```
+
+## BehaviorTreeAsset
+`loadBehaviorTree` 載入的行為樹：網址、檔案內容、`create()`、`blackboard()`。
+
+```ts
+const asset: BehaviorTreeAsset = behaviorTreeAsset(parseBTFile({ format: 'hero-bt', root: { type: 'wander', id: 'n1' } }), 'ai/demo.bt.json');
+console.log(asset.url, asset.file.root?.type, asset.create() !== asset.create());
+```
+
+## BTBlackboardField
+黑板的一個欄位（檔案寫法）：型別與初始值。
+
+```ts
+const field: BTBlackboardField = { type: 'vec3[]', default: [[0, 0, 0], [4, 0, 0]] };
+const file = parseBTFile({ format: 'hero-bt', blackboard: { route: field } });
+console.log(createBlackboard(file).route);
+```
+
+## BTFile
+行為樹檔案的內容：format、version、黑板欄位、根節點。
+
+```ts
+const file: BTFile = { format: 'hero-bt', version: 1, blackboard: {}, root: { type: 'wait', id: 'n1' } };
+console.log(stringifyBTFile(file));
+```
+
+## BTIssue
+`validateBTFile` 檢查出的問題：哪個節點、錯誤或提醒、說明。
+
+```ts
+const issues: BTIssue[] = validateBTFile(parseBTFile({ format: 'hero-bt', root: { type: 'nope', id: 'x' } }));
+console.log(issues.map((i) => `${i.level} ${i.id}：${i.message}`).join('\n'));
+```
+
+## BTLeafContext
+條件、動作節點執行時拿到的資訊：實體、世界、黑板，加上這次的參數（`$名稱` 已經換成黑板的值）與節點自己的暫存資料。
+
+```ts
+registerBTNode({
+  type: 'countdown',
+  category: 'action',
+  title: '倒數',
+  params: { from: { type: 'number', label: '從', default: 3 } },
+  tick(ctx: BTLeafContext) {
+    ctx.state.n = (ctx.state.n as number | undefined) ?? (ctx.params.from as number);
+    console.log('倒數', ctx.state.n);
+    return (ctx.state.n = (ctx.state.n as number) - 1) > 0 ? 'running' : 'success';
+  },
+});
+const tree = buildBehaviorTree(parseBTFile({ format: 'hero-bt', root: { type: 'countdown', id: 'n1', params: { from: '$start' } } }));
+for (let i = 0; i < 3; i++) tree.tick({ world, entity: NULL_ENTITY, dt: 0.1, blackboard: { start: 3 } });
+```
+
+## BTNodeData
+檔案裡的一個節點：種類、id、名稱、參數、子節點，以及停用、摺疊、註解。
+
+```ts
+const node: BTNodeData = {
+  type: 'selector',
+  id: 'n1',
+  label: '守衛',
+  children: [{ type: 'patrol', id: 'n2', params: { points: 'route' } }, { type: 'stop', id: 'n3', disabled: true }],
+};
+console.log(node.children?.map((c) => `${c.type}${c.disabled ? '（停用）' : ''}`).join('、'));
+```
+
+## BTNodeDef
+節點種類的定義：type、分類、名稱、說明、參數，以及建立或執行的函式。
+
+```ts
+const def: BTNodeDef | undefined = btNodeDef('patrol');
+for (const [name, p] of Object.entries(def?.params ?? {})) console.log(name, p.type, p.label, p.default);
+```
+
+## BTParamDef
+節點參數的定義：型別、名稱、預設值、範圍、單位（編輯器依它顯示輸入欄位）。
+
+```ts
+const speed: BTParamDef = { type: 'number', label: '速度', default: 2, min: 0, max: 10, step: 0.5, unit: '公尺/秒' };
+registerBTNode({ type: 'dash', category: 'action', title: '衝刺', params: { speed }, tick: (ctx) => console.log('衝刺速度', ctx.params.speed) });
+buildBehaviorTree(parseBTFile({ format: 'hero-bt', root: { type: 'dash', id: 'n1' } })).tick({ world, entity: NULL_ENTITY, dt: 0.1, blackboard: {} });
+```
+
+## BuildOptions
+`buildBehaviorTree` 的選項：`stub` 代替沒有註冊的節點（例如編輯器預覽遊戲程式裡的自訂節點）。
+
+```ts
+const file = parseBTFile({ format: 'hero-bt', root: { type: 'secretMove', id: 'n1' } });
+const options: BuildOptions = { stub: (node) => () => (console.log('假裝執行', node.type), 'success') };
+buildBehaviorTree(file, options).tick({ world, entity: NULL_ENTITY, dt: 0.1, blackboard: {} });
+```
+
+## BTNodeCategory
+節點的分類：流程（多個子節點）、裝飾（一個子節點）、條件、動作（沒有子節點）。
+
+```ts
+const categories: BTNodeCategory[] = ['composite', 'decorator', 'condition', 'action'];
+for (const c of categories) console.log(c, btNodeDefs().filter((d) => d.category === c).map((d) => d.type).join(', '));
+```
+
+## BTNodeRegistration
+`registerBTNode` 的設定：type、category（condition 或 action）、title、tick 必填，description、params、interrupt 可省略。
+
+```ts
+const near: BTNodeRegistration = {
+  type: 'isNight',
+  category: 'condition',
+  title: '晚上？',
+  tick: () => new Date().getHours() >= 18,
+};
+const off = registerBTNode(near);
+console.log(btNodeDef('isNight')?.title);
+off();
+console.log(btNodeDef('isNight'));
+```
+
+## BTParamType
+參數的型別：number、boolean、string、select、key（黑板欄位）、target（實體）、position（位置）、value（任何值）。
+
+```ts
+const types: BTParamType[] = ['number', 'boolean', 'string', 'select', 'key', 'target', 'position', 'value'];
+console.log(types.join('、'));
+```
+
+## BTValueType
+黑板欄位的型別：number、boolean、string、vec3、vec3[]（例如巡邏點）、entity（執行時才知道的實體）。
+
+```ts
+const types: BTValueType[] = ['number', 'boolean', 'string', 'vec3', 'vec3[]', 'entity'];
+console.log(types.join('、'));
+```
+
+## SUBTREE_TYPE
+子樹節點的種類名稱（`'subtree'`）：執行另一個行為樹檔案，和主樹共用同一份黑板。
+
+```ts
+const flee = parseBTFile({ format: 'hero-bt', root: { type: 'log', id: 'n1', params: { message: '快逃！' } } });
+const main = parseBTFile({
+  format: 'hero-bt',
+  root: { type: SUBTREE_TYPE, id: 's', params: { src: 'ai/flee.bt.json' } },
+});
+const tree = buildBehaviorTree(main, { subtrees: (src) => (src === 'ai/flee.bt.json' ? flee : undefined) });
+tree.tick({ world, entity: NULL_ENTITY, dt: 0.1, blackboard: {} });
+console.log('子樹裡的節點 id：', tree.root.children[0].id);
+```
+
+## subtreeSources
+檔案裡（沒有停用的）子樹節點引用的網址，例如載入前先知道還要抓哪些檔案。
+
+```ts
+const file = parseBTFile({
+  format: 'hero-bt',
+  root: {
+    type: 'selector',
+    id: 'r',
+    children: [
+      { type: 'subtree', id: 'a', params: { src: './ai/flee.bt.json' } },
+      { type: 'subtree', id: 'b', params: { src: 'ai/patrol.bt.json' }, disabled: true },
+    ],
+  },
+});
+console.log(subtreeSources(file));
+```
+
+## normalizeTreeUrl
+行為樹檔案網址的寫法統一：去掉開頭的 `./` 或 `/`。
+
+```ts
+console.log(normalizeTreeUrl('./ai/guard.bt.json'), normalizeTreeUrl('/ai/guard.bt.json'));
+```
+
+## SubtreeResolver
+找子樹檔案的函式：網址 → 檔案（`buildBehaviorTree`、`validateBTFile`、`createBlackboard` 用）。
+
+```ts
+const files: Record<string, BTFile> = {
+  'ai/rest.bt.json': parseBTFile({ format: 'hero-bt', blackboard: { tired: { type: 'number', default: 5 } }, root: { type: 'wait', id: 'w' } }),
+};
+const resolve: SubtreeResolver = (src) => files[normalizeTreeUrl(src)];
+const main = parseBTFile({ format: 'hero-bt', root: { type: 'subtree', id: 's', params: { src: 'ai/rest.bt.json' } } });
+console.log('黑板也包含子樹的欄位：', createBlackboard(main, {}, resolve));
+```
+
+## ValidateOptions
+`validateBTFile` 的選項：有給 `subtrees` 時檢查子樹找不找得到；`self` 是這個檔案自己的網址，用來找出循環引用。
+
+```ts
+const a = parseBTFile({ format: 'hero-bt', root: { type: 'subtree', id: 's', params: { src: 'ai/b.bt.json' } } });
+const b = parseBTFile({ format: 'hero-bt', root: { type: 'subtree', id: 's', params: { src: 'ai/a.bt.json' } } });
+const options: ValidateOptions = { subtrees: (src) => (src === 'ai/b.bt.json' ? b : a), self: 'ai/a.bt.json' };
+for (const i of validateBTFile(a, options)) console.log(i.level, i.message);
+console.log(validateBTFile(a, { subtrees: () => undefined })[0].message);
+```
+
+## steeringAgentCodec
+SteeringAgent 的場景檔存讀規則：速度、轉向力、減速距離…（目標、目前的速度是執行時的資料，不存）。
+
+```ts
+const ctx = { entity: 'guard', component: 'SteeringAgent', warn: console.warn };
+const data = steeringAgentCodec.read({ maxSpeed: 4, mode: 'wander' }, ctx);
+console.log(data);
+console.log(steeringAgentCodec.write({ ...SteeringAgent.create(), ...data }));
+```
+
+## pathFollowerCodec
+PathFollower 的場景檔存讀規則：重新找路的間隔、距離、經過路徑點的距離（目的地、路徑是執行時的資料，不存）。
+
+```ts
+const ctx = { entity: 'guard', component: 'PathFollower', warn: console.warn };
+console.log(pathFollowerCodec.read({ repathInterval: 0.3 }, ctx));
+console.log(pathFollowerCodec.write({ ...PathFollower.create(), waypointRadius: 0.6 }));
+```

@@ -116,11 +116,11 @@
       <!-- ④ 行為樹 -->
       <UIScrollView id="bt" gap="10">
         <UILabel style="title">行為樹（BehaviorTree）</UILabel>
-        <UILabel style="text">由上往下依優先順序判斷：看得到玩家就追；追丟了就去最後看到的地方找一找；都沒有就巡邏。行為一多時比狀態機好維護。</UILabel>
+        <UILabel style="text">由上往下依優先順序判斷：看得到玩家就追；追丟了就去最後看到的地方找一找；都沒有就巡邏。行為一多時比狀態機好維護。這棵樹是用行為樹編輯器（/bt-editor）做的 public/ai/guard.bt.json，存檔後守衛馬上換成新的行為。</UILabel>
         <UILayout style="codeBox">
-          <UILabel style="codeLine">BT.selector(</UILabel>
-          <UILabel style="codeLine">  BT.sequence(看得到?, 追擊),</UILabel>
-          <UILabel style="codeLine">  BT.sequence(有線索?, 去查看, 等一下),</UILabel>
+          <UILabel style="codeLine">優先選擇(</UILabel>
+          <UILabel style="codeLine">  條件依序(看得到?, 不在安全區?, 追擊),</UILabel>
+          <UILabel style="codeLine">  依序執行(有線索?, 去查看, 等一下, 放棄),</UILabel>
           <UILabel style="codeLine">  巡邏)</UILabel>
         </UILayout>
         <UILabel style="hint">用 WASD 或方向鍵操作綠色的玩家，躲在牆後面守衛就看不到你；起點的綠色圓圈是安全區。被抓到會回到起點。</UILabel>

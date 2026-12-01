@@ -27,6 +27,7 @@ import { type BuildTarget, currentBuild, isBuilding, startBuild } from './projec
 import { handleImport } from './project-import';
 import { packedFilesPlugin } from './packed-files-plugin';
 import { particleFilesPlugin } from './particle-files-plugin';
+import { btFilesPlugin } from './bt-files-plugin';
 import { sceneFilesPlugin } from './scene-files-plugin';
 import { shaderFilesPlugin } from './shader-files-plugin';
 import { soundFilesPlugin } from './sound-files-plugin';
@@ -36,7 +37,7 @@ import { uiFilesPlugin } from './ui-files-plugin';
 export const ENGINE_ROOT = resolve(__dirname, '..');
 const ENGINE_SRC = join(ENGINE_ROOT, 'src');
 /** 開發時提供的編輯器：網址 /<名稱>.html，頁面是 src/editors/<名稱>/index.html */
-const EDITORS = ['ui-editor', 's3d-editor', 'shader-editor', 'se-editor', 'p-editor', 'portal'] as const;
+const EDITORS = ['ui-editor', 's3d-editor', 'shader-editor', 'se-editor', 'p-editor', 'bt-editor', 'portal'] as const;
 const editorHtmlPath = (name: string) => join(ENGINE_SRC, 'editors', name, 'index.html');
 /** transformIndexHtml 放進頁面的 Vite 用戶端（熱更新、伺服器重新啟動時整頁重新整理） */
 const VITE_CLIENT = /<script type="module" src="\/@vite\/client"><\/script>\s*/;
@@ -70,6 +71,7 @@ export function defineProject(projectDir: string): UserConfig {
       shaderFilesPlugin(),
       soundFilesPlugin(),
       particleFilesPlugin(),
+      btFilesPlugin(),
       packedFilesPlugin(),
       skipBundledDracoPlugin(),
       engineEditorPlugin(),

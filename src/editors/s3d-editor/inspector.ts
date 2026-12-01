@@ -5,6 +5,7 @@
  * 組成變了（加減元件、切換 JSON 編輯、網格換形狀）才重建。
  */
 import type { SceneCodecs, SceneFileEntity } from '../../scene';
+import type { BTFile } from '../../ai';
 import type { SceneDoc } from './doc';
 import type { ScriptInfo } from './files';
 import { overriddenOf, revertOverride, splitInnerId, writeComponent, writeName } from './prefabs';
@@ -61,7 +62,20 @@ export interface InspectorHooks {
   shaderGraphs(): readonly string[];
   /** 在著色器編輯器打開節點圖檔（空字串：打開編輯器、新增一個） */
   openShader(url: string): void;
+  /** 讀行為樹檔案（AI 大腦的黑板欄位用；讀不到時是 null） */
+  behaviorFile(src: string): Promise<BTFile | null>;
+  /** 用行為樹編輯器打開行為樹檔案 */
+  openBehavior(src: string): void;
+  /** 開始（傳函式）或結束（null）在畫面上點選位置 */
+  pickPoints(onPoint: ((point: number[]) => void) | null): void;
+  /** 畫面上的位置標記（AI 大腦的巡邏點等） */
+  setMarkers(groups: readonly { color: string; points: readonly number[][]; loop?: boolean }[]): void;
 }
+
+/** 黑板位置標記的顏色（和行為樹編輯器一樣，依欄位順序） */
+const MARKER_COLORS = ['#ffd166', '#8ecae6', '#f4a261', '#c39bd3', '#90be6d', '#ff6b9a'];
+const isVec3 = (v: unknown): v is number[] =>
+  Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number');
 
 interface Section {
   name: string;
@@ -103,12 +117,19 @@ export class Inspector {
       this.id = null;
       this.signature = '';
       this.sections = [];
+      this.clearBrainTools();
       this.hooks.renderEmpty(this.el);
       return;
     }
     const sig = this.signatureOf(entity);
     if (sig === this.signature && this.updateValues(entity)) return;
     this.build(entity);
+  }
+
+  /** 整個重建（例如 AI 大腦用的行為樹檔案存檔了：黑板欄位可能變了） */
+  rebuild(): void {
+    this.signature = '';
+    this.refresh();
   }
 
   /** 拖曳控制器時即時顯示 Transform（還沒 commit） */
@@ -118,6 +139,7 @@ export class Inspector {
 
   /** 選了多個：列出名稱與共同的操作說明 */
   private showMany(): void {
+    this.clearBrainTools();
     this.sections = [];
     this.signature = '';
     const list = h('div', 'insp-many');
@@ -151,7 +173,14 @@ export class Inspector {
     return true;
   }
 
+  /** 停止點選位置、清掉位置標記（換選取的物件時） */
+  private clearBrainTools(): void {
+    this.hooks.pickPoints(null);
+    this.hooks.setMarkers([]);
+  }
+
   private build(e: SceneFileEntity): void {
+    this.clearBrainTools();
     const id = e.id;
     this.signature = this.signatureOf(e);
     this.sections = [];
@@ -313,8 +342,10 @@ export class Inspector {
         body.append(h('div', 'comp-note', '這個網格的寫法不是一般的形狀／材質，用 JSON 編輯'));
         section = json();
       }
-    } else if (schema) section = this.schemaSection(id, body, schema, data, change);
-    else section = json();
+    } else if (schema) {
+      section = this.schemaSection(id, body, schema, data, change);
+      if (name === 'Brain') section = this.brainSection(id, body, data, change, section);
+    } else section = json();
     this.sections.push(section);
     return box;
   }
@@ -508,6 +539,248 @@ export class Inspector {
         full = withDefaults(schema, given);
         for (const r of rows) r.field.set(full[r.def.key] as never);
         applyWhen();
+        return true;
+      },
+    };
+  }
+
+  /**
+   * AI 大腦：欄位之外，再列出行為樹檔案的黑板欄位，每個角色可以覆蓋初始值（vars）；
+   * 位置（vec3、vec3[]，例如巡邏點）可以在畫面上點選，並在畫面上顯示成標記。
+   */
+  private brainSection(
+    id: string,
+    body: HTMLElement,
+    data: unknown,
+    change: (next: unknown, done: boolean, key: string) => void,
+    fields: Section,
+  ): Section {
+    let given = (data ?? {}) as Json;
+    const tools = h('div', 'insp-actions');
+    const openBtn = h('button', 'small-btn', '在行為樹編輯器打開');
+    openBtn.addEventListener('click', () => this.hooks.openBehavior(String(given.src ?? '')));
+    tools.append(openBtn);
+    const comps = this.hooks.entity(id)?.components ?? {};
+    if (!comps.SteeringAgent || !comps.PathFollower) {
+      const addMove = h('button', 'small-btn', '＋ 轉向移動與找路');
+      addMove.title =
+        '行為樹裡的移動（前往、追擊、巡邏…）需要轉向移動（SteeringAgent）；有導航網格時加上找路（PathFollower）會繞過牆';
+      addMove.addEventListener('click', () =>
+        this.doc.commit('加上轉向移動與找路', (d) => {
+          const c = this.hooks.entity(id)?.components ?? {};
+          if (!c.SteeringAgent) writeComponent(d, id, 'SteeringAgent', NEW_COMPONENT.SteeringAgent);
+          if (!c.PathFollower) writeComponent(d, id, 'PathFollower', {});
+        }),
+      );
+      tools.append(addMove);
+    }
+    body.append(tools);
+    const varsBox = h('div', 'brain-vars');
+    body.append(varsBox);
+
+    let file: BTFile | null = null;
+    let loadedSrc: string | null = null;
+    /** 正在點選位置的欄位 */
+    let picking: string | null = null;
+    const vars = () => (given.vars ?? {}) as Json as Record<string, unknown>;
+    const writeVars = (next: Record<string, unknown>, key: string) => {
+      const out: Json = { ...given };
+      if (Object.keys(next).length) out.vars = next;
+      else delete out.vars;
+      change(out, true, `vars.${key}`);
+    };
+    const setVar = (key: string, value: unknown) => writeVars({ ...vars(), [key]: value }, key);
+    const resetVar = (key: string) => {
+      const next = { ...vars() };
+      delete next[key];
+      writeVars(next, key);
+    };
+    const stopPicking = () => {
+      picking = null;
+      this.hooks.pickPoints(null);
+    };
+
+    const markers = () => {
+      if (!file) return this.hooks.setMarkers([]);
+      let ci = 0;
+      const groups: { color: string; points: number[][]; loop?: boolean }[] = [];
+      for (const [key, f] of Object.entries(file.blackboard)) {
+        if (f.type !== 'vec3' && f.type !== 'vec3[]') continue;
+        const color = MARKER_COLORS[ci++ % MARKER_COLORS.length];
+        const v = key in vars() ? vars()[key] : f.default;
+        const points = f.type === 'vec3' ? (isVec3(v) ? [v] : []) : Array.isArray(v) ? v.filter(isVec3) : [];
+        groups.push({ color, points, loop: f.type === 'vec3[]' });
+      }
+      this.hooks.setMarkers(groups);
+    };
+
+    const render = () => {
+      varsBox.replaceChildren();
+      const src = String(given.src ?? '');
+      if (!src) {
+        varsBox.append(h('div', 'comp-note', '選一個行為樹檔案（素材面板的「行為樹」也可以直接拖到物件上）。'));
+        return markers();
+      }
+      if (!file) {
+        varsBox.append(h('div', 'comp-note', loadedSrc === src ? `讀不到 ${src}` : '讀取行為樹…'));
+        return markers();
+      }
+      const entries = Object.entries(file.blackboard).filter(([, f]) => f.type !== 'entity');
+      varsBox.append(
+        h(
+          'div',
+          'comp-note',
+          entries.length
+            ? '黑板的初始值：改了只影響這個角色（● 是改過的，↺ 用回檔案的值）。位置可以在畫面上點選。'
+            : '這棵行為樹沒有可以設定的黑板欄位。',
+        ),
+      );
+      let ci = 0;
+      for (const [key, f] of entries) {
+        const overridden = key in vars();
+        const value = overridden ? vars()[key] : f.default;
+        const color = f.type === 'vec3' || f.type === 'vec3[]' ? MARKER_COLORS[ci++ % MARKER_COLORS.length] : '';
+        const label = `${overridden ? '● ' : ''}${key}`;
+        const reset = h('button', 'icon-btn', '↺');
+        reset.title = '用回行為樹檔案裡的初始值';
+        reset.hidden = !overridden;
+        reset.addEventListener('click', () => resetVar(key));
+        const wrapField = (el: HTMLElement) => {
+          const box = h('div', 'brain-var');
+          if (color) {
+            const sw = h('span', 'brain-swatch');
+            sw.style.background = color;
+            box.append(sw);
+          }
+          box.append(el, reset);
+          return box;
+        };
+        const hint = `${f.type}；檔案裡的初始值：${JSON.stringify(f.default)}`;
+        if (f.type === 'number')
+          varsBox.append(
+            row(label, wrapField(numberField(Number(value) || 0, (v, done) => done && setVar(key, v)).el), hint),
+          );
+        else if (f.type === 'boolean')
+          varsBox.append(row(label, wrapField(checkField(value === true, (v) => setVar(key, v)).el), hint));
+        else if (f.type === 'string')
+          varsBox.append(row(label, wrapField(textField(String(value ?? ''), (v) => setVar(key, v)).el), hint));
+        else if (f.type === 'vec3') {
+          const box = h('div', 'brain-points');
+          if (isVec3(value)) box.append(vec3Field(value, (v, done) => done && setVar(key, v), { step: 0.5 }).el);
+          else box.append(h('span', 'comp-note', '空（還沒有值）'));
+          const pick = h('button', 'small-btn', picking === key ? '■ 結束點選' : '📍 在畫面上點選');
+          pick.classList.toggle('on', picking === key);
+          pick.addEventListener('click', () => {
+            if (picking === key) {
+              stopPicking();
+              return render();
+            }
+            picking = key;
+            this.hooks.pickPoints((p) => {
+              stopPicking();
+              setVar(key, p);
+            });
+            render();
+          });
+          box.append(pick);
+          varsBox.append(row(label, wrapField(box), hint));
+        } else if (f.type === 'vec3[]') {
+          const pts = (Array.isArray(value) ? value : []).filter(isVec3);
+          const box = h('div', 'brain-points');
+          pts.forEach((p, i) => {
+            const line = h('div', 'brain-pt');
+            line.append(h('span', 'brain-idx', i));
+            line.append(
+              vec3Field(
+                p,
+                (v, done) => {
+                  if (!done) return;
+                  const next = pts.map((q) => [...q]);
+                  next[i] = v as number[];
+                  setVar(key, next);
+                },
+                { step: 0.5 },
+              ).el,
+            );
+            const x = h('button', 'icon-btn', '✕');
+            x.title = '刪除這一點';
+            x.addEventListener('click', () =>
+              setVar(
+                key,
+                pts.filter((_q, j) => j !== i),
+              ),
+            );
+            line.append(x);
+            box.append(line);
+          });
+          const acts = h('div', 'insp-actions');
+          const pick = h('button', 'small-btn', picking === key ? '■ 結束點選（Esc）' : '📍 在畫面上點選加入');
+          pick.classList.toggle('on', picking === key);
+          pick.title = '每點一下畫面加一點（點在地面或物件表面）；再按一次或按 Esc 結束';
+          pick.addEventListener('click', () => {
+            if (picking === key) {
+              stopPicking();
+              return render();
+            }
+            picking = key;
+            this.hooks.pickPoints((p) => {
+              const cur = key in vars() ? vars()[key] : file?.blackboard[key]?.default;
+              setVar(key, [...(Array.isArray(cur) ? cur.filter(isVec3) : []), p]);
+            });
+            render();
+          });
+          const clear = h('button', 'small-btn', '清除');
+          clear.title = '這個角色沒有任何點（不是用回檔案的值：那是 ↺）';
+          clear.disabled = !pts.length;
+          clear.addEventListener('click', () => setVar(key, []));
+          acts.append(pick, clear);
+          box.append(acts);
+          varsBox.append(row(label, wrapField(box), hint));
+        }
+      }
+      const unknown = Object.keys(vars()).filter((k) => !file?.blackboard[k]);
+      if (unknown.length)
+        varsBox.append(h('div', 'comp-note', `行為樹裡沒有的欄位（照樣會寫進黑板）：${unknown.join('、')}`));
+      markers();
+    };
+
+    const load = () => {
+      const src = String(given.src ?? '');
+      if (src === loadedSrc) return render();
+      loadedSrc = null;
+      file = null;
+      render();
+      if (!src) return;
+      void this.hooks.behaviorFile(src).then((f) => {
+        if (String(given.src ?? '') !== src) return;
+        loadedSrc = src;
+        file = f;
+        render();
+      });
+    };
+    load();
+    // Esc 結束點選
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && picking) {
+        stopPicking();
+        render();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    const observer = new MutationObserver(() => {
+      if (!body.isConnected) {
+        window.removeEventListener('keydown', onKey);
+        observer.disconnect();
+      }
+    });
+    observer.observe(this.el, { childList: true });
+
+    return {
+      name: 'Brain',
+      update: (d) => {
+        given = (d ?? {}) as Json;
+        fields.update(d);
+        load();
         return true;
       },
     };

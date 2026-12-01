@@ -18,6 +18,7 @@ import { particleEmitterCodec } from '../src/particles';
 import { audioSourceCodec } from '../src/audio';
 import { text3dCodec } from '../src/text3d';
 import { uiPanel3dCodec } from '../src/ui3d';
+import { brainCodec, pathFollowerCodec, steeringAgentCodec } from '../src/ai';
 import { cameraLayersCodec, cameraViewportCodec, renderLayerCodec } from '../src/render';
 import * as THREE from 'three';
 import { colliderLinePoints, fitCollider } from '../src/editors/s3d-editor/colliders';
@@ -83,6 +84,9 @@ describe('3D 場景編輯器：欄位說明', () => {
       RenderLayer: renderLayerCodec,
       CameraLayers: cameraLayersCodec,
       CameraViewport: cameraViewportCodec,
+      Brain: brainCodec,
+      SteeringAgent: steeringAgentCodec,
+      PathFollower: pathFollowerCodec,
     } as const;
     for (const schema of SCHEMAS) {
       const codec = codecs[schema.name as keyof typeof codecs];

@@ -148,6 +148,12 @@ export class SceneViewport {
   /** 畫尋路格子的模式：左鍵拖曳畫擋住，按住 Shift 擦掉 */
   paintMode = false;
   private _playing = false;
+  /** AI：編輯時不執行（角色不會自己走掉），試玩時才執行 */
+  private readonly ai = new AIPlugin();
+  /** 在畫面上點選位置（例如 AI 的巡邏點）：每點一下呼叫一次；null 是一般的點選 */
+  private pointPicker: ((point: number[]) => void) | null = null;
+  /** 黑板位置的標記（選取的 AI 角色的巡邏點等） */
+  private readonly markers = new THREE.Group();
 
   constructor(
     private readonly container: HTMLElement,
@@ -168,8 +174,10 @@ export class SceneViewport {
       .use(new ShaderPlugin()) // 材質描述 { shaderGraph }：節點圖檔（著色器編輯器存檔後自動更新）
       .use(new Text3DPlugin()) // 3D 文字
       .use(this.ui3d) // 3D 介面面板（只顯示；不接滑鼠，點到面板是選取那個物件）
-      .use(new AIPlugin()); // 場景設定的 navGrid 由 AI 外掛處理；沒有角色時不做事
+      .use(this.ai); // 場景設定的 navGrid 由 AI 外掛處理；大腦、找路、移動只在試玩時執行
     this.world = ecs.world;
+    this.ai.running = false;
+    this.markers.renderOrder = 10;
     // 物理、音效的存讀規則平常就要有（這兩個外掛只在試玩時安裝）：編輯時可以加剛體、碰撞體、音源
     // 腳本（ScriptList）：編輯器不執行遊戲的腳本，只編輯要掛哪些腳本、參數是多少
     registerSceneCodecs(this.world, [rigidBodyCodec, colliderCodec, audioSourceCodec, scriptListCodec] as never[]);
@@ -192,7 +200,7 @@ export class SceneViewport {
 
     // 格線、選取框
     this.grid = new THREE.GridHelper(40, 40, 0x4d5746, 0x2a3027);
-    this.render.scene.add(this.grid, this.selectionBox, this.pivot, this.hoverBox);
+    this.render.scene.add(this.grid, this.selectionBox, this.pivot, this.hoverBox, this.markers);
     this.selectionBox.visible = false;
     this.hoverBox.visible = false;
 
@@ -535,6 +543,13 @@ export class SceneViewport {
   }
 
   /** 實體連同子孫的網格、模型範圍 */
+  /** 物件在畫面上的大小（世界座標的外框；沒有網格時是 0） */
+  sizeOf(id: string): THREE.Vector3 {
+    const e = this.sync.entityOf(id);
+    const box = e === undefined ? new THREE.Box3() : this.boundsOf(e, new THREE.Box3());
+    return box.isEmpty() ? new THREE.Vector3() : box.getSize(new THREE.Vector3());
+  }
+
   private boundsOf(e: Entity, box: THREE.Box3): THREE.Box3 {
     const add = (x: Entity) => {
       for (const kind of ['mesh', 'object'] as const) {
@@ -796,6 +811,14 @@ export class SceneViewport {
           down = null;
           return;
         }
+        if (this.pointPicker && e.button === 0 && !this._playing) {
+          // 點選位置模式：點一下放一個點（不選取、不轉動攝影機）
+          e.stopPropagation();
+          if (orbit) orbit.enabled = false;
+          this.pointPicker(this.dropPoint(e.clientX, e.clientY).point);
+          down = null;
+          return;
+        }
         if (orbit) orbit.enabled = this.gizmo.axis === null;
         down = e.button === 0 ? { x: e.clientX, y: e.clientY } : null;
       },
@@ -860,6 +883,70 @@ export class SceneViewport {
     return { point: this.spawnPoint(), id: null };
   }
 
+  // ───────── AI 的位置標記 ─────────
+
+  /**
+   * 開始或結束「在畫面上點選位置」：開始後每點一下畫面呼叫 onPoint（滑鼠下的物件表面或地面），
+   * 不選取物件；傳 null 結束。
+   * @param onPoint 每點一下呼叫（座標是世界座標，取到 0.01）
+   */
+  pickPoints(onPoint: ((point: number[]) => void) | null): void {
+    this.pointPicker = onPoint;
+    this.canvas.style.cursor = onPoint ? 'crosshair' : '';
+  }
+
+  /** 正在點選位置嗎 */
+  get pickingPoints(): boolean {
+    return this.pointPicker !== null;
+  }
+
+  /**
+   * 顯示位置標記（例如選取的 AI 角色的巡邏點）：每組一個顏色，loop 時最後一點連回第一點；空陣列清除
+   * @param groups 每組的顏色、點、要不要連成一圈
+   */
+  setMarkers(groups: readonly { color: string; points: readonly number[][]; loop?: boolean }[]): void {
+    for (const c of [...this.markers.children]) {
+      this.markers.remove(c);
+      c.traverse((o) => {
+        const m = o as THREE.Mesh;
+        m.geometry?.dispose();
+        (m.material as THREE.Material | undefined)?.dispose?.();
+      });
+    }
+    for (const g of groups) {
+      const color = new THREE.Color(g.color);
+      g.points.forEach((p, i) => {
+        const disc = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.28, 0.28, 0.05, 24),
+          new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85, depthTest: false }),
+        );
+        disc.position.set(p[0], (p[1] ?? 0) + 0.03, p[2]);
+        disc.renderOrder = 10;
+        this.markers.add(disc);
+        // 編號（第幾點）：小一點的白色圓點表示第一點
+        if (i === 0) {
+          const dot = new THREE.Mesh(
+            new THREE.SphereGeometry(0.09, 12, 8),
+            new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false }),
+          );
+          dot.position.set(p[0], (p[1] ?? 0) + 0.12, p[2]);
+          dot.renderOrder = 11;
+          this.markers.add(dot);
+        }
+      });
+      if (g.points.length > 1) {
+        const pts = g.points.map((p) => new THREE.Vector3(p[0], (p[1] ?? 0) + 0.05, p[2]));
+        if (g.loop) pts.push(pts[0].clone());
+        const line = new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(pts),
+          new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true, opacity: 0.8 }),
+        );
+        line.renderOrder = 10;
+        this.markers.add(line);
+      }
+    }
+  }
+
   // ───────── 試玩 ─────────
 
   get playing(): boolean {
@@ -877,6 +964,8 @@ export class SceneViewport {
     const physics = await this.physics;
     if (!this._playing) return null; // 下載期間已經按了停止
     this.engine.use(physics).use(new AudioPlugin());
+    this.ai.running = true;
+    this.ai.reloadBrains(); // 從頭開始：樹與黑板重新建立（也重試之前載入失敗的）
     let sceneCamera: string | null = null;
     let best = -Infinity;
     for (const [id, e] of this.sync.entries()) {
@@ -895,6 +984,7 @@ export class SceneViewport {
   stop(): void {
     if (!this._playing) return;
     this._playing = false;
+    this.ai.running = false;
     if (this.engine.getPlugin('audio')) this.engine.removePlugin('audio');
     if (this.engine.getPlugin('physics')) this.engine.removePlugin('physics');
     this.world.get(this.editorCamera, Camera)!.enabled = true;
@@ -910,6 +1000,7 @@ export class SceneViewport {
     for (const icon of this.icons.values()) icon.group.visible = v;
     this.gizmo.getHelper().visible = v;
     if (this.navOverlay) this.navOverlay.visible = v && this.navWanted;
+    this.markers.visible = v;
     this.gizmo.enabled = v;
   }
 

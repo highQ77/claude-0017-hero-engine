@@ -14,6 +14,7 @@ import { ParticleEmitter, ParticleFx } from '../../particles';
 import { AudioSource } from '../../audio';
 import { Text3D } from '../../text3d';
 import { UIPanel3D } from '../../ui3d';
+import { Brain, PathFollower, SteeringAgent } from '../../ai';
 
 export type FieldKind =
   | 'number'
@@ -29,8 +30,8 @@ export type FieldKind =
   /** 秒數或不停止（null） */
   | 'duration';
 
-/** 文字欄位的建議清單：模型網址、音效網址、模型裡的動畫片段、粒子特效檔 */
-export type SuggestKind = 'models' | 'sounds' | 'clips' | 'particles';
+/** 文字欄位的建議清單：模型網址、音效網址、模型裡的動畫片段、粒子特效檔、行為樹檔案 */
+export type SuggestKind = 'models' | 'sounds' | 'clips' | 'particles' | 'behaviors';
 
 export interface FieldDef {
   key: string;
@@ -359,6 +360,92 @@ export const SCHEMAS: readonly ComponentSchema[] = [
     ],
   },
   {
+    name: 'Brain',
+    label: 'AI 大腦',
+    type: Brain,
+    fields: [
+      {
+        key: 'src',
+        label: '行為樹',
+        kind: 'text',
+        suggest: 'behaviors',
+        placeholder: 'ai/guard.bt.json',
+        hint: '行為樹編輯器（/bt-editor）存的檔案，相對於專案的 public/；試玩時才執行',
+      },
+      { key: 'tickRate', label: '每秒思考', kind: 'number', step: 1, min: 0, hint: '每秒執行幾次行為樹；0 是每幀' },
+      { key: 'enabled', label: '啟用', kind: 'bool' },
+    ],
+  },
+  {
+    name: 'SteeringAgent',
+    label: '轉向移動',
+    type: SteeringAgent,
+    fields: [
+      {
+        key: 'mode',
+        label: '一開始',
+        kind: 'select',
+        options: [
+          ['idle', '停著'],
+          ['wander', '漫步'],
+          ['seek', '前往'],
+          ['arrive', '抵達'],
+          ['flee', '逃離'],
+          ['pursue', '追擊'],
+          ['evade', '躲避'],
+        ],
+        hint: '一開始的轉向行為（有 AI 大腦時由行為樹決定）',
+      },
+      { key: 'maxSpeed', label: '最快速度', kind: 'number', step: 0.1, min: 0, hint: '公尺／秒' },
+      { key: 'maxForce', label: '轉向力', kind: 'number', step: 0.5, min: 0, hint: '越大轉彎越靈活' },
+      { key: 'slowRadius', label: '減速距離', kind: 'number', step: 0.1, min: 0, hint: '抵達時從多遠開始減速' },
+      { key: 'stopDistance', label: '抵達距離', kind: 'number', step: 0.05, min: 0 },
+      {
+        key: 'separation',
+        label: '保持距離',
+        kind: 'number',
+        step: 0.1,
+        min: 0,
+        hint: '和其他角色保持距離的權重；0 關閉',
+      },
+      {
+        key: 'separationRadius',
+        label: '距離',
+        kind: 'number',
+        step: 0.1,
+        min: 0,
+        hint: '和其他角色保持的距離（公尺）',
+      },
+      { key: 'faceMovement', label: '面向移動方向', kind: 'bool' },
+      { key: 'turnSpeed', label: '轉身速度', kind: 'number', step: 0.5, min: 0 },
+      { key: 'planar', label: '只在地面移動', kind: 'bool', hint: '只在 XZ 平面移動' },
+    ],
+  },
+  {
+    name: 'PathFollower',
+    label: '找路',
+    type: PathFollower,
+    fields: [
+      {
+        key: 'repathInterval',
+        label: '重新找路',
+        kind: 'number',
+        step: 0.1,
+        min: 0,
+        hint: '至少隔幾秒重新找路（目標移動時）',
+      },
+      {
+        key: 'repathDistance',
+        label: '目標移動',
+        kind: 'number',
+        step: 0.1,
+        min: 0,
+        hint: '目標移動超過這個距離才重新找路',
+      },
+      { key: 'waypointRadius', label: '經過距離', kind: 'number', step: 0.05, min: 0, hint: '離路徑點多近算經過' },
+    ],
+  },
+  {
     name: 'AudioSource',
     label: '音效',
     type: AudioSource,
@@ -577,6 +664,9 @@ export const NEW_COMPONENT: Record<string, unknown> = {
   Animator: {},
   ParticleEmitter: {},
   ParticleFx: {},
+  Brain: {},
+  SteeringAgent: { maxSpeed: 2.5 },
+  PathFollower: {},
   AudioSource: { loop: true, playing: true },
   Text3D: { text: 'Hello' },
   ScriptList: {},

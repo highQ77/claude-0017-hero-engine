@@ -165,6 +165,18 @@
         background: rgba(142, 202, 230, 0.08); border: 1px solid rgba(142, 202, 230, 0.25); }
       .insp-prefab-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 12px var(--mono); color: #8ecae6; }
       .insp-actions { display: flex; justify-content: flex-end; margin-top: 4px; }
+      /* AI 大腦：黑板欄位（每個角色的初始值）與巡邏點 */
+      .comp .insp-actions { gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+      .brain-vars { margin-top: 4px; }
+      .brain-var { display: flex; align-items: flex-start; gap: 6px; min-width: 0; flex: 1; }
+      .brain-var > :not(.brain-swatch):not(.icon-btn) { flex: 1; min-width: 0; }
+      .brain-swatch { width: 10px; height: 10px; border-radius: 50%; margin-top: 9px; flex: none; }
+      .brain-points { display: flex; flex-direction: column; gap: 4px; }
+      .brain-points .insp-actions { justify-content: flex-start; margin: 0; }
+      .brain-pt { display: flex; align-items: center; gap: 4px; }
+      .brain-pt > :nth-child(2) { flex: 1; min-width: 0; }
+      .brain-idx { width: 14px; color: var(--muted); font: 10.5px var(--mono); text-align: right; flex: none; }
+      .small-btn.on { border-color: var(--accent); color: var(--accent-hi); }
       .small-btn { font-size: 12px; padding: 2px 9px; }
       .f-check3 { display: flex; gap: 12px; }
       .f-range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
@@ -207,6 +219,7 @@
           <a href="/shader-editor.html" target="hero-shader-editor" title="著色器編輯器（另一個分頁）">著色器</a>
           <a href="/se-editor.html" target="hero-se-editor" title="音效編輯器（另一個分頁）">音效</a>
           <a href="/p-editor.html" target="hero-p-editor" title="粒子編輯器（另一個分頁）">粒子</a>
+          <a href="/bt-editor.html" target="hero-bt-editor" title="行為樹編輯器：AI 的行為（另一個分頁）">AI</a>
         </nav>
         <div class="divider"></div>
         <select id="projectSelect" class="project-select" title="要編輯的遊戲專案（projects/ 裡的資料夾）：切換後開發伺服器會換成那個專案並重新整理"></select>

@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Hero Engine 行為樹編輯器</title>
+    <!-- editor-theme -->
+    <style>
+      /* 共用的色票、按鈕、輸入框、面板標題、分頁…在 shared/theme.css（開發伺服器放在上面）；這裡只放行為樹編輯器自己的 */
+
+      header { display: flex; flex-direction: column; padding: 7px 14px; }
+      header .doc-name { flex-shrink: 1; min-width: 80px; }
+      #fileSelect { min-width: 150px; }
+      #playBtn { min-width: 84px; }
+      #liveSelect { max-width: 260px; }
+      #liveSelect.on { border-color: #ff6b9a; color: #ffb3c8; }
+      .tree-viewport.live { box-shadow: inset 0 0 0 2px rgba(255, 107, 154, 0.55); }
+      .p-sub { display: flex; gap: 5px; flex: 1; min-width: 0; }
+      .p-sub select { flex: 1; min-width: 0; }
+      #runStatus { max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11.5px var(--mono); }
+      #runStatus .st { font-weight: 700; margin-right: 6px; }
+      #issueCount { cursor: pointer; }
+      #issueCount.error { color: var(--error); }
+      #issueCount.warn { color: var(--warn); }
+
+      main { display: grid; grid-template-columns: 232px minmax(0, 1fr) 352px; min-height: 0; }
+
+      /* ───────── 左：節點清單 ───────── */
+      .palette-search { padding: 8px 10px; border-bottom: 1px solid var(--line); }
+      .palette-search input { width: 100%; }
+      #palette { flex: 1; min-height: 0; overflow: auto; padding: 4px 8px 12px; }
+      .pal-group { margin-top: 8px; }
+      .pal-title { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 650; letter-spacing: 0.06em; color: var(--muted); padding: 4px 4px; }
+      .pal-title i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+      .pal-item { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: var(--radius-sm); cursor: grab; border: 1px solid transparent; user-select: none; }
+      .pal-item:hover { background: var(--raise); border-color: var(--line-hi); }
+      .pal-item .ic { width: 20px; text-align: center; flex: none; }
+      .pal-item .t { flex: 1; min-width: 0; }
+      .pal-item .t small { display: block; color: var(--muted); font: 10.5px var(--mono); }
+      .pal-empty { color: var(--muted); font-size: 11.5px; padding: 4px 8px; }
+
+      /* ───────── 中：樹與預覽 ───────── */
+      #center { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
+      #tree { position: relative; flex: 1; min-height: 120px; overflow: hidden; cursor: grab;
+        background-image: radial-gradient(circle, rgba(255, 255, 255, 0.05) 1px, transparent 1px); background-size: 22px 22px; }
+      #tree:active { cursor: grabbing; }
+      .tree-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+      .tree-edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+      .tree-edges path { fill: none; stroke: var(--line-hi); stroke-width: 2; }
+      .tree-edges path.off { stroke-dasharray: 4 4; opacity: 0.5; }
+      .tree-edges path.st-running { stroke: #ffd166; stroke-width: 3; }
+      .tree-edges path.st-success { stroke: #7bc950; stroke-width: 3; }
+      .tree-edges path.st-failure { stroke: #ff6b6b; stroke-width: 2.5; }
+      .tree-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); pointer-events: none; }
+
+      .bt-node { position: absolute; padding: 7px 10px 6px 12px; border-radius: 9px; background: var(--panel2); border: 1px solid var(--line-hi);
+        box-shadow: var(--shadow-sm); cursor: pointer; user-select: none; overflow: hidden; transition: opacity 0.15s, box-shadow 0.15s; }
+      .bt-node::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--cat); }
+      .bt-node:hover { border-color: var(--muted); }
+      .bt-node.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-a40), var(--shadow-md); }
+      .bt-node.disabled { opacity: 0.4; border-style: dashed; }
+      .bt-node.dragging { opacity: 0.35; }
+      .bt-node.drop-into { box-shadow: 0 0 0 3px var(--accent) inset; }
+      .bt-node.issue-error { border-color: var(--error); }
+      .bt-node.issue-warn:not(.selected) { border-color: #b98634; }
+      .cat-composite { --cat: #8ecae6; }
+      .cat-decorator { --cat: #c39bd3; }
+      .cat-condition { --cat: #ffd166; }
+      .cat-action { --cat: #9acd32; }
+      .cat-custom { --cat: #f4a261; }
+      .cat-unknown { --cat: #ff6b6b; }
+      .bt-head { display: flex; align-items: center; gap: 6px; font-weight: 650; font-size: 12.5px; line-height: 18px; }
+      .bt-icon { width: 18px; text-align: center; color: var(--cat); flex: none; }
+      .bt-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bt-bp { color: var(--error); font-size: 11px; }
+      .bt-issue.error { color: var(--error); }
+      .bt-issue.warn { color: var(--warn); }
+      .bt-type { color: var(--muted); font-size: 10.5px; padding-left: 24px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .bt-sum { color: var(--text2); font: 10.5px var(--mono); padding-left: 24px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .bt-order { position: absolute; right: 6px; top: 4px; color: var(--muted); font: 10px var(--mono); }
+      .bt-collapse { position: absolute; right: 4px; bottom: 3px; height: 17px; min-width: 22px; padding: 0 5px; font: 10.5px var(--mono); border-radius: 5px; }
+      .drop-mark { position: absolute; width: 4px; border-radius: 2px; background: var(--accent); pointer-events: none; box-shadow: 0 0 8px var(--accent); }
+      .drag-ghost { position: fixed; z-index: 80; pointer-events: none; opacity: 0.85; transform-origin: 0 0; }
+
+      /* 執行中：這一次執行到的節點依結果上色，沒執行到的變淡 */
+      .tree-viewport.running .bt-node.stale { opacity: 0.55; }
+      .bt-node.st-running { box-shadow: 0 0 0 2px #ffd166, 0 0 16px rgba(255, 209, 102, 0.35); }
+      .bt-node.st-success { box-shadow: 0 0 0 2px #7bc950; }
+      .bt-node.st-failure { box-shadow: 0 0 0 2px #ff6b6b; }
+      .bt-node.selected.st-running, .bt-node.selected.st-success, .bt-node.selected.st-failure { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+      .tree-tools { position: absolute; right: 10px; top: 10px; display: flex; gap: 6px; z-index: 2; }
+      .tree-tools button { height: 26px; padding: 0 9px; font-size: 12px; }
+
+      #splitter { height: 7px; flex: none; cursor: row-resize; background: var(--panel); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+      #splitter:hover { background: var(--raise); }
+      #viewWrap { position: relative; height: var(--view-h, 42%); min-height: 120px; flex: none; }
+      #view { position: absolute; inset: 0; }
+      #view canvas { display: block; }
+      .overlay { position: absolute; left: 12px; bottom: 10px; color: var(--muted); font-size: 11.5px; pointer-events: none; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6); }
+      .preview-error { position: absolute; left: 12px; top: 10px; right: 12px; padding: 7px 10px; border-radius: var(--radius); background: rgba(60, 20, 20, 0.88);
+        border: 1px solid var(--error); color: #ffd0d0; font-size: 12px; }
+
+      /* ───────── 右：屬性 ───────── */
+      #props { flex: 1; min-height: 0; overflow: auto; padding: 4px 14px 18px; }
+      .p-head { display: flex; align-items: center; gap: 8px; padding: 12px 0 4px; }
+      .p-head .ic { font-size: 18px; width: 26px; text-align: center; color: var(--cat); }
+      .p-head .t { font-weight: 700; font-size: 14px; }
+      .p-head .chip { margin-left: auto; font-size: 11px; padding: 1px 8px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--line); color: var(--cat); }
+      .p-desc { color: var(--text2); font-size: 12px; margin: 2px 0 8px; }
+      .p-issues { margin: 6px 0; padding: 0; list-style: none; }
+      .p-issues li { font-size: 12px; padding: 4px 8px; border-radius: var(--radius-sm); margin-bottom: 4px; }
+      .p-issues li.error { background: rgba(255, 107, 107, 0.12); color: #ffb3b3; }
+      .p-issues li.warn { background: rgba(255, 179, 71, 0.12); color: #ffd8a0; }
+      .p-section { padding: 10px 0 4px; border-top: 1px solid var(--line); }
+      .p-title { font-size: 11.5px; color: var(--muted); font-weight: 650; letter-spacing: 0.06em; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
+      .p-title .spacer { flex: 1; }
+      .p-row { display: grid; grid-template-columns: 84px 1fr; align-items: center; gap: 8px; margin-bottom: 6px; min-height: 28px; }
+      .p-row > label { color: var(--text2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .p-row > label[title] { text-decoration: underline dotted var(--line-hi); text-underline-offset: 3px; cursor: help; }
+      .p-field { display: flex; gap: 5px; align-items: center; min-width: 0; }
+      .p-field > input[type="text"], .p-field > input[type="number"], .p-field > select { flex: 1; min-width: 0; padding-top: 3px; padding-bottom: 3px; }
+      .p-field .unit { color: var(--muted); font-size: 11px; white-space: nowrap; }
+      .p-field .mode { flex: none; width: 74px; }
+      .p-vec { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; flex: 1; min-width: 0; }
+      .p-vec input { min-width: 0; width: 100%; padding: 3px 4px; font: 11.5px var(--mono); }
+      .p-check { display: flex; align-items: center; gap: 6px; color: var(--text2); font-size: 12px; cursor: pointer; }
+      textarea.p-comment { width: 100%; min-height: 54px; resize: vertical; }
+      .p-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+      .p-actions button, .p-actions select { font-size: 12px; height: 28px; }
+      .p-empty { color: var(--muted); padding: 14px 0; font-size: 12.5px; }
+      .p-empty kbd { margin: 0 2px; }
+      .p-empty ul { padding-left: 18px; margin: 6px 0; }
+      .p-empty li { margin: 3px 0; }
+
+      /* 黑板 */
+      .bb-row { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px; margin-bottom: 8px; background: var(--panel2); }
+      .bb-top { display: flex; gap: 6px; align-items: center; }
+      .bb-top input { flex: 1; min-width: 0; font-family: var(--mono); }
+      .bb-top select { width: 92px; }
+      .bb-top .del { height: 28px; padding: 0 8px; }
+      .bb-swatch { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+      .bb-default { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+      .bb-default .p-field input[type="number"] { width: 100%; }
+      .bb-pt { display: flex; gap: 4px; align-items: center; }
+      .bb-pt .idx { width: 18px; color: var(--muted); font: 10.5px var(--mono); text-align: right; }
+      .bb-pt button { height: 24px; padding: 0 6px; font-size: 11px; }
+      .bb-meta { display: flex; gap: 10px; margin-top: 6px; color: var(--muted); font-size: 11px; }
+      .bb-live { font: 11px var(--mono); color: var(--accent-hi); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bb-add { display: flex; gap: 6px; }
+      .bb-add input { flex: 1; min-width: 0; font-family: var(--mono); }
+      .bb-add select { width: 92px; }
+
+      .usage { margin-top: 10px; padding: 8px 10px; border-radius: var(--radius); background: var(--panel2); border: 1px solid var(--line); font-size: 11.5px; color: var(--text2); }
+      .usage code { font: 11px var(--mono); color: var(--accent-hi); white-space: pre; display: block; margin-top: 4px; overflow-x: auto; }
+
+      #toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 16px); opacity: 0; z-index: 60; pointer-events: none;
+        padding: 8px 16px; border-radius: var(--radius); background: var(--raise-hi); border: 1px solid var(--line-hi); box-shadow: var(--shadow-md);
+        transition: 0.2s var(--ease); max-width: min(640px, 90vw); text-align: center; }
+      #toast.show { opacity: 1; transform: translate(-50%, 0); }
+      #toast.error { border-color: var(--error); color: #ffd0d0; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="bar-row">
+        <div class="brand"><span class="logo">BT</span><h1>行為樹編輯器</h1></div>
+        <nav class="editor-nav" aria-label="編輯器">
+          <a href="/portal.html" target="hero-portal" title="專案入口頁：切換、新增、刪除專案（另一個分頁）">專案</a>
+          <a href="/ui-editor.html" target="hero-ui-editor" title="UI 編輯器（另一個分頁）">UI</a>
+          <a href="/s3d-editor.html" target="hero-s3d-editor" title="3D 場景編輯器（另一個分頁）">3D 場景</a>
+          <a href="/shader-editor.html" target="hero-shader-editor" title="著色器編輯器（另一個分頁）">著色器</a>
+          <a href="/se-editor.html" target="hero-se-editor" title="音效編輯器（另一個分頁）">音效</a>
+          <a href="/p-editor.html" target="hero-p-editor" title="粒子編輯器（另一個分頁）">粒子</a>
+          <a href="/bt-editor.html" aria-current="page">AI</a>
+        </nav>
+        <div class="divider"></div>
+        <select id="fileSelect" title="開啟專案 public/ai 裡的行為樹檔案（.bt.json）"></select>
+        <button id="newBtn" title="新增行為樹檔案">新增</button>
+        <button id="deleteBtn" class="danger" title="刪除這個行為樹檔案">刪除</button>
+        <select id="exampleSelect" title="載入範例（取代目前的內容）"></select>
+        <span id="docName" class="doc-name"></span>
+        <span class="spacer"></span>
+        <button id="copyBtn" class="ghost" title="複製在遊戲裡使用這棵行為樹的程式碼">複製程式碼</button>
+        <button id="saveBtn" class="primary" title="儲存到 public/ai/名稱.bt.json（⌘/Ctrl+S）">儲存</button>
+      </div>
+      <div class="bar-row">
+        <button id="undoBtn" title="復原（⌘/Ctrl+Z）">↶ 復原</button>
+        <button id="redoBtn" title="重做（⌘/Ctrl+Shift+Z）">↷ 重做</button>
+        <div class="divider"></div>
+        <button id="playBtn" class="primary" title="在預覽裡執行（空白鍵）">▶ 執行</button>
+        <button id="stepBtn" title="執行一次（.）：看每個節點這一次的結果">⏭ 單步</button>
+        <button id="resetBtn" title="從頭開始：位置、黑板都回到初始值（R）">⟲ 重設</button>
+        <select id="speedSelect" title="預覽速度">
+          <option value="0.25">0.25×</option>
+          <option value="0.5">0.5×</option>
+          <option value="1" selected>1×</option>
+          <option value="2">2×</option>
+        </select>
+        <div class="divider"></div>
+        <button id="wallsBtn" class="on" title="預覽場地的牆（導航網格會繞過）">牆</button>
+        <button id="pathBtn" class="on" title="AI 用導航網格找路（PathFollower）；關掉時直線前往">找路</button>
+        <button id="sightBtn" class="on" title="顯示「看得到」節點的視野範圍與找到的路徑">視野</button>
+        <div class="divider"></div>
+        <select id="liveSelect" title="連到開著的遊戲（同一個瀏覽器的其他分頁），看遊戲裡某個角色的行為樹即時狀態"></select>
+        <span class="spacer"></span>
+        <span class="bar-label" id="runStatus"></span>
+        <span class="bar-label" id="issueCount" title="點一下選取第一個有問題的節點"></span>
+      </div>
+    </header>
+
+    <main>
+      <aside class="left">
+        <div class="panel-head"><span class="title">節點</span><span class="spacer"></span><button id="rescanBtn" class="ghost" title="重新掃描專案程式裡的 registerBTNode（自訂節點）">↻ 自訂</button></div>
+        <div class="palette-search"><input id="paletteSearch" type="text" placeholder="搜尋節點（/）" /></div>
+        <div id="palette"></div>
+      </aside>
+
+      <section id="center">
+        <div id="tree">
+          <div class="tree-tools">
+            <button id="fitBtn" title="縮放到看得到整棵樹（F）">⤢ 全部</button>
+          </div>
+        </div>
+        <div id="splitter" title="拖曳調整預覽的高度"></div>
+        <div id="viewWrap">
+          <div id="view"></div>
+          <div class="overlay">拖曳 Player、AI 或地上的標記移動它們（標記是黑板的位置，拖曳會改初始值）；拖曳空白處轉動視角</div>
+          <div class="preview-error" id="previewError" hidden></div>
+        </div>
+      </section>
+
+      <aside class="right">
+        <div class="tabs">
+          <button class="tab active" id="tabNode" data-tab="node">節點</button>
+          <button class="tab" id="tabBoard" data-tab="board">黑板</button>
+        </div>
+        <div id="props"></div>
+      </aside>
+    </main>
+    <div id="toast"></div>
+
+    <script type="module" src="./editor.ts"></script>
+  </body>
+</html>

@@ -107,8 +107,13 @@ export const PathFollower = defineComponent<PathFollowerData>('PathFollower', ()
 
 /**
  * 大腦：每幀執行一次行為樹。每個實體要有自己的一棵樹（請用函式建立）。
+ * 也可以設定 src（行為樹編輯器存的 .bt.json）：AIPlugin 自動載入、建立這個實體的樹與黑板。
  */
 export interface BrainData {
+  /** 行為樹檔案的網址（例如 'ai/guard.bt.json'）；空字串代表用程式設定的 tree */
+  src: string;
+  /** 覆蓋檔案裡黑板的初始值（例如每個守衛自己的巡邏點；vec3 寫 [x, y, z]） */
+  vars: Record<string, unknown>;
   /** 行為樹（每幀執行） */
   tree: BehaviorTree<object> | null;
   /** 行為樹的記憶（節點之間共用的資料，例如巡邏點、目標） */
@@ -125,6 +130,8 @@ export interface BrainData {
 
 /** 大腦元件：每幀執行實體的行為樹 */
 export const Brain = defineComponent<BrainData>('Brain', () => ({
+  src: '',
+  vars: {},
   tree: null,
   blackboard: {},
   tickRate: 0,

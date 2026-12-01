@@ -2,24 +2,29 @@
 
 開發時用的工具，每個編輯器一個資料夾（不屬於遊戲執行期的引擎，打包遊戲時不會包含）：
 
-| 資料夾           | 編輯器                                                                                    | 頁面                                                       |
-| ---------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| `ui-editor/`     | 2D 介面（XML）編輯器                                                                      | `ui-editor/index.html`，開發時在 `/ui-editor.html`         |
-| `s3d-editor/`    | 3D 場景編輯器（場景檔 `public/scenes/*.xml`）                                             | `s3d-editor/index.html`，開發時在 `/s3d-editor.html`       |
-| `shader-editor/` | 著色器編輯器（節點式，節點圖檔 `public/shaders/*.shader.json`）                           | `shader-editor/index.html`，開發時在 `/shader-editor.html` |
-| `se-editor/`     | 音效編輯器（Tone.js 合成，存成 `public/sounds/*.sfx.json` 與 `.wav`）                     | `se-editor/index.html`，開發時在 `/se-editor.html`         |
-| `p-editor/`      | 粒子編輯器（特效檔 `public/particles/*.particle.json`，遊戲用 `loadParticleEffect` 載入） | `p-editor/index.html`，開發時在 `/p-editor.html`           |
-| `portal/`        | 入口頁：列出專案，點一下切換；也能新增、刪除專案（同 `node hero select／create／remove`） | `portal/index.html`，開發時在 `/portal.html`               |
+| 資料夾           | 編輯器                                                                                     | 頁面                                                       |
+| ---------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
+| `ui-editor/`     | 2D 介面（XML）編輯器                                                                       | `ui-editor/index.html`，開發時在 `/ui-editor.html`         |
+| `s3d-editor/`    | 3D 場景編輯器（場景檔 `public/scenes/*.xml`）                                              | `s3d-editor/index.html`，開發時在 `/s3d-editor.html`       |
+| `shader-editor/` | 著色器編輯器（節點式，節點圖檔 `public/shaders/*.shader.json`）                            | `shader-editor/index.html`，開發時在 `/shader-editor.html` |
+| `se-editor/`     | 音效編輯器（Tone.js 合成，存成 `public/sounds/*.sfx.json` 與 `.wav`）                      | `se-editor/index.html`，開發時在 `/se-editor.html`         |
+| `p-editor/`      | 粒子編輯器（特效檔 `public/particles/*.particle.json`，遊戲用 `loadParticleEffect` 載入）  | `p-editor/index.html`，開發時在 `/p-editor.html`           |
+| `bt-editor/`     | 行為樹編輯器（AI，`public/ai/*.bt.json`，遊戲用 `loadBehaviorTree` 或 `<Brain src>` 載入） | `bt-editor/index.html`，開發時在 `/bt-editor.html`         |
+| `portal/`        | 入口頁：列出專案，點一下切換；也能新增、刪除專案（同 `node hero select／create／remove`）  | `portal/index.html`，開發時在 `/portal.html`               |
 
 3D 場景編輯器工具列的 📁 選單可以切換專案（`tools/project.ts` 的 `/__projects`：開發伺服器換成那個專案後重新啟動，只影響這次執行）。入口頁 `portal/` 用同一個 API 並加上 `save: true`，同時寫進 `.selected-project`（等同 `node hero select`）；專案說明（專案名稱下面那一行）可以在入口頁編輯，存在專案 `src/main.ts` 開頭註解的第一行（`/__projects/summary`）；新增、刪除專案用 `/__projects/create`、`/__projects/remove`，檔案操作和 `node hero create／remove` 共用 `tools/project-files.js`（刪除一樣要輸入專案名稱確認；預設專案不能刪，刪除這次執行正在用的專案時會先切換到預設專案）。
 
 粒子編輯器的預覽用引擎本身（`ParticlePlugin`、後製的光暈），產生特效和遊戲一樣走 `spawnParticleEffect`；特效檔的格式與讀寫在引擎的 `src/particles/effectFile.ts`、粒子貼圖（內建貼圖與圖片載入）在 `src/particles/textures.ts`，讀寫檔案、列出與匯入圖片透過 `tools/particle-files-plugin.ts`。
 
+行為樹編輯器的預覽用引擎本身（`AIPlugin` 的找路與轉向移動），但不經過 `Brain`：預覽自己每幀呼叫 `tree.tick`，才能暫停、單步、記錄每個節點這一次的結果。檔案格式、檢查與建立樹在引擎的 `src/ai/btFile.ts`，節點種類（內建節點與 `registerBTNode`）在 `src/ai/btNodes.ts`，`Brain.src` 的自動載入在 `src/ai/BrainLoader.ts`；讀寫檔案與掃描專案程式裡的自訂節點透過 `tools/bt-files-plugin.ts`（掃描規則在 `tools/bt-scan.ts`，只讀文字、不執行程式）。掃描到的自訂節點在編輯器裡登記成「預覽時回傳指定結果」的假節點。子樹（`subtree` 節點）的檔案由編輯器讀進來，預覽與檢查都用它們。「連到遊戲」透過 `BroadcastChannel('hero-bt-debug')` 和同一個瀏覽器裡的遊戲分頁溝通（遊戲那端是 `src/ai/btDebug.ts`，AIPlugin 只在開發伺服器時建立）。
+
+3D 場景編輯器的 AI 角色：素材面板的「行為樹（AI）」拖到物件上加上 `Brain`（與 `SteeringAgent`、`PathFollower`）；屬性面板的 AI 大腦列出行為樹的黑板欄位，每個角色的值存在 `Brain.vars`，位置欄位可以在畫面上點選（`viewport.pickPoints`、`viewport.setMarkers`）。編輯時 `AIPlugin.running` 是 false（角色不會自己走），試玩時才打開；專案的自訂節點在場景編輯器裡登記成替代品（條件成立、動作成功）。
+
 著色器編輯器移植自 Shader Composer：節點定義與編譯器放在引擎的 `src/shaders/graph`（遊戲用 `loadShaderGraph` 載入同一份檔案），預覽用 three.js 與引擎的 `ShaderLibrary`，讀寫檔案透過 `tools/shader-files-plugin.ts`。
 
 UI 編輯器和 3D 場景編輯器開在同一個瀏覽器時會即時同步：UI 編輯器的每個修改（還沒存檔也會）都會顯示在 3D 場景編輯器的 UI 層（`ui-sync.ts`、`s3d-editor/uilayer.ts`）。3D 場景編輯器的「編輯 UI」用 `/ui-editor.html?file=檔名` 打開指定的介面檔。
 
-所有編輯器（含入口頁）的外觀一致：共用的色票、按鈕、輸入框、下拉選單、分段按鈕、面板標題、分頁、捲軸，以及頁首的標誌與編輯器切換列（專案／UI／3D 場景／著色器／音效／粒子；「專案」回到入口頁）都在 `shared/theme.css`。開發伺服器把它放進每個頁面的 `<!-- editor-theme -->` 位置（在頁面自己的 `<style>` 之前），各編輯器的 `index.html` 只寫自己特有的樣式。共用的程式小工具（`h`、`request`、`storage`…）也在 `shared/`。
+所有編輯器（含入口頁）的外觀一致：共用的色票、按鈕、輸入框、下拉選單、分段按鈕、面板標題、分頁、捲軸，以及頁首的標誌與編輯器切換列（專案／UI／3D 場景／著色器／音效／粒子／AI；「專案」回到入口頁）都在 `shared/theme.css`。開發伺服器把它放進每個頁面的 `<!-- editor-theme -->` 位置（在頁面自己的 `<style>` 之前），各編輯器的 `index.html` 只寫自己特有的樣式。共用的程式小工具（`h`、`request`、`storage`…）也在 `shared/`。
 
 不要用瀏覽器原生的 `alert`／`confirm`／`prompt`：改用 `shared/dialog.ts` 的 `showAlert`、`showConfirm`、`showPrompt`（外觀一致；`showPrompt` 可以傳 `validate` 在框裡直接顯示錯誤；危險動作傳 `danger: true`）。
 

@@ -1,0 +1,130 @@
+{
+  "format": "hero-bt",
+  "version": 1,
+  "blackboard": {
+    "points": {
+      "type": "vec3[]",
+      "default": []
+    },
+    "index": {
+      "type": "number",
+      "default": 0
+    },
+    "target": {
+      "type": "entity",
+      "default": null
+    },
+    "lastSeen": {
+      "type": "vec3",
+      "default": null
+    }
+  },
+  "root": {
+    "type": "selector",
+    "id": "n1",
+    "label": "守衛",
+    "children": [
+      {
+        "type": "reactive",
+        "id": "n2",
+        "label": "追擊玩家",
+        "children": [
+          {
+            "type": "canSee",
+            "id": "n3",
+            "label": "看得到玩家？",
+            "params": {
+              "target": "Player",
+              "range": 7,
+              "fov": 110,
+              "occlusion": "navgrid",
+              "store": "target"
+            }
+          },
+          {
+            "type": "playerOutsideSafeZone",
+            "id": "n4",
+            "label": "不在安全區？"
+          },
+          {
+            "type": "chase",
+            "id": "n5",
+            "label": "追過去",
+            "params": {
+              "target": "$target",
+              "speed": 3,
+              "remember": "lastSeen"
+            }
+          }
+        ]
+      },
+      {
+        "type": "sequence",
+        "id": "n6",
+        "label": "搜尋",
+        "children": [
+          {
+            "type": "check",
+            "id": "n7",
+            "label": "有線索？",
+            "params": {
+              "key": "lastSeen"
+            }
+          },
+          {
+            "type": "succeed",
+            "id": "n8",
+            "children": [
+              {
+                "type": "timeout",
+                "id": "n9",
+                "params": {
+                  "seconds": 8
+                },
+                "children": [
+                  {
+                    "type": "moveTo",
+                    "id": "n10",
+                    "label": "去最後看到的地方",
+                    "params": {
+                      "target": "$lastSeen",
+                      "speed": 2.2,
+                      "stopDistance": 0.4
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "wait",
+            "id": "n11",
+            "label": "四處看看",
+            "params": {
+              "seconds": 1.5
+            }
+          },
+          {
+            "type": "set",
+            "id": "n12",
+            "label": "放棄",
+            "params": {
+              "key": "lastSeen"
+            }
+          }
+        ]
+      },
+      {
+        "type": "patrol",
+        "id": "n13",
+        "label": "巡邏",
+        "params": {
+          "points": "points",
+          "index": "index",
+          "speed": 1.6,
+          "pause": 0
+        }
+      }
+    ]
+  }
+}

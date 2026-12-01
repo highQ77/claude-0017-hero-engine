@@ -5,23 +5,22 @@
  *   ① 轉向（steering）：一群角色對同一個目標 seek／arrive／pursue／flee／evade／wander，保持距離
  *   ② 找路（path）：導航網格 + A*，點地面讓角色繞過牆走過去，寵物跟著主人
  *   ③ 狀態機（fsm）：村民在工作、口渴、喝水、回家、休息之間切換
- *   ④ 行為樹（bt）：守衛巡邏，看到玩家就追，追丟了去最後看到的地方找，再回去巡邏
+ *   ④ 行為樹（bt）：守衛巡邏，看到玩家就追，追丟了去最後看到的地方找，再回去巡邏。
+ *      行為樹是 public/ai/guard.bt.json（用行為樹編輯器 /bt-editor.html 打開修改，存檔後守衛馬上換成新的行為）；
+ *      「玩家不在安全區」是這裡用 registerBTNode 註冊的自訂節點
  *
  * 介面在 public/ui/scene.xml。
  */
 import {
-  BT,
-  BehaviorTree,
   Brain,
   NavGrid,
   PathFollower,
   type PathFollowerData,
-  Selector,
-  Sequence,
   StateMachine,
   SteeringAgent,
   type SteeringAgentData,
   type SteeringMode,
+  registerBTNode,
   sense,
 } from '@engine/ai';
 import type { Entity, World } from '@engine/ecs';
@@ -29,7 +28,7 @@ import { type Quaternion, Random, Vector3 } from '@engine/math';
 import { PluginManager } from '@engine/plugins';
 import perfMonitor from '@engine/packages/perf-monitor';
 import { OrbitControl, SceneObject, create, spawn } from '@engine/render';
-import { type Scene, Transform, math } from '@engine/scene';
+import { Name, type Scene, Transform, math } from '@engine/scene';
 import * as ui2d from '@engine/ui2d';
 import type { UILabel, UIProgressBar, UISelect, UISlider, UIStackView, UIToggle } from '@engine/ui2d';
 import { ai, audio, engine, input, render, scenes, ui, world } from './engine';
@@ -438,12 +437,17 @@ const SAFE_RADIUS = 0.9;
 let caughtCount = 0;
 let spottedCount = 0;
 
-/** 守衛的記憶（黑板）：巡邏到第幾個點、最後看到玩家的位置 */
-// 用 type（不是 interface）：Brain 的 blackboard 是 Record<string, unknown>，interface 不能直接放進去
-type GuardMemory = {
-  patrol: number;
-  lastSeen: Vector3 | null;
-};
+/** 玩家目前的位置（行為樹的自訂節點用；④ 這一頁才有） */
+let btPlayerPos: Vector3 | null = null;
+
+// 自訂節點：行為樹檔案裡寫 "type": "playerOutsideSafeZone"（行為樹編輯器會掃描到它，列在節點清單的「自訂」）
+registerBTNode({
+  type: 'playerOutsideSafeZone',
+  category: 'condition',
+  title: '玩家不在安全區',
+  description: '玩家離開了起點的綠色安全區（在安全區裡守衛看不到玩家）',
+  tick: () => btPlayerPos !== null && btPlayerPos.distanceTo(PLAYER_START) > SAFE_RADIUS,
+});
 
 const btPage: Scene = {
   name: 'bt',
@@ -489,64 +493,33 @@ const btPage: Scene = {
         [2, 6.8],
       ],
     ];
+    w.add(player, Name, { value: 'Player' }); // 行為樹用名稱找玩家（canSee 的目標 Player）
+    btPlayerPos = playerPos;
     const guards = ROUTES.map((route, gi) => {
       const points = route.map(([x, z]) => nearestWalkable(nav, { x, z }));
       const e = agentBody(w, gi === 0 ? '#ffb347' : '#ff6b9a', points[0].x, points[0].z, 1.1);
-      const agent = w.add(e, SteeringAgent, { maxSpeed: 1.6, maxForce: 12 });
-      const follower = w.add(e, PathFollower, { repathInterval: 0.4 });
+      w.add(e, Name, { value: `守衛 ${gi === 0 ? 'A' : 'B'}` }); // 行為樹編輯器「連到遊戲」的清單顯示這個名稱
+      w.add(e, SteeringAgent, { maxSpeed: 1.6, maxForce: 12 });
+      w.add(e, PathFollower, { repathInterval: 0.4 });
       const pos = w.require(e, Transform).position;
-      // 看得到玩家：在視野內（距離、角度），中間沒有牆，而且玩家不在起點的安全區
+      // 看得到玩家（介面的「被發現」計數、視野顏色用；行為樹自己用 canSee 節點判斷）
       const sees = () =>
         playerPos.distanceTo(PLAYER_START) > SAFE_RADIUS &&
         sense.canSee(w, e, player, { ...GUARD_SIGHT, occlusion: false }) &&
         walk.lineOfSight(pos, playerPos);
-
-      // 行為樹：由上往下，第一個不失敗的生效（每幀都從頭判斷，看到玩家會中斷巡邏、搜尋）
-      const tree = new BehaviorTree<GuardMemory>(
-        new Selector('守衛', [
-          new Sequence('追擊玩家', [
-            BT.condition(() => sees(), '看得到玩家？'),
-            BT.action((c) => {
-              follower.destination = null;
-              follower.targetEntity = player;
-              agent.maxSpeed = 3;
-              c.blackboard.lastSeen = playerPos.clone();
-              return 'running';
-            }, '追過去'),
-          ]),
-          new Sequence('搜尋', [
-            BT.condition((c) => c.blackboard.lastSeen !== null, '有線索？'),
-            BT.action((c) => {
-              follower.targetEntity = null;
-              if (follower.destination !== c.blackboard.lastSeen) follower.destination = c.blackboard.lastSeen;
-              agent.maxSpeed = 2.2;
-              return follower.status === 'arrived' || follower.status === 'unreachable' ? 'success' : 'running';
-            }, '去最後看到的地方'),
-            BT.wait(1.5),
-            BT.action((c) => {
-              c.blackboard.lastSeen = null;
-            }, '放棄'),
-          ]),
-          BT.action((c) => {
-            const p = points[c.blackboard.patrol % points.length];
-            follower.targetEntity = null;
-            if (follower.destination !== p) follower.destination = p;
-            agent.maxSpeed = 1.6;
-            if (follower.status === 'arrived') c.blackboard.patrol++;
-            return 'running';
-          }, '巡邏'),
-        ]),
-      );
-      // 黑板：行為樹的節點之間共用的記憶（每個守衛一份）
-      const memory: GuardMemory = { patrol: 1, lastSeen: null };
-      w.add(e, Brain, { tree: tree as BehaviorTree<object>, blackboard: memory });
-      return { e, pos, tree, memory, sees, alerted: false, name: gi === 0 ? 'A' : 'B' };
+      // 行為樹：public/ai/guard.bt.json（AIPlugin 自動載入、替每個守衛建立自己的樹與黑板）。
+      // vars 覆蓋黑板的初始值：每個守衛自己的巡邏路線；一開始站在第 0 點，所以從第 1 點開始走
+      const brain = w.add(e, Brain, {
+        src: 'ai/guard.bt.json',
+        vars: { points: points.map((p) => [p.x, 0, p.z]), index: 1 },
+      });
+      return { e, pos, brain, sees, alerted: false, name: gi === 0 ? 'A' : 'B' };
     });
 
     const resetPlayer = () => {
       playerPos.copy(PLAYER_START);
       for (const g of guards) {
-        g.memory.lastSeen = null;
+        g.brain.blackboard.lastSeen = null;
         g.alerted = false;
       }
     };
@@ -577,11 +550,11 @@ const btPage: Scene = {
           ui.toast(`被守衛 ${g.name} 發現了！`, { icon: 'warning', color: '#ff6b6b' });
           audio.play('sounds/jump.wav', { volume: 0.4, pitch: 0.7 });
         }
-        if (!seeing && g.memory.lastSeen === null) g.alerted = false; // 搜尋結束、放棄了
+        if (!seeing && !g.brain.blackboard.lastSeen) g.alerted = false; // 搜尋結束、放棄了
         drawSight(
           g.pos,
           yawOf(w.require(g.e, Transform).rotation),
-          seeing ? '#ff4040' : g.memory.lastSeen ? '#ffd166' : '#9fb0a0',
+          seeing ? '#ff4040' : g.brain.blackboard.lastSeen ? '#ffd166' : '#9fb0a0',
         );
         // 抓到了：回到起點
         if (g.pos.distanceTo(playerPos) < 0.75) {
@@ -595,11 +568,13 @@ const btPage: Scene = {
     // 左邊顯示每個守衛正在執行的節點（tree.activePath）
     engine.timers.every(
       0.2,
-      () => guards.forEach((g, i) => ui.require<UILabel>(`guard${i}`).setText(g.tree.activePath.join(' › ') || '—')),
+      () =>
+        guards.forEach((g, i) => ui.require<UILabel>(`guard${i}`).setText(g.brain.tree?.activePath.join(' › ') || '—')),
       { owner: player },
     );
   },
   teardown() {
+    btPlayerPos = null;
     ai.navGrid = null;
   },
 };
@@ -659,5 +634,10 @@ await new PluginManager(engine, { api: { ui2d } }).install(perfMonitor, {
   position: { bottom: 16, right: 16 },
 });
 
-showPage('steering');
+// 網址加上 ?page=bt（steering、path、fsm、bt）直接打開那一頁
+const startPage = new URLSearchParams(location.search).get('page') ?? 'steering';
+const pages = ui.require<UIStackView>('pages');
+const known = pages.indexOf(startPage) >= 0;
+if (known) pages.show(startPage);
+showPage(known ? startPage : 'steering');
 engine.start();

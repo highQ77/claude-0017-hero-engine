@@ -8,8 +8,11 @@ import { Brain, PathFollower, SteeringAgent } from './components';
 import type { NavGrid } from './NavGrid';
 import { arrive, evade, flee, pursue, seek, separation, truncate, wander } from './steering';
 import { NavGridKey } from './keys';
-import { registerSceneSettings } from '../scene/SceneFile';
+import { registerSceneCodecs, registerSceneSettings } from '../scene/SceneFile';
 import { aiSettings } from './sceneSettings';
+import { BrainLoader } from './BrainLoader';
+import { BTDebugBridge } from './btDebug';
+import { aiCodecs } from './sceneCodecs';
 export { NavGridKey } from './keys';
 
 /** update 階段的順序：大腦（決定要做什麼）→ 找路 → 轉向移動 */
@@ -42,6 +45,17 @@ export class AIPlugin implements Plugin {
   private offRemove: (() => void) | null = null;
   /** 取消登記場景設定 */
   private offSettings: () => void = () => {};
+  /** 取消登記場景檔存讀規則（Brain） */
+  private offCodecs: () => void = () => {};
+  /** Brain.src：載入行為樹檔案 */
+  private loader: BrainLoader | null = null;
+  /**
+   * false：不執行大腦、找路、轉向移動（例如 3D 場景編輯器在編輯時，角色不會自己走掉；試玩時才打開）。
+   * 行為樹檔案照樣載入。
+   */
+  running = true;
+  /** 開發時：讓行為樹編輯器看得到這個遊戲裡的大腦（btDebug.ts） */
+  private debug: BTDebugBridge | null = null;
 
   /** 設定或取得導航網格 */
   get navGrid(): NavGrid | null {
@@ -60,6 +74,14 @@ export class AIPlugin implements Plugin {
   }
 
   /**
+   * 重新載入所有用行為樹檔案（Brain.src）的大腦：樹與黑板重新建立。
+   * 例如晚一點才用 registerBTNode 註冊自訂節點時，之前因為不認識節點而載入失敗的大腦可以重新載入。
+   */
+  reloadBrains(): void {
+    this.loader?.reloadAll();
+  }
+
+  /**
    * @param engine 引擎
    */
   install(engine: Engine): void {
@@ -68,14 +90,44 @@ export class AIPlugin implements Plugin {
     this.world = ecs.world;
     if (this.pendingGrid) this.navGrid = this.pendingGrid;
     this.offSettings = registerSceneSettings(ecs.world, aiSettings(this));
+    this.offCodecs = registerSceneCodecs(ecs.world, aiCodecs);
+    const loader = (this.loader = new BrainLoader(ecs.world));
+    // 只在開發伺服器（有熱更新）時；打包後的遊戲不會連線
+    if (import.meta.hot && typeof BroadcastChannel !== 'undefined') this.debug = new BTDebugBridge(ecs.world);
     this.offRemove = ecs.world.onRemove(PathFollower, (e) => this.lastRepath.delete(e));
-    ecs.addSystem({ name: 'ai-brain', priority: BRAIN_PRIORITY, run: (w, t) => this.updateBrains(w, t.delta) });
-    ecs.addSystem({ name: 'ai-path', priority: PATH_PRIORITY, run: (w, t) => this.updatePaths(w, t.delta) });
-    ecs.addSystem({ name: 'ai-steering', priority: STEERING_PRIORITY, run: (w, t) => this.updateSteering(w, t.delta) });
+    ecs.addSystem({ name: 'ai-brain-load', priority: BRAIN_PRIORITY - 1, run: () => loader.update() });
+    ecs.addSystem({
+      name: 'ai-brain',
+      priority: BRAIN_PRIORITY,
+      run: (w, t) => {
+        if (this.running) this.updateBrains(w, t.delta);
+        this.debug?.update(t.delta);
+      },
+    });
+    ecs.addSystem({
+      name: 'ai-path',
+      priority: PATH_PRIORITY,
+      run: (w, t) => this.running && this.updatePaths(w, t.delta),
+    });
+    ecs.addSystem({
+      name: 'ai-steering',
+      priority: STEERING_PRIORITY,
+      run: (w, t) => this.running && this.updateSteering(w, t.delta),
+    });
   }
 
   uninstall(): void {
-    this.ecs?.removeSystem('ai-steering').removeSystem('ai-path').removeSystem('ai-brain');
+    this.ecs
+      ?.removeSystem('ai-steering')
+      .removeSystem('ai-path')
+      .removeSystem('ai-brain')
+      .removeSystem('ai-brain-load');
+    this.loader?.dispose();
+    this.loader = null;
+    this.debug?.dispose();
+    this.debug = null;
+    this.offCodecs();
+    this.offCodecs = () => {};
     this.offRemove?.();
     this.offSettings();
     this.offSettings = () => {};

@@ -4,6 +4,42 @@ export { StateMachine } from './StateMachine';
 export type { FsmState } from './StateMachine';
 export { BehaviorTree, BTNode, BT, Sequence, Selector, Parallel } from './BehaviorTree';
 export type { BTStatus, BTContext } from './BehaviorTree';
+export {
+  loadBehaviorTree,
+  behaviorTreeAsset,
+  buildBehaviorTree,
+  createBlackboard,
+  parseBTFile,
+  stringifyBTFile,
+  validateBTFile,
+  BT_FILE_FORMAT,
+  BT_FILE_VERSION,
+  SUBTREE_TYPE,
+  subtreeSources,
+  normalizeTreeUrl,
+} from './btFile';
+export type {
+  BTFile,
+  BTNodeData,
+  BTBlackboardField,
+  BTIssue,
+  BehaviorTreeAsset,
+  BuildOptions,
+  ValidateOptions,
+  SubtreeResolver,
+} from './btFile';
+export { registerBTNode, btNodeDef, btNodeDefs, BTEvent, BTLeaf } from './btNodes';
+export type {
+  BTNodeDef,
+  BTNodeRegistration,
+  BTParamDef,
+  BTParamType,
+  BTValueType,
+  BTNodeCategory,
+  BTLeafContext,
+} from './btNodes';
+export { brainCodec } from './BrainLoader';
+export { steeringAgentCodec, pathFollowerCodec } from './sceneCodecs';
 export { NavGrid } from './NavGrid';
 export { navGridToFile, navGridFromFile, encodeWalkable, decodeWalkable } from './sceneSettings';
 export type { NavGridFile } from './sceneSettings';

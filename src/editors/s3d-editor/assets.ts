@@ -8,7 +8,7 @@
 import { h } from './fields';
 import { FOLDER, listAssets, listFiles } from './files';
 
-export type AssetKind = 'prefab' | 'model' | 'texture' | 'audio' | 'shader' | 'particle';
+export type AssetKind = 'prefab' | 'model' | 'texture' | 'audio' | 'shader' | 'particle' | 'behavior';
 
 /** 拖曳時放在 dataTransfer 裡的資料型別 */
 export const ASSET_MIME = 'application/x-s3d-asset';
@@ -24,6 +24,7 @@ const TEXTURE = /\.(png|jpe?g|webp)$/i;
 const AUDIO = /\.(mp3|ogg|wav|m4a)$/i;
 const SHADER = /\.shader\.json$/i;
 const PARTICLE = /\.particle\.json$/i;
+const BEHAVIOR = /\.bt\.json$/i;
 const GROUPS: [AssetKind, string, string][] = [
   ['prefab', '預製物件', '📦'],
   ['model', '模型', '▲'],
@@ -31,6 +32,7 @@ const GROUPS: [AssetKind, string, string][] = [
   ['audio', '音效', '♪'],
   ['shader', '著色器', '◆'],
   ['particle', '粒子特效', '✦'],
+  ['behavior', '行為樹（AI）', '🧠'],
 ];
 
 export class AssetPanel {
@@ -54,6 +56,7 @@ export class AssetPanel {
         ...assets.filter((a) => AUDIO.test(a.path)).map((a): AssetRef => ({ kind: 'audio', path: a.path })),
         ...assets.filter((a) => SHADER.test(a.path)).map((a): AssetRef => ({ kind: 'shader', path: a.path })),
         ...assets.filter((a) => PARTICLE.test(a.path)).map((a): AssetRef => ({ kind: 'particle', path: a.path })),
+        ...assets.filter((a) => BEHAVIOR.test(a.path)).map((a): AssetRef => ({ kind: 'behavior', path: a.path })),
       ];
     } catch (error) {
       this.el.innerHTML = '';
@@ -91,7 +94,9 @@ export class AssetPanel {
                 ? `${item.path}\n拖到畫面上的物件：當作材質（節點圖）；雙擊預覽`
                 : kind === 'particle'
                   ? `${item.path}\n拖到空白處：新增一個粒子特效物件；拖到物件上：加在那個物件上；雙擊預覽`
-                  : `${item.path}\n拖到畫面上放置；雙擊預覽`;
+                  : kind === 'behavior'
+                    ? `${item.path}\n拖到物件上：讓它用這棵行為樹（加上 AI 大腦、轉向移動、找路）；拖到空白處：新增一個角色；雙擊用行為樹編輯器打開`
+                    : `${item.path}\n拖到畫面上放置；雙擊預覽`;
         if (kind === 'texture') {
           const img = h('img', 'asset-thumb');
           img.src = item.path;

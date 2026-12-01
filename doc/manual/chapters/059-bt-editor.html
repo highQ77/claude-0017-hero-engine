@@ -1,0 +1,88 @@
+<!-- group: 核心 -->
+<h1>行為樹編輯器</h1>
+<p class="lead">行為樹編輯器是開發時使用的網頁工具，用來做 AI 的行為（守衛巡邏、看到玩家就追、膽小的動物逃跑…）：把節點排成一棵樹，旁邊的預覽用引擎本身（<code>AIPlugin</code> 的找路與轉向移動）實際執行，每個節點依這一次的結果亮起來。每棵樹存成 <code>public/ai/名稱.bt.json</code>，遊戲用 <code>loadBehaviorTree</code> 載入，或在場景檔寫 <code>&lt;Brain src="…"/&gt;</code>。它只在 <code>node hero dev</code> 時提供。</p>
+
+<h2>開啟</h2>
+<p>執行 <code>node hero dev</code> 後打開 <code>/bt-editor.html</code>，或按任何一個編輯器頁首切換列的「AI」。網址加上 <code>?file=名稱</code> 會直接開啟那棵樹。</p>
+
+<h2>畫面配置</h2>
+<ul>
+  <li><b>工具列</b>：第一排是檔案（開啟、新增、刪除、範例、複製程式碼、儲存 ⌘/Ctrl+S）；第二排是復原／重做、預覽的控制：執行／暫停（空白鍵）、單步（<kbd>.</kbd>）、重設（<kbd>R</kbd>）、速度，以及牆、找路、視野。右邊是目前執行中的節點路徑，和檢查出的錯誤、提醒數量（點一下選取第一個有問題的節點）。</li>
+  <li><b>左邊</b>：節點清單，分成流程、裝飾、條件、動作與自訂。點一下加到選取的節點下面（選取的節點放不下子節點時放在它後面）；也可以拖到樹上。上面的搜尋框可以用名稱或說明找節點（<kbd>/</kbd>）。</li>
+  <li><b>中間上面</b>：樹。由上往下排列，<b>子節點由左到右就是執行順序</b>。拖曳節點搬移：放在節點中間變成它的子節點，放在左、右兩側插到它前面、後面。雙擊改名稱；節點右下角的按鈕摺疊子節點；拖曳空白處平移、滾輪縮放、「⤢ 全部」（<kbd>F</kbd>）縮放到看得到整棵樹。有錯誤的節點是紅框，滑鼠移上去看得到原因。</li>
+  <li><b>中間下面</b>：預覽。20×20 公尺的場地、幾道牆（導航網格會繞過），橘色的「AI」執行這棵樹，藍色的「Player」可以用滑鼠拖曳；參數裡用到的其他實體名稱也會各放一個。黑板裡的位置（例如巡邏點）是地上的彩色標記，拖曳標記會修改它的初始值。中間的分隔線可以拖曳調整高度。</li>
+  <li><b>右邊</b>：「節點」分頁是選取節點的名稱、停用、中斷點、參數、註解與操作（包進流程或裝飾節點、拆開、左右交換、複製一份、刪除）；「黑板」分頁是黑板欄位。</li>
+</ul>
+
+<h2>節點</h2>
+<p>每次執行（每幀，或 <code>Brain</code> 的 <code>tickRate</code>）從根節點開始，每個節點回傳<b>成功</b>、<b>失敗</b>或<b>執行中</b>（還沒做完，下次繼續）。</p>
+<table>
+  <thead><tr><th>分類</th><th>節點</th></tr></thead>
+  <tbody>
+    <tr><td>流程</td><td><b>依序執行</b>（全部成功才成功；會記得做到哪一步）、<b>條件依序</b>（每次都從頭重新檢查，前面的條件不成立時中斷後面的動作）、<b>優先選擇</b>（第一個不失敗的生效；每次從最左邊重新判斷，所以「看到玩家」會中斷「巡邏」）、<b>同時執行</b></td></tr>
+    <tr><td>裝飾</td><td><b>反轉</b>、<b>一定成功</b>、<b>重複</b>、<b>冷卻</b>（做完後幾秒內直接失敗）、<b>逾時</b>（太久就失敗）</td></tr>
+    <tr><td>條件</td><td><b>看得到</b>（距離、視角、物理或導航網格的遮擋；可以把看到的實體、位置存進黑板）、<b>在範圍內</b>、<b>檢查黑板</b>（有值、是空的、比較大小）、<b>機率</b></td></tr>
+    <tr><td>動作</td><td><b>等待</b>、<b>前往</b>、<b>追擊</b>、<b>逃離</b>、<b>漫步</b>、<b>巡邏</b>、<b>停下</b>、<b>面向</b>、<b>設定黑板</b>、<b>加減數值</b>、<b>發出事件</b>、<b>輸出訊息</b></td></tr>
+  </tbody>
+</table>
+<p>移動類的動作需要角色有 <code>SteeringAgent</code>；同時有 <code>PathFollower</code> 而且設定了導航網格時會找路繞過牆，否則直線前往。</p>
+<p>參數的值可以是固定值，也可以選「黑板」讀黑板欄位（檔案裡寫成 <code>"$名稱"</code>）。目標寫實體名稱（<code>Name</code> 元件，例如 <code>Player</code>）、「自己」，或黑板裡存的實體。</p>
+
+<h2>黑板</h2>
+<p>黑板是這棵樹的記憶，每個角色一份：巡邏點、看到的目標、最後看到玩家的地方……型別有 <code>number</code>、<code>boolean</code>、<code>string</code>、<code>vec3</code>（位置，可以是空）、<code>vec3[]</code>（位置清單）、<code>entity</code>（執行時才知道的實體，例如「看得到」存進來的）。黑板欄位改名時，用到它的節點會一起改。執行中每個欄位下面會顯示目前的值。</p>
+
+<h2>預覽與除錯</h2>
+<ul>
+  <li>執行時，這一次執行到的節點依結果上色：<b>黃</b>（執行中）、<b>綠</b>（成功）、<b>紅</b>（失敗）；沒執行到的變淡。連線也一樣，看得出現在走哪一條。</li>
+  <li><b>單步</b>每次只執行一次，看清楚每個節點的結果；<b>中斷點</b>（<kbd>F9</kbd>）讓預覽執行到那個節點時自動暫停並選取它。</li>
+  <li>「視野」顯示每個「看得到」節點的範圍（看到時變紅）與找到的路徑；黑板裡的位置（例如最後看到玩家的地方）是黃色的球。</li>
+  <li>執行中修改樹會馬上換成新的樹，位置和黑板的值保留；「重設」讓一切回到初始值。</li>
+</ul>
+
+<h2>子樹</h2>
+<p>「子樹」節點執行另一個行為樹檔案，例如好幾種敵人共用的「受傷逃跑」：在參數選檔案，按「開啟」用新分頁編輯它。子樹和主樹共用同一份黑板，子樹的黑板欄位會加進來（「黑板」分頁的「子樹的欄位」列出它們，要在子樹的檔案裡修改）。編輯器會檢查子樹找不找得到、有沒有互相引用（循環）。遊戲裡 <code>loadBehaviorTree</code> 載入主樹時會一起載入用到的子樹；開發時子樹存檔，用到它的角色也會換成新的樹。</p>
+
+<h2>連到遊戲（即時除錯）</h2>
+<p>在同一個瀏覽器的另一個分頁開著遊戲（<code>node hero dev</code> 的遊戲頁、3D 場景編輯器的試玩也可以）時，工具列的「連到遊戲…」會列出遊戲裡所有的 AI 大腦（名稱是 <code>Name</code> 元件）。選一個：如果它用的是行為樹檔案，編輯器打開那個檔案，樹上顯示的就是<b>遊戲裡那個角色</b>每個節點這一次的結果，「黑板」分頁顯示它的黑板目前的值；樹的外框變成粉紅色。再選「中斷連線」、按執行或單步回到預覽。遊戲重新整理或關掉時自動中斷。只在開發時有這個功能（打包後的遊戲不會連線）。</p>
+<p>連線時可以照常修改、存檔：存檔後遊戲裡用到這個檔案的角色馬上換成新的樹（黑板保留目前的值），很適合邊玩邊調。</p>
+
+<h2>自訂節點</h2>
+<p>內建節點不夠時，在遊戲程式裡用 <code>registerBTNode</code> 註冊自己的條件或動作（要在載入行為樹之前）：</p>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="註冊自訂節點">
+import { registerBTNode } from '@engine/ai';
+
+registerBTNode({
+  type: 'attack',
+  category: 'action',
+  title: '攻擊',
+  description: '對黑板裡的目標造成傷害',
+  params: {
+    damage: { type: 'number', label: '傷害', default: 10, min: 0 },
+    target: { type: 'target', label: '目標', default: '$target' },
+  },
+  tick(ctx) {
+    hurt(ctx.params.target, ctx.params.damage); // 遊戲自己的函式
+  },
+});
+</script>
+<p>編輯器會掃描專案 <code>src/</code> 裡的 <code>registerBTNode</code>（只讀文字、不執行程式），列在節點清單的「自訂」，參數一樣有輸入欄位；改了程式後按「↻ 自訂」重新掃描。<code>type</code>、<code>title</code> 與參數要直接寫成文字、數字、<code>true</code>／<code>false</code>，編輯器才看得到。因為程式在遊戲裡，預覽時自訂節點用右邊「模擬結果」選的結果代替（成功、失敗、執行中）。</p>
+<p>另一個不寫自訂節點的方法：用「發出事件」節點，遊戲程式收聽 <code>BTEvent</code>（<code>world.events.on(BTEvent, ({ entity, name, value }) =&gt; …)</code>）去播動畫、音效或攻擊。</p>
+
+<h2>在遊戲裡使用</h2>
+<p>工具列的「複製程式碼」會複製這段（檔名換成目前的樹）：</p>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="載入行為樹編輯器做的 AI">
+import { Brain, loadBehaviorTree } from '@engine/ai';
+
+const ai = await loadBehaviorTree('ai/guard.bt.json');
+// 每個角色一棵自己的樹（角色要有 SteeringAgent，找路再加 PathFollower）
+world.add(enemy, Brain, { tree: ai.create(), blackboard: ai.blackboard() });
+// 每個角色可以有自己的黑板初始值，例如不同的巡邏點
+world.add(enemy2, Brain, { tree: ai.create(), blackboard: ai.blackboard({ points: [[0, 0, 0], [6, 0, 0]] }) });
+</script>
+<p>也可以在 <a href="#/scene-editor">3D 場景編輯器</a>把行為樹拖到物件上，每個角色的巡邏點直接在畫面上點選（見「AI 角色」）。</p>
+<p>也可以只設定 <code>Brain</code> 的 <code>src</code>：<code>AIPlugin</code> 會自動載入檔案、替這個角色建立樹與黑板，<code>vars</code> 覆蓋黑板的初始值。場景檔寫成 <code>&lt;Brain src="ai/guard.bt.json"&gt;&lt;vars alert="false"/&gt;&lt;/Brain&gt;</code>。開發時在編輯器存檔後，用到這個檔案的角色會自動換成新的樹（黑板保留目前的值）。</p>
+<ul>
+  <li>檔案格式：<code>{ "format": "hero-bt", "version": 1, "blackboard": { 名稱: { "type", "default" } }, "root": 節點 }</code>，節點是 <code>{ "type", "id", "label", "params", "children", "disabled", "comment" }</code>，省略的參數用預設值。<code>disabled: true</code> 的節點（連同子節點）不會產生。</li>
+  <li><code>validateBTFile</code> 檢查樹（編輯器標在節點上的那些問題）；有錯誤時 <code>loadBehaviorTree</code> 會失敗並說明是哪個節點。</li>
+</ul>
+<div class="tip">編輯器的「範例」有守衛（巡邏、追擊、去最後看到的地方找）、膽小的動物、砲塔與跟班，可以直接載入修改。完整的遊戲範例在 <code>projects/official-demo-006-ai</code> 的「行為樹」分頁（網址加 <code>?page=bt</code> 直接打開）：兩個守衛用 <code>public/ai/guard.bt.json</code>，每個守衛的巡邏路線用 <code>vars</code> 給；「玩家不在安全區」是 <code>registerBTNode</code> 註冊的自訂節點。開著遊戲，用行為樹編輯器「連到遊戲」選「守衛 A」，就看得到它正在想什麼。</div>

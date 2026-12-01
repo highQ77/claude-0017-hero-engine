@@ -15,12 +15,19 @@ export interface BTContext<B extends object = Record<string, unknown>> {
   blackboard: B;
 }
 
+/** 每次 BehaviorTree.tick 加一（節點記下自己最後一次是在第幾次執行的，除錯時看得出這次有沒有執行到） */
+let tickSerial = 0;
+
 /** 行為樹節點 */
 export abstract class BTNode<B extends object = Record<string, unknown>> {
   /** 除錯用名稱 */
   label: string;
+  /** 行為樹檔案（*.bt.json）裡的節點 id（用程式建立的節點是 null；編輯器用它對應執行狀態） */
+  id: string | null = null;
   /** 上一次 tick 的結果 */
   lastStatus: BTStatus | null = null;
+  /** 最後一次執行是第幾次（和 BehaviorTree.lastTick 一樣代表這一次有執行到） */
+  lastTick = -1;
 
   /**
    * @param label 除錯用名稱
@@ -34,6 +41,7 @@ export abstract class BTNode<B extends object = Record<string, unknown>> {
    * @param ctx 這次執行的環境：實體、黑板、時間
    */
   tick(ctx: BTContext<B>): BTStatus {
+    this.lastTick = tickSerial;
     const status = this.run(ctx);
     this.lastStatus = status;
     if (status !== 'running') this.onFinish();
@@ -220,6 +228,7 @@ class Cooldown<B extends object> extends Decorator<B> {
   }
   override tick(ctx: BTContext<B>): BTStatus {
     if (this.remaining > 0) {
+      this.lastTick = tickSerial;
       this.remaining -= ctx.dt;
       this.lastStatus = 'failure';
       return 'failure';
@@ -402,6 +411,9 @@ export const BT = {
  * 行為樹：每個實體要有自己的一棵（節點裡記錄了執行進度），請用函式建立。
  */
 export class BehaviorTree<B extends object = Record<string, unknown>> {
+  /** 最近一次執行的編號：節點的 lastTick 和它一樣，代表這一次有執行到（除錯用） */
+  lastTick = -1;
+
   constructor(/** 根節點 */ readonly root: BTNode<B>) {}
 
   /**
@@ -409,7 +421,21 @@ export class BehaviorTree<B extends object = Record<string, unknown>> {
    * @param ctx 這次執行的環境：實體、黑板、時間
    */
   tick(ctx: BTContext<B>): BTStatus {
+    this.lastTick = ++tickSerial;
     return this.root.tick(ctx);
+  }
+
+  /**
+   * 每個節點這一次的結果（除錯用）：id → [結果, 這一次有沒有執行到]；沒有 id 的節點（用程式建立的）不列
+   */
+  nodeStates(): Map<string, [BTStatus, boolean]> {
+    const out = new Map<string, [BTStatus, boolean]>();
+    const walk = (n: BTNode<B>) => {
+      if (n.id !== null && n.lastStatus !== null) out.set(n.id, [n.lastStatus, n.lastTick === this.lastTick]);
+      for (const c of n.children) walk(c);
+    };
+    walk(this.root);
+    return out;
   }
 
   /** 重設所有節點的狀態（例如冷卻、等待） */

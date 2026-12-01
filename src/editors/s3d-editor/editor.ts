@@ -29,7 +29,7 @@ import {
   type SceneFileEntity,
   type ScenePreviewMessage,
 } from '../../scene';
-import type { NavGridFile } from '../../ai';
+import { type BTFile, type NavGridFile, btNodeDef, parseBTFile, registerBTNode } from '../../ai';
 import { fitCollider } from './colliders';
 import { ASSET_MIME, AssetPanel, type AssetRef } from './assets';
 import { AssetPreview } from './assetPreview';
@@ -60,7 +60,7 @@ import { PRESETS } from './presets';
 import { SceneViewport, type GizmoMode } from './viewport';
 import { uiEditorName } from '../ui-sync';
 import { showConfirm, showPrompt } from '../shared/dialog';
-import { requestText } from '../shared/http';
+import { request, requestText } from '../shared/http';
 import { storage } from '../shared/storage';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -177,7 +177,16 @@ async function saveAssetText(asset: AssetRef, text: string): Promise<void> {
   if (editingIt && current) await open(current);
   else refreshView();
 }
-const assets = new AssetPanel($('assets'), (asset) => assetPreview.open(asset));
+const assets = new AssetPanel($('assets'), (asset) =>
+  asset.kind === 'behavior' ? openBehavior(asset.path) : assetPreview.open(asset),
+);
+
+/** 用行為樹編輯器打開行為樹檔案（ai/guard.bt.json） */
+function openBehavior(url: string): void {
+  const m = /^\/?ai\/([^/]+)\.bt\.json$/.exec(url.trim());
+  if (!m) return showStatus('行為樹編輯器只能打開 public/ai/ 裡的 .bt.json', 'warn');
+  window.open(`/bt-editor.html?file=${encodeURIComponent(m[1])}`, 'hero-bt-editor');
+}
 const hierarchy = new HierarchyPanel($('tree'), doc, {
   onSelect: (ids) => select(ids),
   keepWorld,
@@ -215,6 +224,7 @@ const inspector = new Inspector($('props'), doc, {
     if (kind === 'models') return assets.paths('model');
     if (kind === 'sounds') return assets.paths('audio');
     if (kind === 'particles') return assets.paths('particle');
+    if (kind === 'behaviors') return assets.paths('behavior');
     const e = viewport.sync.entityOf(id);
     return (e !== undefined ? viewport.world.get(e, Model)?.animations : undefined)?.map((c) => c.name) ?? [];
   },
@@ -239,7 +249,63 @@ const inspector = new Inspector($('props'), doc, {
     if (!url) showStatus('專案裡還沒有節點圖：在著色器編輯器新增、儲存後，再回來選「節點圖」', 'warn');
     openShaderEditor(url);
   },
+  behaviorFile: (src) => behaviorFile(src),
+  openBehavior: (src) => openBehavior(src),
+  pickPoints: (onPoint) => viewport.pickPoints(onPoint),
+  setMarkers: (groups) => viewport.setMarkers(groups),
 });
+
+/**
+ * 專案程式裡用 registerBTNode 註冊的自訂節點：編輯器不執行遊戲的程式，所以登記成替代品
+ * （條件一律成立、動作一律成功），試玩時用到自訂節點的行為樹才能載入。
+ */
+let customBTOff: (() => void)[] = [];
+async function registerCustomBTNodes(): Promise<void> {
+  try {
+    const list = await request<{ type: string; category: 'condition' | 'action'; title: string }[]>('/__bt/custom');
+    for (const off of customBTOff) off();
+    customBTOff = [];
+    for (const n of list) {
+      if (btNodeDef(n.type)?.builtin) continue;
+      try {
+        customBTOff.push(
+          registerBTNode({
+            type: n.type,
+            category: n.category,
+            title: n.title,
+            description: '（3D 場景編輯器試玩時的替代品：條件一律成立、動作一律成功）',
+            tick: () => (n.category === 'condition' ? true : 'success'),
+          }),
+        );
+      } catch {
+        /* 名稱不合法：略過 */
+      }
+    }
+  } catch {
+    /* 開發伺服器沒有 /__bt：略過 */
+  }
+}
+
+/** 讀過的行為樹檔案（AI 大腦的黑板欄位用；存檔時清掉） */
+const behaviorFiles = new Map<string, Promise<BTFile | null>>();
+function behaviorFile(src: string): Promise<BTFile | null> {
+  const key = src.trim().replace(/^\.?\//, '');
+  let p = behaviorFiles.get(key);
+  if (!p) {
+    p = fetch(`/${key}`, { cache: 'no-store' })
+      .then(async (r) => (r.ok ? parseBTFile(await r.text()) : null))
+      .catch(() => null);
+    behaviorFiles.set(key, p);
+  }
+  return p;
+}
+if (import.meta.hot)
+  import.meta.hot.on('hero:file-changed', (data: { path: string }) => {
+    if (!data.path.endsWith('.bt.json')) return;
+    behaviorFiles.delete(data.path);
+    assets.refresh();
+    inspector.rebuild();
+  });
 
 /** 專案 src/ 裡的腳本（開啟時讀一次；回到編輯器分頁時重新讀：改了程式馬上看得到） */
 let scriptInfos: ScriptInfo[] = [];
@@ -254,6 +320,7 @@ async function refreshScripts(): Promise<void> {
   }
 }
 void refreshScripts();
+void registerCustomBTNodes();
 window.addEventListener('focus', () => {
   void refreshScripts();
   // 著色器編輯器新存的節點圖檔、放進 public 的素材
@@ -558,6 +625,34 @@ function placeAsset(asset: AssetRef, at: { point: number[]; id: string | null } 
         id: baseName(asset.path).replace(/\.particle$/, ''),
         name: baseName(asset.path).replace(/\.particle$/, ''),
         components: { Transform: { position: point }, ParticleFx: fx },
+      });
+  } else if (asset.kind === 'behavior') {
+    // 拖到物件上：讓它用這棵行為樹（沒有轉向移動、找路時一起加上）；空白處：新增一個角色
+    // 拖到地面這類又大又平的物件上：當作拖到空白處（不要讓地面變成 AI）
+    const hit = at ? at.id : primary();
+    const size = hit ? viewport.sizeOf(hit) : null;
+    const target = hit && size && Math.max(size.x, size.z) <= 4 ? hit : null;
+    const name = baseName(asset.path).replace(/\.bt$/, '');
+    if (target && entityView(target)) {
+      const has = entityView(target)?.components ?? {};
+      doc.commit('加上 AI 大腦', (d) => {
+        writeComponent(d, target, 'Brain', { ...((has.Brain as object) ?? {}), src: asset.path });
+        if (!has.SteeringAgent) writeComponent(d, target, 'SteeringAgent', { maxSpeed: 2.5 });
+        if (!has.PathFollower) writeComponent(d, target, 'PathFollower', {});
+      });
+      select(target);
+    } else
+      addEntity('AI 角色', {
+        id: name,
+        name,
+        components: {
+          // 膠囊的中心在半身高（0.6）：站在地上
+          Transform: { position: [point[0], point[1] + 0.6, point[2]] },
+          MeshRenderer: { geometry: { capsule: [0.3, 0.6] }, material: '#ffb347', castShadow: true },
+          Brain: { src: asset.path },
+          SteeringAgent: { maxSpeed: 2.5 },
+          PathFollower: {},
+        },
       });
   } else if (asset.kind === 'shader') {
     const hit = at ? at.id : primary();
