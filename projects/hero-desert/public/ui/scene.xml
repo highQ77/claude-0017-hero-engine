@@ -12,7 +12,7 @@
   <UIStyle name="hint" fontSize="11" color="#7f8aa6" lineHeight="1.4"/>
   <UIStyle name="group" gap="5" padding="10" background="rgba(255,255,255,0.04)" radius="8"/>
 
-  <UILabel fontSize="28" fontWeight="bold" color="#ffffff">desert</UILabel>
+  <UILabel fontSize="28" fontWeight="bold" color="#ffffff">Hero Engine</UILabel>
 
   <!-- ───────── 右：後製調控面板（預設收合，按右上角「後製調整」展開） ───────── -->
   <UILayout id="fxPanel" hidden="true" position="absolute" top="16" right="16" bottom="16" width="300" padding="12" gap="10"
@@ -107,16 +107,38 @@
         <UISlider id="aoIntensity" min="0" max="3" step="0.05" showValue="true" onInput="fx"/>
       </UILayout>
 
-      <!-- 月光光束（自訂後製，設定在 src/godrays.ts） -->
+      <!-- 星空（不是後製，是天空穹頂；設定在 src/stars.ts） -->
       <UILayout style="group">
-        <UIToggle id="godrays" text="月光光束（god rays）" onChange="godrays"/>
-        <UILabel style="hint">月光從船身、船帆的縫隙透出來</UILabel>
-        <UILabel style="field">強度</UILabel>
-        <UISlider id="godrayIntensity" min="0" max="2" step="0.01" showValue="true" onInput="godrays"/>
-        <UILabel style="field">長度</UILabel>
-        <UISlider id="godrayLength" min="0" max="1" step="0.01" showValue="true" onInput="godrays"/>
-        <UILabel style="field">衰減</UILabel>
-        <UISlider id="godrayDecay" min="0.9" max="1" step="0.001" showValue="true" onInput="godrays"/>
+        <UIToggle id="stars" text="星空" onChange="stars"/>
+        <UILabel style="hint">星星、銀河、流星；地平線與月亮旁邊的星星比較少</UILabel>
+        <UILabel style="field">亮度</UILabel>
+        <UISlider id="starBrightness" min="0" max="3" step="0.05" showValue="true" onInput="stars"/>
+        <UILabel style="field">數量</UILabel>
+        <UISlider id="starDensity" min="0" max="3" step="0.05" showValue="true" onInput="stars"/>
+        <UILabel style="field">閃爍</UILabel>
+        <UISlider id="starTwinkle" min="0" max="2" step="0.05" showValue="true" onInput="stars"/>
+        <UILabel style="field">銀河</UILabel>
+        <UISlider id="starMilkyWay" min="0" max="3" step="0.05" showValue="true" onInput="stars"/>
+        <UILabel style="field">流星（頻率）</UILabel>
+        <UISlider id="starMeteors" min="0" max="5" step="0.1" showValue="true" onInput="stars"/>
+      </UILayout>
+
+      <!-- 材質與光影（不是後製，是材質；設定在 src/surfaces.ts） -->
+      <UILayout style="group">
+        <UILabel fontSize="13" fontWeight="bold" color="#b9cbff">材質與光影</UILabel>
+        <UILabel style="hint">疊加在烘焙光影上的即時細節（0 = 關閉）</UILabel>
+        <UILabel style="field">凹凸（沙紋、木紋）</UILabel>
+        <UISlider id="surfRelief" min="0" max="3" step="0.05" showValue="true" onInput="surfaces"/>
+        <UILabel style="field">沙粒反光</UILabel>
+        <UISlider id="surfSparkle" min="0" max="3" step="0.05" showValue="true" onInput="surfaces"/>
+        <UILabel style="field">光澤</UILabel>
+        <UISlider id="surfSpecular" min="0" max="3" step="0.05" showValue="true" onInput="surfaces"/>
+        <UILabel style="field">月光</UILabel>
+        <UISlider id="surfMoon" min="0" max="3" step="0.05" showValue="true" onInput="surfaces"/>
+        <UILabel style="field">幽靈的光</UILabel>
+        <UISlider id="surfGhost" min="0" max="3" step="0.05" showValue="true" onInput="surfaces"/>
+        <UILabel style="field">船帆透光</UILabel>
+        <UISlider id="surfSail" min="0" max="3" step="0.05" showValue="true" onInput="surfaces"/>
       </UILayout>
 
       <!-- 沙塵（不是後製，是粒子；設定在 src/dust.ts） -->

@@ -11,6 +11,10 @@ import { type GeometryDesc, type MeshBasicMaterial, MeshRenderer, create, spawn 
 import { Transform, math } from '@engine/scene';
 import { ecs, world as gameWorld } from './engine';
 import type { CastRay, SurfaceHit } from './ground';
+import { ShaderLibrary, tsl } from '@engine/shaders';
+import { MAX_GHOST_LIGHTS, updateGhostLights } from './surfaces';
+
+const { abs, dot, float, max, normalize, pow, vec3, vec4 } = tsl;
 
 /** 幽靈的數量 */
 export const GHOST_COUNT = 5;
@@ -97,8 +101,14 @@ const geometries = {
   mouth: create.geometry({ sphere: [0.22, 12, 8] }),
 };
 
-const bodyMaterial = create.material({
-  basic: {
+/**
+ * 身體：疊加發光的半透明靈體。邊緣（側面看過去比較厚的地方）比較亮、中間比較透，
+ * 身體裡有慢慢往上飄的明暗（像煙霧在流動）
+ */
+const bodyLibrary = new ShaderLibrary().define({
+  name: 'ghost-body',
+  base: 'basic',
+  options: {
     color: new Color('#bfe8ff').multiplyScalar(GHOST_BRIGHTNESS),
     transparent: true,
     opacity: 0.5,
@@ -106,7 +116,17 @@ const bodyMaterial = create.material({
     depthWrite: false,
     side: 'double',
   },
+  output: (c, color) => {
+    // 雙面：背面的法線朝裡，用絕對值
+    const facing = abs(dot(c.viewDir, normalize(c.worldNormal.add(vec3(0, 1e-5, 0)))));
+    // max(…, 0)：浮點誤差會讓 facing 略大於 1，負數的次方是 NaN（後製的光暈會把 NaN 擴散成黑色方塊）
+    const rim = pow(max(float(1).sub(facing), 0), 2.5);
+    const swirl = c.fn.noise3(c.worldPosition.mul(0.8).add(vec3(0, c.time.mul(-0.7), 0)));
+    const k = rim.mul(1.1).add(0.25).mul(swirl.mul(0.5).add(0.75));
+    return vec4(color.rgb.mul(k), color.a);
+  },
 });
+const bodyMaterial = bodyLibrary.createMaterial('ghost-body');
 const faceMaterial = create.material({ basic: { color: '#05070c', fog: false } });
 
 /** 影子的貼圖：中間黑、往外漸漸透明的圓 */
@@ -210,6 +230,25 @@ function orbitPoint(g: GhostData, angle: number, out: Vector3): Vector3 {
     CENTER.z - x * sinYaw + z * cosYaw,
   );
 }
+
+/** 幽靈的光（照亮附近的沙地、船身）：每幀收集位置交給 surfaces.ts */
+const lightPositions: Vector3[] = [];
+ecs.addSystem({
+  name: 'ghost-lights',
+  phase: 'lateUpdate',
+  run: (world) => {
+    let i = 0;
+    world.query([Transform, Ghost]).each((_e, t) => {
+      if (i >= MAX_GHOST_LIGHTS) return;
+      // 光從身體中間發出（原點在身體下半部）
+      (lightPositions[i] ??= new Vector3()).copy(t.position).add(BODY_CENTER);
+      i++;
+    });
+    lightPositions.length = i;
+    updateGhostLights(lightPositions);
+  },
+});
+const BODY_CENTER = new Vector3(0, 0.8 * GHOST_SCALE, 0);
 
 ecs.each('ghost-wander', [Transform, Ghost], (_e, t, g, time) => {
   g.time += time.delta;

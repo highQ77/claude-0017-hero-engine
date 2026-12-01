@@ -105,7 +105,9 @@ export function spawnDust(world: World): void {
       acceleration: { x: 0, y: -0.6, z: 0 }, // 沙比空氣重，慢慢落下
       size: [0.12, 0.26],
       sizeEnd: 0.6,
-      stretch: 2.5,
+      // 拉長後的長度 = 大小 ×（速度 × stretch × 10 + 1）：速度 10～17 時約 0.5～1 公尺的短線。
+      // 不要調太大：2.5 會拉成幾十公尺長、貫穿整個畫面的細線
+      stretch: 0.04,
       color: '#e2cba4',
       colorEnd: '#b59a74',
       opacity: 0.7,

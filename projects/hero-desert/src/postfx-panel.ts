@@ -9,7 +9,8 @@ import { Color } from '@engine/math';
 import type { PostFxSettings } from '@engine/postfx';
 import type { UICheckBox, UILabel, UISelect, UISlider } from '@engine/ui2d';
 import { DUST_DEFAULTS, dustSettings } from './dust';
-import { GODRAY_DEFAULTS, godraySettings } from './godrays';
+import { STAR_DEFAULTS, starSettings } from './stars';
+import { SURFACE_DEFAULTS, surfaceSettings } from './surfaces';
 import { engine, postfx, ui } from './engine';
 
 type S = PostFxSettings;
@@ -86,7 +87,28 @@ function syncControls(): void {
   ui.require<UISlider>('tintAmount').value = amount;
   showTint();
   syncDust();
-  syncGodrays();
+  syncStars();
+  syncSurfaces();
+}
+
+// ───────── 材質與光影（不是後製；surfaces.ts 的 surfaceSettings） ─────────
+
+/** 滑桿 id → 設定的欄位 */
+const SURFACE_SLIDERS = {
+  surfRelief: 'relief',
+  surfSparkle: 'sparkle',
+  surfSpecular: 'specular',
+  surfMoon: 'moonlight',
+  surfGhost: 'ghostLight',
+  surfSail: 'sailGlow',
+} as const;
+
+function syncSurfaces(): void {
+  for (const [id, key] of Object.entries(SURFACE_SLIDERS)) ui.require<UISlider>(id).value = surfaceSettings[key];
+}
+
+function applySurfaces(): void {
+  for (const [id, key] of Object.entries(SURFACE_SLIDERS)) surfaceSettings[key] = ui.require<UISlider>(id).value;
 }
 
 // ───────── 沙塵（粒子，不是後製；dust.ts 的 dustSettings） ─────────
@@ -105,20 +127,24 @@ function applyDust(): void {
   dustSettings.wind = ui.require<UISlider>('dustWind').value;
 }
 
-// ───────── 月光光束（自訂後製；godrays.ts 的 godraySettings） ─────────
+// ───────── 星空（天空穹頂，不是後製；stars.ts 的 starSettings） ─────────
 
-function syncGodrays(): void {
-  ui.require<UICheckBox>('godrays').checked = godraySettings.enabled;
-  ui.require<UISlider>('godrayIntensity').value = godraySettings.intensity;
-  ui.require<UISlider>('godrayLength').value = godraySettings.length;
-  ui.require<UISlider>('godrayDecay').value = godraySettings.decay;
+function syncStars(): void {
+  ui.require<UICheckBox>('stars').checked = starSettings.enabled;
+  ui.require<UISlider>('starBrightness').value = starSettings.brightness;
+  ui.require<UISlider>('starDensity').value = starSettings.density;
+  ui.require<UISlider>('starTwinkle').value = starSettings.twinkle;
+  ui.require<UISlider>('starMilkyWay').value = starSettings.milkyWay;
+  ui.require<UISlider>('starMeteors').value = starSettings.meteors;
 }
 
-function applyGodrays(): void {
-  godraySettings.enabled = ui.require<UICheckBox>('godrays').checked;
-  godraySettings.intensity = ui.require<UISlider>('godrayIntensity').value;
-  godraySettings.length = ui.require<UISlider>('godrayLength').value;
-  godraySettings.decay = ui.require<UISlider>('godrayDecay').value;
+function applyStars(): void {
+  starSettings.enabled = ui.require<UICheckBox>('stars').checked;
+  starSettings.brightness = ui.require<UISlider>('starBrightness').value;
+  starSettings.density = ui.require<UISlider>('starDensity').value;
+  starSettings.twinkle = ui.require<UISlider>('starTwinkle').value;
+  starSettings.milkyWay = ui.require<UISlider>('starMilkyWay').value;
+  starSettings.meteors = ui.require<UISlider>('starMeteors').value;
 }
 
 /** 控制項 → postfx.settings（色偏只在動到色偏滑桿時才改，避免換算誤差改掉場景檔原本的顏色） */
@@ -163,11 +189,13 @@ ui.setHandlers({
       else target[k] = v;
     }
     Object.assign(dustSettings, DUST_DEFAULTS);
-    Object.assign(godraySettings, GODRAY_DEFAULTS);
+    Object.assign(starSettings, STAR_DEFAULTS);
+    Object.assign(surfaceSettings, SURFACE_DEFAULTS);
     syncControls();
   },
   dust: () => applyDust(),
-  godrays: () => applyGodrays(),
+  stars: () => applyStars(),
+  surfaces: () => applySurfaces(),
   fxHide: () => setPanelOpen(false),
   fxShow: () => setPanelOpen(true),
 });

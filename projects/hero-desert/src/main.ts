@@ -11,17 +11,19 @@ import {
   OrbitControl,
   create as createRender,
   type Mesh,
+  type MeshBasicMaterial,
   type MeshStandardMaterial,
   type Object3D,
   type Texture,
 } from '@engine/render';
 import { assets, ecs, engine, scenes } from './engine';
 import { spawnDust } from './dust';
-import { addGodrays } from './godrays';
+import { spawnStars } from './stars';
 import { spawnGhosts } from './ghosts';
 import { animateSails } from './sails';
 import { createSurface } from './ground';
 import { syncFxPanel } from './postfx-panel';
+import { setSurfaceLights, surfaceMaterial } from './surfaces';
 import { PluginManager } from '@engine/plugins';
 import perfMonitor from '@engine/packages/perf-monitor';
 import * as ui2d from '@engine/ui2d';
@@ -84,6 +86,12 @@ await Promise.all(
     old.dispose();
   }),
 );
+// 表面的光影細節（surfaces.ts）：沙的波紋與反光、木紋；船帆在 animateSails 裡一起處理
+for (const mesh of meshes) {
+  const name = bakedName(mesh);
+  if (name === 'Ship_Sails') continue;
+  mesh.material = surfaceMaterial(name === 'DesertTerrain' ? 'sand' : 'hull', mesh.material as MeshBasicMaterial);
+}
 // 船帆隨風擺動（sails.ts）
 for (const mesh of meshes) if (bakedName(mesh) === 'Ship_Sails') animateSails(mesh);
 
@@ -126,15 +134,18 @@ scenes.register(
           },
         });
         spawned.add('moon', FaceCamera, { camera: spawned.entities.get('camera') ?? null });
-        // 月光光束：從船身、桅杆、船帆的縫隙透出來的放射狀光束（godrays.ts）
-        addGodrays(world, moon!);
       }
+      // 星空：夜空的漸層、星星、銀河（stars.ts）；穹頂跟著攝影機
+      spawnStars(world, spawned.entities.get('camera') ?? null, moon ?? null);
       // 幽靈：在船的周圍飄來飄去（ghosts.ts）
       // 影子沿著場景的「太陽」平行光照射的方向（它的 -Z）投在地面、船身上；在場景編輯器轉動太陽，影子方向也會跟著變
       const sun = spawned.entities.get('sun');
       const sunTransform = sun === undefined ? undefined : world.get(sun, Transform);
       const lightDir = new Vector3(0, 0, -1).applyQuaternion(sunTransform?.rotation ?? new Quaternion());
       spawnGhosts(world, castRay ? { castRay, lightDir } : undefined);
+      // 表面細節的光：烘焙時的太陽方向（和幽靈影子同一個方向）、月亮的位置（月光、船帆透光）
+      const moonTransform = moon === undefined ? undefined : world.get(moon, Transform);
+      setSurfaceLights(lightDir, moonTransform?.position ?? null);
       // 沙塵：風吹過的塵霧與貼地的沙粒（dust.ts）
       spawnDust(world);
       // 後製調控面板（postfx-panel.ts）：顯示場景檔套用後的設定
@@ -144,6 +155,12 @@ scenes.register(
         target: new Vector3(1.67, 11.51, 0.37),
         minDistance: 15,
         maxDistance: 150,
+        // 上下角度：最高從斜上方往下看（不要轉到正上方，畫面會翻轉），最低稍微高於水平
+        // （目標在船身中央、離地約 11 公尺；再低就會鑽進沙丘、看到地面底下）
+        minPolarAngle: 0.15,
+        maxPolarAngle: 1.45,
+        // 不能平移：平移會把繞轉的中心移到地面以下，鏡頭就跟著鑽到地底
+        pan: false,
       });
     },
   }),

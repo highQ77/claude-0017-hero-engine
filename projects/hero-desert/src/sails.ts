@@ -13,6 +13,7 @@ import { Box3, Vector3 } from '@engine/math';
 import { create, type BufferGeometry, type Mesh, type MeshBasicMaterial } from '@engine/render';
 import { type CustomMaterial, ShaderLibrary, tsl } from '@engine/shaders';
 import { ecs } from './engine';
+import { surfaceOutput } from './surfaces';
 
 const { attribute, sin, vec3 } = tsl;
 
@@ -33,6 +34,8 @@ const WIND_AXIS = 'x';
 const library = new ShaderLibrary().define({
   name: 'sails',
   base: 'basic',
+  // 表面細節：布紋、月光透過布料、幽靈的光（surfaces.ts）
+  output: surfaceOutput('sails'),
   uniforms: { uTime: 0, uBillow: sailSettings.billow, uFlutter: sailSettings.flutter },
   position: (c) => {
     const u = c.uniforms;
