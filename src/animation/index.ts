@@ -1,5 +1,5 @@
 import { playAnimation } from './Animator';
-import { triggerAnimation, updateStateMachines } from './StateMachine';
+import { getAnimationInput, setAnimationInput, triggerAnimation, updateStateMachines } from './StateMachine';
 import { resolveEasing } from './Easing';
 import { createClip } from './clips';
 export type { ClipTrack } from './clips';
@@ -12,13 +12,18 @@ export type { TweenOptions, StepOptions, PlayOptions, TweenProps, TweenState } f
 export { Animator, AnimatorController } from './Animator';
 export { animatorCodec } from './sceneCodecs';
 export type { AnimatorData, PlayAnimationOptions } from './Animator';
-export { AnimationStateMachine } from './StateMachine';
+// 設定輸入、觸發器用 play.setInput／play.getInput／play.fireTrigger（play.trigger）
+export { AnimationStateMachine, AnimationStateChanged, checkAnimationStateMachine } from './StateMachine';
 export type {
   AnimationStateMachineData,
   AnimationStateMachineDef,
   AnimationStateDef,
   AnimationTransitionDef,
   AnimationParams,
+  AnimationInputDef,
+  AnimationInputType,
+  AnimationConditionDef,
+  AnimationConditionOp,
 } from './StateMachine';
 export {
   AnimationPlugin,
@@ -40,8 +45,14 @@ export const create = {
 export const play = {
   /** 播放模型動畫（Animator） */
   animation: playAnimation,
-  /** 觸發動畫狀態機的觸發器 */
+  /** 觸發動畫狀態機的觸發器：play.trigger(sm, 'jump') */
   trigger: triggerAnimation,
+  /** 觸發動畫狀態機的觸發器（同 trigger；和 OpenBone 的 player.fireTrigger 同名） */
+  fireTrigger: triggerAnimation,
+  /** 設定動畫狀態機的輸入：play.setInput(sm, 'speed', 3) */
+  setInput: setAnimationInput,
+  /** 讀取動畫狀態機的輸入：play.getInput(sm, 'speed') */
+  getInput: getAnimationInput,
 } as const;
 
 /** 數學小工具：朝向、世界座標、向量轉換、緩動曲線（animation 模組的部分；總入口 hero.math 有全部） */

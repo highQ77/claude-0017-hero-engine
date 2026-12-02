@@ -1,9 +1,48 @@
-import type { World } from '../ecs';
+import type { Entity, World } from '../ecs';
 import { defineComponent } from '../ecs/Component';
-import { Animator, playAnimation } from './Animator';
+import { defineEvent } from '../ecs/Events';
+import { createLogger } from '../core/Logger';
+import { Animator, playAnimation, type AnimatorData } from './Animator';
 
-/** 狀態機的參數：名稱 → 數字或布林（轉換條件用） */
+const log = createLogger('animation');
+
+/** 狀態機的參數：名稱 → 數字或布林（轉換條件用；輸入的目前值也存在這裡） */
 export type AnimationParams = Record<string, number | boolean>;
+
+/** 輸入的型別：bool（開關）、number（數字）、trigger（觸發一次就消失） */
+export type AnimationInputType = 'bool' | 'number' | 'trigger';
+
+/** 所有輸入型別（檢查、編輯器用） */
+export const ANIMATION_INPUT_TYPES: readonly AnimationInputType[] = ['bool', 'number', 'trigger'];
+
+/** 狀態機的輸入：遊戲程式用 setAnimationInput／fireAnimationTrigger 設定，轉換條件依它判斷 */
+export interface AnimationInputDef {
+  /** bool、number、trigger */
+  type: AnimationInputType;
+  /** 一開始的值（bool 預設 false、number 預設 0；trigger 沒有值） */
+  default?: boolean | number;
+}
+
+/** 條件的比較方式 */
+export type AnimationConditionOp = '==' | '!=' | '<' | '<=' | '>' | '>=';
+
+/** 所有比較方式（檢查、編輯器用） */
+export const ANIMATION_CONDITION_OPS: readonly AnimationConditionOp[] = ['==', '!=', '<', '<=', '>', '>='];
+
+/**
+ * 轉換的條件（資料，可以存成檔案）：輸入 op 值。
+ * - bool：{ input: 'grounded' } 等於 { input: 'grounded', op: '==', value: true }
+ * - number：{ input: 'speed', op: '>', value: 0.1 }
+ * - trigger：{ input: 'attack' }（這一幀觸發了才成立，轉換時用掉）
+ */
+export interface AnimationConditionDef {
+  /** 輸入名稱 */
+  input: string;
+  /** 比較方式（預設 ==） */
+  op?: AnimationConditionOp;
+  /** 比較的值（預設：bool 是 true、number 是 0） */
+  value?: boolean | number;
+}
 
 /** 動畫狀態：播放哪個動畫、怎麼播 */
 export interface AnimationStateDef {
@@ -13,30 +52,43 @@ export interface AnimationStateDef {
   loop?: boolean;
   /** 播放速度（1 為原速） */
   speed?: number;
+  /** 速度再乘上這個 number 輸入的值（例如跑步動畫的速度跟著移動速度）；每幀更新 */
+  speedInput?: string;
   /** 進入此狀態的淡入秒數（轉換上沒有指定時使用） */
   fade?: number;
 }
 
-/** 狀態之間的轉換（什麼條件下從哪個狀態切到哪個狀態） */
+/** 狀態之間的轉換（什麼條件下從哪個狀態切到哪個狀態）；所有設定的條件都成立才轉換 */
 export interface AnimationTransitionDef {
   /** 來源狀態；'*' 代表任何狀態 */
   from: string | '*';
   /** 轉換到的狀態 */
   to: string;
-  /** 條件：根據參數判斷 */
+  /** 條件（資料）：全部成立才轉換 */
+  conditions?: AnimationConditionDef[];
+  /** 條件（程式）：根據參數判斷 */
   when?: (params: AnimationParams) => boolean;
-  /** 觸發器：呼叫 trigger(name) 的那一幀才成立（用一次就消失） */
+  /** 觸發器：呼叫 fireAnimationTrigger(name) 的那一幀才成立（用一次就消失） */
   trigger?: string;
   /** 目前片段播完才成立（搭配 loop: false 的狀態） */
   onFinish?: boolean;
+  /**
+   * 離開時間：來源狀態的片段播到這個比例才能轉換（0.5 是播到一半；循環的片段可以大於 1，例如 2 是播兩次）。
+   * 沒有其他條件時，播到這個比例就自動轉換。
+   */
+  exitTime?: number | null;
   /** 這次轉換的淡入淡出秒數 */
   fade?: number;
+  /** 從任何狀態（'*'）轉換時，目標就是目前的狀態也重新進入（預設只有觸發器會） */
+  allowSelf?: boolean;
 }
 
-/** 動畫狀態機的定義 */
+/** 動畫狀態機的定義（全部是資料時可以存成 .animsm.json） */
 export interface AnimationStateMachineDef {
   /** 一開始的狀態 */
   initial: string;
+  /** 輸入：名稱 → 型別與預設值（沒有宣告時，條件直接讀 params） */
+  inputs?: Record<string, AnimationInputDef>;
   /** 所有狀態：名稱 → 設定 */
   states: Record<string, AnimationStateDef>;
   /** 依順序檢查，第一個成立的生效 */
@@ -44,101 +96,262 @@ export interface AnimationStateMachineDef {
 }
 
 /**
- * 動畫狀態機：依參數、觸發器、播放結束自動切換 Animator 的片段。
+ * 動畫狀態機：依輸入、觸發器、播放進度自動切換 Animator 的片段。
  * 需要同一個實體上也有 Animator。
  * @example
  * world.add(e, AnimationStateMachine, { definition: {
  *   initial: 'idle',
+ *   inputs: { speed: { type: 'number' }, attack: { type: 'trigger' } },
  *   states: { idle: { clip: 'Idle' }, run: { clip: 'Run' }, attack: { clip: 'Attack', loop: false } },
  *   transitions: [
- *     { from: 'idle', to: 'run', when: (p) => (p.speed as number) > 0.1 },
- *     { from: 'run', to: 'idle', when: (p) => (p.speed as number) <= 0.1 },
- *     { from: '*', to: 'attack', trigger: 'attack' },
- *     { from: 'attack', to: 'idle', onFinish: true },
+ *     { from: 'idle', to: 'run', conditions: [{ input: 'speed', op: '>', value: 0.1 }] },
+ *     { from: 'run', to: 'idle', conditions: [{ input: 'speed', op: '<=', value: 0.1 }] },
+ *     { from: '*', to: 'attack', conditions: [{ input: 'attack' }] },
+ *     { from: 'attack', to: 'idle', exitTime: 1 },
  *   ],
  * }});
- * world.get(e, AnimationStateMachine)!.params.speed = 3;
- * play.trigger(world.get(e, AnimationStateMachine)!, 'attack');
+ * const sm = world.get(e, AnimationStateMachine)!;
+ * play.setInput(sm, 'speed', 3);
+ * play.fireTrigger(sm, 'attack');
  */
 export interface AnimationStateMachineData {
   /** 狀態機的定義 */
   definition: AnimationStateMachineDef | null;
-  /** 目前的參數（設定 params.speed 等，轉換條件會依它判斷） */
+  /** 輸入（參數）的目前值（用 setAnimationInput 設定；直接改 params.speed 也可以） */
   params: AnimationParams;
-  /** 本幀的觸發器（請用 triggerAnimation） */
+  /** 本幀的觸發器（請用 fireAnimationTrigger） */
   triggers: Set<string>;
   /** 目前狀態（由系統填寫） */
   state: string | null;
   /** 上一個狀態（由系統填寫） */
   previous: string | null;
+  /** 進入目前狀態後，片段播放的時間（秒，乘過播放速度；循環時不取餘數）（由系統填寫） */
+  time: number;
 }
 
-/** 動畫狀態機元件：依參數與觸發器自動切換模型動畫（搭配 Animator） */
+/** 動畫狀態機元件：依輸入與觸發器自動切換模型動畫（搭配 Animator） */
 export const AnimationStateMachine = defineComponent<AnimationStateMachineData>('AnimationStateMachine', () => ({
   definition: null,
   params: {},
   triggers: new Set(),
   state: null,
   previous: null,
+  time: 0,
 }));
 
+/** 動畫狀態換了（from 是 null 表示剛開始）：world.events.on(AnimationStateChanged, ({ entity, from, to }) => …) */
+export const AnimationStateChanged = defineEvent<{ entity: Entity; from: string | null; to: string }>(
+  'AnimationStateChanged',
+);
+
 /**
+ * 觸發觸發器（trigger 型別的輸入，或轉換的 trigger）：只在這一幀有效
  * @param sm 動畫狀態機元件的資料
- * @param name 觸發的名稱（transition 裡的 trigger）
+ * @param name 觸發器名稱
  */
 export function triggerAnimation(sm: AnimationStateMachineData, name: string): void {
   sm.triggers.add(name);
 }
 
-const validated = new WeakSet<AnimationStateMachineDef>();
+/**
+ * 設定輸入的值（bool、number）；trigger 型別的輸入會改成觸發（value 是 true 時）
+ * @param sm 動畫狀態機元件的資料
+ * @param name 輸入名稱
+ * @param value 新的值
+ */
+export function setAnimationInput(sm: AnimationStateMachineData, name: string, value: boolean | number): void {
+  const input = sm.definition?.inputs?.[name];
+  if (sm.definition?.inputs && !input) warnOnce(sm.definition, `動畫狀態機沒有輸入「${name}」`);
+  if (input?.type === 'trigger') {
+    if (value) sm.triggers.add(name);
+    return;
+  }
+  sm.params[name] = input?.type === 'number' ? Number(value) : input?.type === 'bool' ? Boolean(value) : value;
+}
 
+/**
+ * 讀取輸入的目前值（還沒設定時是宣告的預設值；trigger 是這一幀有沒有觸發）
+ * @param sm 動畫狀態機元件的資料
+ * @param name 輸入名稱
+ */
+export function getAnimationInput(sm: AnimationStateMachineData, name: string): boolean | number | undefined {
+  const input = sm.definition?.inputs?.[name];
+  if (input?.type === 'trigger') return sm.triggers.has(name);
+  return sm.params[name] ?? (input ? inputDefault(input) : undefined);
+}
+
+function inputDefault(input: AnimationInputDef): boolean | number | undefined {
+  if (input.type === 'bool') return Boolean(input.default ?? false);
+  if (input.type === 'number') return Number(input.default ?? 0);
+  return undefined;
+}
+
+const warned = new WeakMap<object, Set<string>>();
+function warnOnce(key: object, message: string): void {
+  let set = warned.get(key);
+  if (!set) warned.set(key, (set = new Set()));
+  if (set.has(message)) return;
+  set.add(message);
+  log.warn(message);
+}
+
+/**
+ * 檢查狀態機的定義，回傳所有錯誤（空的表示沒問題）
+ * @param def 狀態機的定義
+ */
+export function checkAnimationStateMachine(def: AnimationStateMachineDef): string[] {
+  const errors: string[] = [];
+  const inputs = def.inputs;
+  if (!def.states[def.initial]) errors.push(`狀態機的初始狀態「${def.initial}」不存在`);
+  for (const [name, input] of Object.entries(inputs ?? {})) {
+    if (!ANIMATION_INPUT_TYPES.includes(input.type)) errors.push(`輸入「${name}」的型別「${input.type}」不對`);
+    else if (input.type === 'bool' && input.default !== undefined && typeof input.default !== 'boolean')
+      errors.push(`輸入「${name}」的預設值要是 true 或 false`);
+    else if (input.type === 'number' && input.default !== undefined && typeof input.default !== 'number')
+      errors.push(`輸入「${name}」的預設值要是數字`);
+  }
+  for (const [name, state] of Object.entries(def.states)) {
+    if (state.speedInput && inputs && inputs[state.speedInput]?.type !== 'number')
+      errors.push(`狀態「${name}」的速度輸入「${state.speedInput}」不是 number 輸入`);
+  }
+  def.transitions.forEach((t, i) => {
+    const at = `第 ${i + 1} 個轉換（${t.from} → ${t.to}）`;
+    if (t.from !== '*' && !def.states[t.from]) errors.push(`轉換的來源狀態「${t.from}」不存在（${at}）`);
+    if (!def.states[t.to]) errors.push(`轉換的目標狀態「${t.to}」不存在（${at}）`);
+    if (t.exitTime !== undefined && t.exitTime !== null && !(t.exitTime >= 0))
+      errors.push(`${at}的離開時間要是 0 以上的數字`);
+    for (const c of t.conditions ?? []) {
+      const input = inputs?.[c.input];
+      if (inputs && !input) errors.push(`${at}的條件用了不存在的輸入「${c.input}」`);
+      if (c.op !== undefined && !ANIMATION_CONDITION_OPS.includes(c.op))
+        errors.push(`${at}的條件「${c.input}」的比較方式「${c.op}」不對`);
+      if (input?.type === 'bool' && c.value !== undefined && typeof c.value !== 'boolean')
+        errors.push(`${at}的條件「${c.input}」要和 true 或 false 比較`);
+      if (input?.type === 'number' && c.value !== undefined && typeof c.value !== 'number')
+        errors.push(`${at}的條件「${c.input}」要和數字比較`);
+    }
+  });
+  return errors;
+}
+
+const validated = new WeakSet<AnimationStateMachineDef>();
 function validate(def: AnimationStateMachineDef): void {
   if (validated.has(def)) return;
-  if (!def.states[def.initial]) throw new Error(`狀態機的初始狀態「${def.initial}」不存在`);
-  for (const t of def.transitions) {
-    if (t.from !== '*' && !def.states[t.from]) throw new Error(`轉換的來源狀態「${t.from}」不存在`);
-    if (!def.states[t.to]) throw new Error(`轉換的目標狀態「${t.to}」不存在`);
-  }
+  const errors = checkAnimationStateMachine(def);
+  if (errors.length) throw new Error(errors.join('；'));
   validated.add(def);
+}
+
+/** 條件是不是在看觸發器 */
+function isTriggerInput(def: AnimationStateMachineDef, sm: AnimationStateMachineData, name: string): boolean {
+  const input = def.inputs?.[name];
+  return input ? input.type === 'trigger' : sm.params[name] === undefined && sm.triggers.has(name);
+}
+
+function testCondition(
+  def: AnimationStateMachineDef,
+  sm: AnimationStateMachineData,
+  c: AnimationConditionDef,
+): boolean {
+  if (isTriggerInput(def, sm, c.input)) return sm.triggers.has(c.input);
+  const input = def.inputs?.[c.input];
+  const v = sm.params[c.input] ?? (input ? inputDefault(input) : undefined);
+  if (v === undefined) return false;
+  const target = c.value ?? (typeof v === 'boolean' ? true : 0);
+  const a = Number(v);
+  const b = Number(target);
+  switch (c.op ?? '==') {
+    case '!=':
+      return a !== b;
+    case '<':
+      return a < b;
+    case '<=':
+      return a <= b;
+    case '>':
+      return a > b;
+    case '>=':
+      return a >= b;
+    default:
+      return a === b;
+  }
+}
+
+/** 目前狀態的片段播到的比例（離開時間用；循環時會超過 1） */
+function progress(sm: AnimationStateMachineData, animator: AnimatorData, state: AnimationStateDef): number {
+  if (animator.current !== state.clip || !(animator.duration > 0)) return 0;
+  return sm.time / animator.duration;
+}
+
+/** 狀態的播放速度（含速度輸入） */
+function stateSpeed(sm: AnimationStateMachineData, def: AnimationStateMachineDef, state: AnimationStateDef): number {
+  const base = state.speed ?? 1;
+  if (!state.speedInput) return base;
+  const input = def.inputs?.[state.speedInput];
+  const v = sm.params[state.speedInput] ?? (input ? inputDefault(input) : 1) ?? 1;
+  return base * Number(v);
 }
 
 /**
  * 每幀評估所有狀態機（在 Animator 更新之前）
  * @param world ECS 世界
+ * @param delta 經過的時間（秒；離開時間用。立刻更新時可以不給）
  */
-export function updateStateMachines(world: World): void {
-  world.query([AnimationStateMachine, Animator]).each((_e, sm, animator) => {
+export function updateStateMachines(world: World, delta = 0): void {
+  world.query([AnimationStateMachine, Animator]).each((entity, sm, animator) => {
     const def = sm.definition;
     if (!def) return;
     validate(def);
-
+    /** 片段時間照實際播放速度累加（和 Animator 這一幀前進的一樣多） */
+    const advance = () => {
+      if (!animator.paused) sm.time += delta * animator.speed;
+    };
+    let entered = false;
     const enter = (name: string, fade?: number) => {
+      entered = true;
       const state = def.states[name];
-      sm.previous = sm.state;
+      const from = sm.state;
+      sm.previous = from;
       sm.state = name;
+      sm.time = 0;
       playAnimation(animator, state.clip, {
         loop: state.loop ?? true,
-        speed: state.speed ?? 1,
+        speed: stateSpeed(sm, def, state),
         fade: fade ?? state.fade ?? animator.fade,
         restart: true, // 進入狀態一律從頭播放（例如連續攻擊）
       });
+      world.events.emit(AnimationStateChanged, { entity, from, to: name });
     };
-
     if (sm.state === null || !def.states[sm.state]) {
+      // 剛開始：沒設定過的輸入用預設值
+      for (const [name, input] of Object.entries(def.inputs ?? {})) {
+        const v = inputDefault(input);
+        if (v !== undefined && sm.params[name] === undefined) sm.params[name] = v;
+      }
       enter(def.initial, 0);
     } else {
+      const current = def.states[sm.state];
+      // 速度輸入每幀更新；先算這一幀播到哪裡，再判斷離開時間
+      if (current.speedInput) animator.speed = stateSpeed(sm, def, current);
+      advance();
       for (const t of def.transitions) {
         if (t.from !== '*' && t.from !== sm.state) continue;
-        if (t.from === '*' && t.to === sm.state && !t.trigger) continue; // 避免「任何狀態」一直重新進入自己
+        const triggers = t.conditions?.filter((c) => isTriggerInput(def, sm, c.input)).map((c) => c.input) ?? [];
+        if (t.trigger) triggers.push(t.trigger);
+        // 避免「任何狀態」一直重新進入自己（觸發器、allowSelf 例外）
+        if (t.from === '*' && t.to === sm.state && !triggers.length && !t.allowSelf) continue;
         if (t.trigger && !sm.triggers.has(t.trigger)) continue;
         // 剛進入的狀態，Animator 還沒更新 → 不能用上一個片段的 finished 判斷
-        if (t.onFinish && !(animator.finished && animator.current === def.states[sm.state].clip)) continue;
+        if (t.onFinish && !(animator.finished && animator.current === current.clip)) continue;
+        if (t.exitTime !== undefined && t.exitTime !== null && progress(sm, animator, current) < t.exitTime) continue;
+        if (t.conditions && !t.conditions.every((c) => testCondition(def, sm, c))) continue;
         if (t.when && !t.when(sm.params)) continue;
-        if (t.trigger) sm.triggers.delete(t.trigger);
+        for (const name of triggers) sm.triggers.delete(name);
         enter(t.to, t.fade);
         break;
       }
     }
+    // 這一幀剛進入的狀態：Animator 這一幀從頭播放、也會前進
+    if (entered) advance();
     // 沒被用掉的觸發器只保留一幀
     sm.triggers.clear();
   });

@@ -6,8 +6,10 @@ import { ScenePlugin, Transform } from '../src/scene';
 import { RenderPlugin, SceneObject } from '../src/render';
 import {
   AnimationPlugin,
+  AnimationStateChanged,
   AnimationStateMachine,
   Animator,
+  checkAnimationStateMachine,
   Easing,
   Timeline,
   TweenManager,
@@ -315,5 +317,208 @@ describe('動畫狀態機', () => {
       }),
     );
     expect(() => clock.frame(16)).toThrow(/目標狀態「missing」不存在/);
+  });
+});
+
+describe('動畫狀態機：輸入、條件、離開時間（可以存成檔案的寫法）', () => {
+  /** walk 1 秒、run 0.5 秒（循環）、attack 0.5 秒（不循環） */
+  function rig() {
+    const root = new THREE.Group();
+    const box = new THREE.Object3D();
+    box.name = 'box';
+    root.add(box);
+    const clip = (name: string, duration: number) =>
+      new THREE.AnimationClip(name, duration, [
+        new THREE.NumberKeyframeTrack('box.position[x]', [0, duration], [0, 1]),
+      ]);
+    return { root, clips: [clip('idle', 1), clip('walk', 1), clip('run', 0.5), clip('attack', 0.5)] };
+  }
+  function spawn(def: AnimationStateMachineDef) {
+    const { clock, world } = setupEngine();
+    const { root, clips } = rig();
+    const e = world.spawn(
+      Transform,
+      SceneObject.with({ object: root }),
+      Animator.with({ clips }),
+      AnimationStateMachine.with({ definition: def }),
+    );
+    return { clock, world, e, sm: world.get(e, AnimationStateMachine)!, a: world.get(e, Animator)! };
+  }
+  const locomotion: AnimationStateMachineDef = {
+    initial: 'idle',
+    inputs: {
+      speed: { type: 'number' },
+      grounded: { type: 'bool', default: true },
+      attack: { type: 'trigger' },
+    },
+    states: {
+      idle: { clip: 'idle' },
+      walk: { clip: 'walk' },
+      run: { clip: 'run', speedInput: 'speed', speed: 0.5 },
+      attack: { clip: 'attack', loop: false },
+    },
+    transitions: [
+      { from: '*', to: 'attack', conditions: [{ input: 'attack' }, { input: 'grounded' }], fade: 0 },
+      { from: 'attack', to: 'idle', exitTime: 1 },
+      { from: 'idle', to: 'walk', conditions: [{ input: 'speed', op: '>', value: 0.1 }] },
+      { from: 'walk', to: 'run', conditions: [{ input: 'speed', op: '>=', value: 3 }] },
+      { from: 'run', to: 'walk', conditions: [{ input: 'speed', op: '<', value: 3 }] },
+      { from: 'walk', to: 'idle', conditions: [{ input: 'speed', op: '<=', value: 0.1 }] },
+    ],
+  };
+
+  test('輸入的預設值；數字條件依序轉換；狀態變化發出事件', () => {
+    const { clock, world, e, sm } = spawn(locomotion);
+    const changes: string[] = [];
+    world.events.on(AnimationStateChanged, (ev) => changes.push(`${ev.from}→${ev.to}${ev.entity === e ? '' : '?'}`));
+    clock.frame(16);
+    expect(sm.state).toBe('idle');
+    expect(play.getInput(sm, 'speed')).toBe(0);
+    expect(play.getInput(sm, 'grounded')).toBe(true);
+    expect(play.getInput(sm, 'attack')).toBe(false);
+
+    play.setInput(sm, 'speed', 1);
+    clock.frame(16);
+    expect(sm.state).toBe('walk');
+    play.setInput(sm, 'speed', 4);
+    clock.frame(16);
+    expect(sm.state).toBe('run');
+    play.setInput(sm, 'speed', 0);
+    clock.frame(16);
+    clock.frame(16);
+    expect(sm.state).toBe('idle');
+    expect(changes).toEqual(['null→idle', 'idle→walk', 'walk→run', 'run→walk', 'walk→idle']);
+  });
+
+  test('觸發器輸入：所有條件成立才轉換、用掉就消失、只保留一幀；任何狀態可以用觸發器重新進入自己', () => {
+    const { clock, sm, a } = spawn(locomotion);
+    clock.frame(16);
+    play.setInput(sm, 'grounded', false);
+    play.fireTrigger(sm, 'attack');
+    clock.frame(16);
+    expect(sm.state).toBe('idle'); // grounded 不成立
+    clock.frame(16);
+    play.setInput(sm, 'grounded', true);
+    clock.frame(16);
+    expect(sm.state).toBe('idle'); // 觸發器只保留一幀
+    play.setInput(sm, 'attack', true); // trigger 型別用 setInput 也是觸發
+    clock.frame(16);
+    expect([sm.state, a.current, a.loop]).toEqual(['attack', 'attack', false]);
+    expect(sm.triggers.size).toBe(0);
+    clock.frame(100);
+    const token = a.token;
+    play.fireTrigger(sm, 'attack');
+    clock.frame(16);
+    expect(sm.state).toBe('attack');
+    expect(a.token).toBe(token + 1); // 從頭播放
+  });
+
+  test('離開時間：不循環的片段播完才離開；循環的片段可以等播兩次', () => {
+    const { clock, sm } = spawn(locomotion);
+    clock.frame(16);
+    play.fireTrigger(sm, 'attack');
+    clock.frame(16);
+    expect(sm.state).toBe('attack');
+    clock.frame(200);
+    clock.frame(200);
+    expect(sm.state).toBe('attack'); // 0.4 秒，片段 0.5 秒
+    clock.frame(200);
+    expect(sm.state).toBe('idle');
+
+    const twice = spawn({
+      initial: 'walk',
+      states: { walk: { clip: 'walk' }, idle: { clip: 'idle' } },
+      transitions: [{ from: 'walk', to: 'idle', exitTime: 2 }],
+    });
+    twice.clock.frame(16);
+    for (let i = 0; i < 9; i++) twice.clock.frame(200); // 約 1.8 秒
+    expect(twice.sm.state).toBe('walk');
+    twice.clock.frame(200);
+    twice.clock.frame(200);
+    expect(twice.sm.state).toBe('idle');
+  });
+
+  test('速度輸入：每幀更新播放速度，離開時間照實際播放的時間算', () => {
+    const { clock, sm, a } = spawn({
+      initial: 'run',
+      inputs: { speed: { type: 'number', default: 2 } },
+      states: { run: { clip: 'run', speedInput: 'speed', speed: 0.5 }, idle: { clip: 'idle' } },
+      transitions: [{ from: 'run', to: 'idle', exitTime: 1 }],
+    });
+    clock.frame(16);
+    expect(a.speed).toBe(1); // 0.5 × 2
+    play.setInput(sm, 'speed', 4);
+    clock.frame(100);
+    expect(a.speed).toBe(2);
+    clock.frame(100);
+    clock.frame(100); // 約 0.1 + 0.2 + 0.2 秒的片段時間 ≥ 0.5 秒
+    clock.frame(16);
+    expect(sm.state).toBe('idle');
+  });
+
+  test('任何狀態：預設不重新進入自己，allowSelf 時可以', () => {
+    const def = (allowSelf: boolean): AnimationStateMachineDef => ({
+      initial: 'idle',
+      inputs: { hurt: { type: 'bool' } },
+      states: { idle: { clip: 'idle' }, hurt: { clip: 'attack', loop: false } },
+      transitions: [{ from: '*', to: 'hurt', conditions: [{ input: 'hurt' }], allowSelf }],
+    });
+    for (const allow of [false, true]) {
+      const { clock, sm, a } = spawn(def(allow));
+      clock.frame(16);
+      play.setInput(sm, 'hurt', true);
+      clock.frame(16);
+      const token = a.token;
+      clock.frame(16);
+      expect(a.token - token, String(allow)).toBe(allow ? 1 : 0);
+    }
+  });
+
+  test('程式寫的條件（when、trigger、params）照樣可以用，也可以和資料條件一起用', () => {
+    const { clock, sm } = spawn({
+      initial: 'idle',
+      states: { idle: { clip: 'idle' }, walk: { clip: 'walk' } },
+      transitions: [
+        { from: 'idle', to: 'walk', conditions: [{ input: 'speed', op: '>', value: 1 }], when: (p) => p.ok === true },
+      ],
+    });
+    clock.frame(16);
+    sm.params.speed = 2;
+    clock.frame(16);
+    expect(sm.state).toBe('idle');
+    sm.params.ok = true;
+    clock.frame(16);
+    expect(sm.state).toBe('walk');
+  });
+
+  test('檢查定義：列出所有錯誤', () => {
+    expect(checkAnimationStateMachine(locomotion)).toEqual([]);
+    const errors = checkAnimationStateMachine({
+      initial: 'nope',
+      inputs: { speed: { type: 'number', default: true as never }, x: { type: 'float' as never } },
+      states: { a: { clip: 'a', speedInput: 'missing' } },
+      transitions: [
+        { from: 'a', to: 'b' },
+        {
+          from: 'a',
+          to: 'a',
+          exitTime: -1,
+          conditions: [{ input: 'jump' }, { input: 'speed', op: '=>' as never, value: false }],
+        },
+      ],
+    });
+    for (const text of [
+      '初始狀態「nope」不存在',
+      '輸入「speed」的預設值要是數字',
+      '輸入「x」的型別「float」不對',
+      '速度輸入「missing」不是 number 輸入',
+      '目標狀態「b」不存在',
+      '離開時間要是 0 以上的數字',
+      '不存在的輸入「jump」',
+      '比較方式「=>」不對',
+      '「speed」要和數字比較',
+    ])
+      expect(errors.join('\n')).toContain(text);
+    expect(errors).toHaveLength(9);
   });
 });

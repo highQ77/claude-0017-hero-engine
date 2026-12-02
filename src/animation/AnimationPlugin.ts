@@ -70,7 +70,7 @@ export class AnimationPlugin implements Plugin {
       name: 'animation-state-machine',
       phase: 'lateUpdate',
       priority: STATE_MACHINE_PRIORITY,
-      run: (w) => updateStateMachines(w),
+      run: (w, time) => updateStateMachines(w, time.delta),
     });
     ecs.addSystem({
       name: 'animator',

@@ -186,7 +186,7 @@ console.log([0, 0.25, 0.5, 0.75, 1].map((t) => f(t).toFixed(3)).join(' → '));
 ```
 
 ## play
-播放：`play.animation` 播模型動畫，`play.trigger` 觸發狀態機的觸發器。
+播放：`play.animation` 播模型動畫；動畫狀態機用 `play.setInput`、`play.getInput` 設定、讀取輸入，`play.fireTrigger`（同 `play.trigger`）觸發觸發器。
 
 ```ts
 spawn.camera(world, { position: [0, 1, 4], target: [0, 0.5, 0] });
@@ -242,16 +242,16 @@ console.log('和 tweens 同一個：', world.requireResource(TweensKey) === twee
 ```
 
 ## AnimationStateDef
-狀態的設定：播放哪個片段、重複、速度、淡入秒數。
+狀態的設定：播放哪個片段、重複、速度、淡入秒數；`speedInput` 讓速度再乘上一個 number 輸入（每幀更新）。
 
 ```ts
-const run: AnimationStateDef = { clip: 'Run', loop: true, speed: 1.2, fade: 0.2 };
+const run: AnimationStateDef = { clip: 'Run', loop: true, speed: 0.4, speedInput: 'speed', fade: 0.2 };
 const die: AnimationStateDef = { clip: 'Die', loop: false };
-console.log({ run, die });
+console.log({ run, die }, '速度 5 時播放速度是', 0.4 * 5);
 ```
 
 ## AnimationStateMachineData
-狀態機元件的資料：定義、參數、目前與上一個狀態。
+狀態機元件的資料：定義、輸入（參數）的目前值、目前與上一個狀態、進入目前狀態後片段播放的時間（`time`）。
 
 ```ts
 const e = world.spawn(Transform, Animator);
@@ -265,22 +265,24 @@ console.log('目前：', sm.state, '，上一個：', sm.previous);
 ```
 
 ## AnimationStateMachineDef
-狀態機的定義：一開始的狀態、所有狀態、轉換（依順序檢查，第一個成立的生效）。
+狀態機的定義：一開始的狀態、輸入、所有狀態、轉換（依順序檢查，第一個成立的生效）。全部用資料（不用 `when` 函式）時可以存成檔案。
 
 ```ts
 const def: AnimationStateMachineDef = {
   initial: 'idle',
+  inputs: { attack: { type: 'trigger' } },
   states: { idle: { clip: 'Idle' }, attack: { clip: 'Attack', loop: false } },
   transitions: [
-    { from: 'idle', to: 'attack', trigger: 'attack' },
-    { from: 'attack', to: 'idle', onFinish: true },
+    { from: 'idle', to: 'attack', conditions: [{ input: 'attack' }] },
+    { from: 'attack', to: 'idle', exitTime: 1 },
   ],
 };
 console.log('狀態：', Object.keys(def.states), '，轉換：', def.transitions.length, '條');
+console.log('存成 JSON：', JSON.stringify(def).length, '個字');
 ```
 
 ## AnimationTransitionDef
-轉換的條件：參數判斷（when）、觸發器（trigger）、播完（onFinish）；`from: '*'` 代表任何狀態。
+轉換的條件：資料條件（conditions，全部成立才轉換）、離開時間（exitTime：片段播到這個比例才轉換）、程式判斷（when）、觸發器（trigger）、播完（onFinish）；`from: '*'` 代表任何狀態（`allowSelf` 時也會重新進入目前的狀態）。
 
 ```ts
 const toHurt: AnimationTransitionDef = { from: '*', to: 'hurt', trigger: 'hit', fade: 0.05 };
@@ -367,6 +369,92 @@ gui.add(options, 'delay', 0, 1, 0.1).name('延遲');
 gui.add({ run }, 'run').name('播放');
 run();
 engine.start();
+```
+
+## AnimationInputDef
+狀態機的輸入：型別（bool、number、trigger）與預設值。宣告過的輸入，條件會檢查名稱與型別，`play.getInput` 在還沒設定時回傳預設值。
+
+```ts
+const e = world.spawn(Transform, Animator);
+const speed: AnimationInputDef = { type: 'number', default: 0 };
+const grounded: AnimationInputDef = { type: 'bool', default: true };
+const sm = world.add(e, AnimationStateMachine, {
+  definition: { initial: 'idle', inputs: { speed, grounded }, states: { idle: { clip: 'Idle' } }, transitions: [] },
+});
+tick.stateMachines(world);
+console.log('speed =', play.getInput(sm, 'speed'), '，grounded =', play.getInput(sm, 'grounded'));
+```
+
+## AnimationInputType
+輸入的型別：`bool`（開關）、`number`（數字）、`trigger`（觸發一次，用掉或過了這一幀就消失）。
+
+```ts
+const types: AnimationInputType[] = ['bool', 'number', 'trigger'];
+for (const type of types) console.log(type, type === 'trigger' ? '用 play.fireTrigger' : '用 play.setInput');
+```
+
+## AnimationConditionDef
+轉換的條件（資料）：輸入、比較方式、值。bool 省略 op 與 value 時是「等於 true」；trigger 只要寫輸入名稱。
+
+```ts
+const fast: AnimationConditionDef = { input: 'speed', op: '>', value: 3 };
+const onGround: AnimationConditionDef = { input: 'grounded' }; // 等於 { op: '==', value: true }
+const e = world.spawn(Transform, Animator);
+const sm = world.add(e, AnimationStateMachine, {
+  definition: {
+    initial: 'walk',
+    inputs: { speed: { type: 'number' }, grounded: { type: 'bool', default: true } },
+    states: { walk: { clip: 'Walk' }, run: { clip: 'Run' } },
+    transitions: [{ from: 'walk', to: 'run', conditions: [fast, onGround] }],
+  },
+});
+tick.stateMachines(world);
+play.setInput(sm, 'speed', 4);
+tick.stateMachines(world);
+console.log('速度 4、在地面上：', sm.state);
+```
+
+## AnimationConditionOp
+條件的比較方式：`==`、`!=`、`<`、`<=`、`>`、`>=`（bool 當成 1 和 0 比較）。
+
+```ts
+const ops: AnimationConditionOp[] = ['==', '!=', '<', '<=', '>', '>='];
+const slow: AnimationConditionDef = { input: 'speed', op: ops[3], value: 0.1 };
+console.log('速度小於等於 0.1：', slow);
+```
+
+## AnimationStateChanged
+動畫狀態換了的事件（`world.events`）：哪個實體、從哪個狀態（剛開始是 null）、到哪個狀態。用來在進入、離開某個狀態時做事（播音效、開關攻擊判定）。
+
+```ts
+const e = world.spawn(Transform, Animator);
+world.events.on(AnimationStateChanged, ({ entity, from, to }) => {
+  if (entity === e) console.log(`${from ?? '（開始）'} → ${to}`);
+});
+const sm = world.add(e, AnimationStateMachine, {
+  definition: {
+    initial: 'idle',
+    inputs: { jump: { type: 'trigger' } },
+    states: { idle: { clip: 'Idle' }, jump: { clip: 'Jump', loop: false } },
+    transitions: [{ from: 'idle', to: 'jump', conditions: [{ input: 'jump' }] }],
+  },
+});
+tick.stateMachines(world);
+play.fireTrigger(sm, 'jump');
+tick.stateMachines(world);
+```
+
+## checkAnimationStateMachine
+檢查狀態機的定義，回傳所有錯誤（空陣列表示沒問題）：找不到的狀態、沒宣告的輸入、型別不對的值、不對的比較方式。狀態機第一次執行時也會檢查，有錯誤就丟出例外。
+
+```ts
+const errors = checkAnimationStateMachine({
+  initial: 'idle',
+  inputs: { speed: { type: 'number' } },
+  states: { idle: { clip: 'Idle' } },
+  transitions: [{ from: 'idle', to: 'run', conditions: [{ input: 'sped', op: '>', value: 1 }] }],
+});
+for (const message of errors) console.log(message);
 ```
 
 ## AnimationParams
