@@ -94,7 +94,8 @@ engine.start();
 </script>
 
 <h2>模型動畫</h2>
-<p>載入的 glTF 模型若有動畫，加上 <code>Animator</code> 元件後用 <code>play.animation(world.require(實體, Animator), '動畫名稱', { loop: true })</code> 播放；動作很多時用 <code>AnimationStateMachine</code> 定義狀態與轉換條件（例如走路 → 跑步），在程式裡用 <code>play.trigger(狀態機, '觸發名稱')</code> 觸發。</p>
+<p>載入的 glTF 模型若有動畫，加上 <code>Animator</code> 元件後用 <code>play.animation(world.require(實體, Animator), '動畫名稱', { loop: true })</code> 播放。</p>
+<p>動作很多時用 <code>AnimationStateMachine</code>（動畫狀態機）：定義狀態（播哪個片段）與轉換（什麼條件下換到另一個狀態，例如 <code>speed &gt; 2.5</code> 時走路 → 跑步），遊戲程式只要用 <code>play.setInput(狀態機, '輸入', 值)</code>、<code>play.fireTrigger(狀態機, '觸發')</code> 設定輸入。狀態機最方便的做法是用<a href="#/anim-editor">動畫編輯器</a>邊看邊做，存成 <code>public/anims/名稱.animsm.json</code>，場景檔寫 <code>&lt;AnimationStateMachine src="anims/名稱.animsm.json"/&gt;</code>（程式裡用 <code>loadAnimationStateMachine</code> 讀也可以）。也可以直接在程式裡寫定義；舊的寫法（<code>when</code> 函式條件、<code>trigger</code>、<code>onFinish</code>、<code>play.trigger</code>）照樣可以用。換狀態時會發出 <code>AnimationStateChanged</code> 事件。</p>
 <p>沒有模型檔時，也可以自己組物件、用資料寫動畫片段：<code>create.mesh</code> 的 <code>name</code> 是軌道裡的物件名稱，<code>create.clip</code> 的鍵是「名稱.屬性」（position、scale、rotation、visible、材質的數字或顏色）。</p>
 <script type="text/plain" class="example" data-lang="ts" data-title="create.clip：自己做的動畫片段" data-height="300">
 import { create, play, Animator } from '@engine';
