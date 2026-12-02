@@ -19,6 +19,9 @@ const log = createLogger('animation');
  * 混合：blend 給「片段名稱 → 權重」時同時播好幾個片段（play 是這組混合的名稱），權重每幀可以改。
  * 混合中的片段共用播放進度（播到幾成），長度不同的片段會調整速度對齊（走路、跑步的腳步一致）。
  *
+ * 圖層：layers 是疊在上面的動作（例如上半身攻擊、下半身繼續跑）。每層有自己的片段、權重、
+ * 覆蓋（override）或疊加（additive），以及遮罩（只影響哪些骨骼）。
+ *
  * 注意：根物件本身的位置由 Transform 決定，片段裡對根物件位移的動畫不會生效；
  * 要移動整個實體請用 Tween 改 Transform。
  */
@@ -43,6 +46,8 @@ export interface AnimatorData {
   events: string;
   /** 片段名稱 → 事件（events 檔案載入後放在這裡；程式也可以直接給） */
   clipEvents: AnimationClipEvents | null;
+  /** 疊在上面的圖層（依順序套用，後面的蓋過前面的）；用 animatorLayer() 建立 */
+  layers: AnimatorLayerData[];
 
   // ── 以下由系統填寫 ──
   /** 目前播放中的片段（混合時是 play 的名稱） */
@@ -57,6 +62,70 @@ export interface AnimatorData {
   finished: boolean;
 }
 
+/** 圖層怎麼和下面的圖層合起來：覆蓋（依權重取代）或疊加（加在下面的動作上，例如呼吸、受傷抖動） */
+export type AnimationLayerMode = 'override' | 'additive';
+
+/** Animator 的一個圖層（疊在基本動作上面；欄位的意思和 Animator 的一樣） */
+export interface AnimatorLayerData {
+  /** 想播放的片段名稱（有 blend 時是這組混合的名稱）；null 代表這層不播（下面的圖層照常） */
+  play: string | null;
+  /** 混合：片段名稱 → 權重；null 代表只播 play 這個片段 */
+  blend: Record<string, number> | null;
+  /** 是否重複播放 */
+  loop: boolean;
+  /** 播放速度 */
+  speed: number;
+  /** 切換時的淡入淡出秒數 */
+  fade: number;
+  /** 遞增此值可強制從頭播放 */
+  token: number;
+  /** 這層的權重（0～1；覆蓋時 0.5 是一半這層、一半下面的） */
+  weight: number;
+  /** 覆蓋或疊加 */
+  mode: AnimationLayerMode;
+  /** 遮罩：只影響這些骨骼（名稱）；null 是全部 */
+  mask: string[] | null;
+  /** 遮罩包含子骨骼（預設 true：選上臂就包含前臂、手） */
+  maskChildren: boolean;
+
+  // ── 以下由系統填寫 ──
+  /** 目前播放中的片段（混合時是 play 的名稱） */
+  current: string | null;
+  /** 目前片段的播放時間（秒） */
+  time: number;
+  /** 目前片段長度（秒） */
+  duration: number;
+  /** 權重最大的片段 */
+  clip: string | null;
+  /** 不循環的片段是否已播完 */
+  finished: boolean;
+}
+
+/**
+ * 建立 Animator 的圖層
+ * @param options 圖層的設定（沒給的用預設值：不播、權重 1、覆蓋、沒有遮罩）
+ */
+export function animatorLayer(options: Partial<AnimatorLayerData> = {}): AnimatorLayerData {
+  return {
+    play: null,
+    blend: null,
+    loop: true,
+    speed: 1,
+    fade: 0.25,
+    token: 0,
+    weight: 1,
+    mode: 'override',
+    mask: null,
+    maskChildren: true,
+    current: null,
+    time: 0,
+    duration: 0,
+    clip: null,
+    finished: false,
+    ...options,
+  };
+}
+
 /** 模型動畫元件：播放 glTF 模型內含的動畫（搭配 Model 元件） */
 export const Animator = defineComponent<AnimatorData>('Animator', () => ({
   clips: null,
@@ -69,6 +138,7 @@ export const Animator = defineComponent<AnimatorData>('Animator', () => ({
   token: 0,
   events: '',
   clipEvents: null,
+  layers: [],
   current: null,
   time: 0,
   duration: 0,
@@ -92,11 +162,15 @@ export interface PlayAnimationOptions {
 
 /**
  * 播放片段的便利函式
- * @param animator Animator 元件的資料
+ * @param animator Animator 元件的資料（或它的一個圖層）
  * @param name 動畫片段名稱（null 停止播放）
  * @param options 淡入秒數、速度、是否循環
  */
-export function playAnimation(animator: AnimatorData, name: string | null, options: PlayAnimationOptions = {}): void {
+export function playAnimation(
+  animator: Pick<AnimatorData, 'play' | 'blend' | 'loop' | 'speed' | 'fade' | 'token'>,
+  name: string | null,
+  options: PlayAnimationOptions = {},
+): void {
   animator.play = name;
   animator.blend = options.blend ?? null;
   if (options.loop !== undefined) animator.loop = options.loop;
@@ -127,6 +201,8 @@ export const AnimationClipEvent = defineEvent<{
   string: string;
   /** 音效網址（沒有時 null） */
   sound: string | null;
+  /** 哪個圖層（0 是基本的動作，1 是 layers[0]…） */
+  layer: number;
 }>('AnimationClipEvent');
 
 /** 事件要播音效時（AnimationPlugin 提供：有 AudioPlugin 時在角色的位置播放） */
@@ -135,9 +211,8 @@ export type AnimationSoundHandler = (entity: Entity, root: THREE.Object3D, event
 /** 一幀最多觸發幾圈的事件（時間跳很多時，例如分頁在背景很久） */
 const MAX_LOOPS_PER_FRAME = 8;
 
-interface Tracked {
-  root: THREE.Object3D;
-  clips: readonly THREE.AnimationClip[];
+/** 一個圖層的播放狀態（基本動作也是一個） */
+interface Channel {
   mixer: THREE.AnimationMixer;
   name: string | null;
   token: number;
@@ -150,13 +225,47 @@ interface Tracked {
   /** 混合的加權平均長度 */
   blendDuration: number;
   finishedAction: THREE.AnimationAction | null;
-  warned: Set<string>;
   /** 剛開始播（換片段、重新播放）：0 秒的事件也要觸發 */
   fresh: boolean;
+  /** 遮罩與模式（換了就重建這個圖層） */
+  key: string;
+  /** 遮罩內的節點名稱（null 是全部） */
+  nodes: Set<string> | null;
+  additive: boolean;
+  /** 原本的片段 → 這個圖層用的片段（遮罩過濾、轉成疊加） */
+  processed: Map<THREE.AnimationClip, THREE.AnimationClip>;
+}
+
+/** 播放來源：Animator 本身（基本動作）或它的圖層 */
+type Source = Pick<
+  AnimatorLayerData,
+  'play' | 'blend' | 'loop' | 'speed' | 'fade' | 'token' | 'current' | 'time' | 'duration' | 'clip' | 'finished'
+>;
+
+interface Tracked {
+  root: THREE.Object3D;
+  clips: readonly THREE.AnimationClip[];
+  base: Channel;
+  layers: Channel[];
+  warned: Set<string>;
 }
 
 /**
- * 管理每個實體的 AnimationMixer。
+ * three 的 mixer 內部（PropertyMixer）：
+ * - saveOriginalState：圖層把「下面的圖層算出來的姿勢」當作原本的姿勢（覆蓋的權重小於 1 時和它混合）
+ * - buffer、valueSize：mixer 只在值和上一幀不同時才寫回骨骼；有圖層時上一幀的值被圖層蓋過，
+ *   所以每幀把「上一幀的值」設成 NaN，讓基本動作一定寫回
+ */
+type MixerInternals = { _bindings: { saveOriginalState(): void; buffer: Float64Array; valueSize: number }[] };
+
+/** 讓 mixer 這一幀一定把值寫回骨骼 */
+function forceWrite(mixer: THREE.AnimationMixer): void {
+  for (const b of (mixer as unknown as MixerInternals)._bindings)
+    b.buffer.fill(Number.NaN, b.valueSize, b.valueSize * 3);
+}
+
+/**
+ * 管理每個實體的 AnimationMixer（每個圖層一個，依順序更新：後面的圖層蓋在前面的結果上）。
  * getRoot 決定動畫作用在哪個 three.js 物件上（由 AnimationPlugin 提供）。
  */
 export class AnimatorController {
@@ -179,9 +288,11 @@ export class AnimatorController {
   /**
    * 取得實體的 mixer（進階用途，例如直接操作 AnimationAction）
    * @param e 實體
+   * @param layer 第幾個圖層（0 是基本動作，1 是 layers[0]…；預設 0）
    */
-  mixerOf(e: Entity): THREE.AnimationMixer | undefined {
-    return this.tracked.get(e)?.mixer;
+  mixerOf(e: Entity, layer = 0): THREE.AnimationMixer | undefined {
+    const t = this.tracked.get(e);
+    return layer === 0 ? t?.base.mixer : t?.layers[layer - 1]?.mixer;
   }
 
   /**
@@ -200,44 +311,35 @@ export class AnimatorController {
         t = undefined;
       }
       if (!root) {
-        a.current = null;
-        a.time = a.duration = 0;
-        a.finished = false;
+        for (const src of [a, ...a.layers]) {
+          src.current = src.clip = null;
+          src.time = src.duration = 0;
+          src.finished = false;
+        }
         return;
       }
-      if (!t) t = this.create(e, root, clips);
-
-      if (a.play !== t.name || a.token !== t.token) this.transition(t, a);
-
-      if (t.blendActions) this.applyBlend(t, a);
-      for (const act of t.motion) {
-        act.setLoop(a.loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
-        act.clampWhenFinished = !a.loop;
-      }
-      t.mixer.timeScale = a.paused ? 0 : a.speed;
-      const action = t.action;
-      const from = action?.time ?? 0;
-      const running = action !== null && t.finishedAction !== action && action.enabled && !action.paused;
-      // 用 action.timeScale：getEffectiveTimeScale 要等 mixer 更新後才算（剛重新播放時還是 0）；引擎不用 warp
-      const scale = running ? action.timeScale * t.mixer.timeScale : 0;
-      t.mixer.update(delta);
-      if (action && scale !== 0 && delta > 0) {
-        this.fireEvents(e, a, t, action, root, from, delta * scale);
-        t.fresh = false;
+      if (!t) {
+        t = this.create(root, clips);
+        this.tracked.set(e, t);
       }
 
-      a.current = t.action ? t.name : null;
-      a.clip = t.action ? t.action.getClip().name : null;
-      const d = t.action?.getClip().duration ?? 0;
-      if (t.blendActions && t.action) {
-        // 混合：共用的進度 × 加權平均長度
-        a.duration = t.blendDuration;
-        a.time = d > 0 ? (t.action.time / d) * t.blendDuration : 0;
-      } else {
-        a.time = t.action?.time ?? 0;
-        a.duration = d;
-      }
-      a.finished = t.action !== null && t.finishedAction === t.action;
+      if (a.layers.length || t.layers.length) forceWrite(t.base.mixer);
+      this.updateChannel(e, a, t, t.base, a, 1, root, delta, a.paused, 0);
+
+      // 圖層：數量、遮罩、模式改了就重建那一層
+      while (t.layers.length > a.layers.length) this.disposeChannel(t, t.layers.pop()!);
+      a.layers.forEach((layer, i) => {
+        const key = `${layer.mode}|${layer.maskChildren}|${layer.mask?.join(',') ?? '*'}`;
+        let ch = t.layers[i];
+        if (ch && ch.key !== key) {
+          this.disposeChannel(t, ch);
+          ch = undefined as unknown as Channel;
+        }
+        if (!ch) t.layers[i] = ch = this.createChannel(root, layer);
+        // 下面的圖層這一幀的結果當作原本的姿勢
+        for (const b of (ch.mixer as unknown as MixerInternals)._bindings) b.saveOriginalState();
+        this.updateChannel(e, a, t, ch, layer, Math.min(1, Math.max(0, layer.weight)), root, delta, a.paused, i + 1);
+      });
     });
   }
 
@@ -247,24 +349,70 @@ export class AnimatorController {
     for (const e of [...this.tracked.keys()]) this.release(e);
   }
 
+  /** 更新一個圖層：換片段、混合權重、循環、前進、觸發事件，並寫回來源的系統欄位 */
+  private updateChannel(
+    e: Entity,
+    a: AnimatorData,
+    t: Tracked,
+    ch: Channel,
+    src: Source,
+    weight: number,
+    root: THREE.Object3D,
+    delta: number,
+    paused: boolean,
+    layer: number,
+  ): void {
+    if (src.play !== ch.name || src.token !== ch.token) this.transition(t, ch, src);
+    if (ch.blendActions) this.applyBlend(t, ch, src, weight);
+    else for (const act of ch.motion) act.weight = weight;
+    for (const act of ch.motion) {
+      act.setLoop(src.loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+      act.clampWhenFinished = !src.loop;
+    }
+    ch.mixer.timeScale = paused ? 0 : src.speed;
+    const action = ch.action;
+    const from = action?.time ?? 0;
+    const running = action !== null && ch.finishedAction !== action && action.enabled && !action.paused;
+    // 用 action.timeScale：getEffectiveTimeScale 要等 mixer 更新後才算（剛重新播放時還是 0）；引擎不用 warp
+    const scale = running ? action.timeScale * ch.mixer.timeScale : 0;
+    ch.mixer.update(delta);
+    if (action && scale !== 0 && delta > 0) {
+      this.fireEvents(e, a, ch, action, root, from, delta * scale, layer);
+      ch.fresh = false;
+    }
+
+    src.current = ch.action ? ch.name : null;
+    src.clip = ch.action ? ch.action.getClip().name : null;
+    const d = ch.action?.getClip().duration ?? 0;
+    if (ch.blendActions && ch.action) {
+      // 混合：共用的進度 × 加權平均長度
+      src.duration = ch.blendDuration;
+      src.time = d > 0 ? (ch.action.time / d) * ch.blendDuration : 0;
+    } else {
+      src.time = ch.action?.time ?? 0;
+      src.duration = d;
+    }
+    src.finished = ch.action !== null && ch.finishedAction === ch.action;
+  }
+
   /**
-   * 混合：套用這一幀的權重（正規化），片段組合改了時加入新的片段（接在目前的進度），
-   * 每個片段的速度 × 自己長度／加權平均長度（進度一致）；權重最大的片段當作 t.action
+   * 混合：套用這一幀的權重（正規化，再乘上圖層的權重），片段組合改了時加入新的片段（接在目前的進度），
+   * 每個片段的速度 × 自己長度／加權平均長度（進度一致）；權重最大的片段當作 ch.action
    */
-  private applyBlend(t: Tracked, a: AnimatorData): void {
-    const actions = t.blendActions!;
-    const blend = a.blend ?? {};
-    const phase = t.action && t.action.getClip().duration > 0 ? t.action.time / t.action.getClip().duration : 0;
+  private applyBlend(t: Tracked, ch: Channel, src: Source, layerWeight: number): void {
+    const actions = ch.blendActions!;
+    const blend = src.blend ?? {};
+    const phase = ch.action && ch.action.getClip().duration > 0 ? ch.action.time / ch.action.getClip().duration : 0;
     for (const name of Object.keys(blend)) {
       if (actions.has(name)) continue;
-      const clip = this.findClip(t, name);
+      const clip = this.findClip(t, ch, name);
       if (!clip) continue;
-      const act = t.mixer.clipAction(clip);
+      const act = ch.mixer.clipAction(clip);
       act.reset();
       act.time = phase * clip.duration;
       act.play();
       actions.set(name, act);
-      t.motion.push(act);
+      ch.motion.push(act);
     }
     let sum = 0;
     for (const [name] of actions) sum += Math.max(0, blend[name] ?? 0);
@@ -273,7 +421,7 @@ export class AnimatorController {
     let bestW = -1;
     const weights = new Map<THREE.AnimationAction, number>();
     for (const [name, act] of actions) {
-      const w = sum > 0 ? Math.max(0, blend[name] ?? 0) / sum : act === t.action ? 1 : 0;
+      const w = sum > 0 ? Math.max(0, blend[name] ?? 0) / sum : act === ch.action ? 1 : 0;
       weights.set(act, w);
       total += w * act.getClip().duration;
       if (w > bestW) {
@@ -281,24 +429,42 @@ export class AnimatorController {
         best = act;
       }
     }
-    t.blendDuration = total;
+    ch.blendDuration = total;
     for (const [act, w] of weights) {
       // 直接改 weight（setEffectiveWeight 會停止淡入淡出）；淡入淡出的值會再乘上去
-      act.weight = w;
+      act.weight = w * layerWeight;
       const d = act.getClip().duration;
       act.timeScale = total > 0 && d > 0 ? d / total : 1;
     }
-    if (best) t.action = best;
+    if (best) ch.action = best;
   }
 
-  /** 找片段（找不到時警告一次） */
-  private findClip(t: Tracked, name: string): THREE.AnimationClip | undefined {
+  /** 找片段（找不到時警告一次），回傳這個圖層用的版本（遮罩過濾、疊加） */
+  private findClip(t: Tracked, ch: Channel, name: string): THREE.AnimationClip | undefined {
     const clip = t.clips.find((c) => c.name === name);
-    if (!clip && !t.warned.has(name)) {
-      t.warned.add(name);
-      log.warn(`找不到動畫片段「${name}」，可用的有：${t.clips.map((c) => c.name).join('、') || '（無）'}`);
+    if (!clip) {
+      if (!t.warned.has(name)) {
+        t.warned.add(name);
+        log.warn(`找不到動畫片段「${name}」，可用的有：${t.clips.map((c) => c.name).join('、') || '（無）'}`);
+      }
+      return undefined;
     }
-    return clip;
+    if (!ch.nodes && !ch.additive) return clip;
+    let out = ch.processed.get(clip);
+    if (!out) {
+      const nodes = ch.nodes;
+      const tracks = nodes
+        ? clip.tracks.filter((tr) => nodes.has(THREE.PropertyBinding.parseTrackName(tr.name).nodeName))
+        : clip.tracks;
+      out = new THREE.AnimationClip(
+        clip.name,
+        clip.duration,
+        tracks.map((tr) => tr.clone()),
+      );
+      if (ch.additive) THREE.AnimationUtils.makeClipAdditive(out);
+      ch.processed.set(clip, out);
+    }
+    return out;
   }
 
   /**
@@ -309,11 +475,12 @@ export class AnimatorController {
   private fireEvents(
     e: Entity,
     a: AnimatorData,
-    t: Tracked,
+    t: Channel,
     action: THREE.AnimationAction,
     root: THREE.Object3D,
     from: number,
     advance: number,
+    layer: number,
   ): void {
     const clip = action.getClip();
     const list = a.clipEvents?.[clip.name];
@@ -357,15 +524,34 @@ export class AnimatorController {
         float: ev.float ?? 0,
         string: ev.string ?? '',
         sound: ev.sound ?? null,
+        layer,
       });
     }
   }
 
-  private create(e: Entity, root: THREE.Object3D, clips: readonly THREE.AnimationClip[]): Tracked {
+  private create(root: THREE.Object3D, clips: readonly THREE.AnimationClip[]): Tracked {
+    return { root, clips, base: this.createChannel(root, null), layers: [], warned: new Set() };
+  }
+
+  /**
+   * 建立一個圖層的播放狀態（自己的 mixer）
+   * @param layer 圖層的設定（null 是基本動作）
+   */
+  private createChannel(root: THREE.Object3D, layer: AnimatorLayerData | null): Channel {
     const mixer = new THREE.AnimationMixer(root);
-    const t: Tracked = {
-      root,
-      clips,
+    let nodes: Set<string> | null = null;
+    if (layer?.mask) {
+      // 遮罩：選的骨骼（和它們的子骨骼）的節點名稱
+      nodes = new Set();
+      const want = new Set(layer.mask);
+      const add = (o: THREE.Object3D, inside: boolean) => {
+        const hit = inside || want.has(o.name);
+        if (hit) nodes!.add(o.name);
+        for (const c of o.children) add(c, hit && layer.maskChildren);
+      };
+      add(root, false);
+    }
+    const ch: Channel = {
       mixer,
       name: null,
       token: -1,
@@ -374,60 +560,72 @@ export class AnimatorController {
       blendActions: null,
       blendDuration: 0,
       finishedAction: null,
-      warned: new Set(),
       fresh: false,
+      key: layer ? `${layer.mode}|${layer.maskChildren}|${layer.mask?.join(',') ?? '*'}` : '',
+      nodes,
+      additive: layer?.mode === 'additive',
+      processed: new Map(),
     };
     mixer.addEventListener('finished', (ev) => {
-      t.finishedAction = ev.action;
+      ch.finishedAction = ev.action;
     });
-    this.tracked.set(e, t);
-    return t;
+    return ch;
   }
 
-  private transition(t: Tracked, a: AnimatorData): void {
-    const prev = t.motion;
-    t.name = a.play;
-    t.token = a.token;
-    t.finishedAction = null;
+  private transition(t: Tracked, ch: Channel, src: Source): void {
+    const prev = ch.motion;
+    ch.name = src.play;
+    ch.token = src.token;
+    ch.finishedAction = null;
 
-    const names = a.play === null ? [] : a.blend ? Object.keys(a.blend) : [a.play];
-    const clips = names.map((n) => this.findClip(t, n)).filter((c): c is THREE.AnimationClip => c !== undefined);
-    if (!clips.length) {
-      for (const p of prev) a.fade > 0 ? p.fadeOut(a.fade) : p.stop();
-      t.action = null;
-      t.motion = [];
-      t.blendActions = null;
+    const names = src.play === null ? [] : src.blend ? Object.keys(src.blend) : [src.play];
+    const found = names
+      .map((n) => [n, this.findClip(t, ch, n)] as const)
+      .filter((p): p is readonly [string, THREE.AnimationClip] => p[1] !== undefined);
+    if (!found.length) {
+      for (const p of prev) src.fade > 0 ? p.fadeOut(src.fade) : p.stop();
+      ch.action = null;
+      ch.motion = [];
+      ch.blendActions = null;
       return;
     }
 
-    const next = clips.map((c) => t.mixer.clipAction(c));
+    const next = found.map(([, c]) => ch.mixer.clipAction(c));
     // 換成新的動作：舊的淡出（或停止），新的淡入；兩邊都有的片段從頭播、不淡入
-    const fading = a.fade > 0 && prev.some((p) => !next.includes(p));
+    // 圖層從「不播」開始播時也淡入（和下面的圖層混合）
+    const fading = src.fade > 0 && (prev.some((p) => !next.includes(p)) || (ch.key !== '' && !prev.length));
     for (const p of prev) {
       if (next.includes(p)) continue;
-      a.fade > 0 ? p.fadeOut(a.fade) : p.stop();
+      src.fade > 0 ? p.fadeOut(src.fade) : p.stop();
     }
     for (const n of next) {
       n.reset();
-      n.setLoop(a.loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
-      n.clampWhenFinished = !a.loop;
+      n.setLoop(src.loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+      n.clampWhenFinished = !src.loop;
       n.timeScale = 1;
       n.weight = 1;
-      if (fading && !prev.includes(n)) n.fadeIn(a.fade);
+      if (ch.additive) n.blendMode = THREE.AdditiveAnimationBlendMode;
+      if (fading && !prev.includes(n)) n.fadeIn(src.fade);
       n.play();
     }
-    t.motion = next;
-    t.action = next[0];
-    t.blendActions = a.blend ? new Map(clips.map((c, i) => [c.name, next[i]])) : null;
-    if (t.blendActions) this.applyBlend(t, a);
-    t.fresh = true;
+    ch.motion = next;
+    ch.action = next[0];
+    ch.blendActions = src.blend ? new Map(found.map(([n], i) => [n, next[i]])) : null;
+    if (ch.blendActions) this.applyBlend(t, ch, src, 1);
+    ch.fresh = true;
+  }
+
+  /** 停止一個圖層、還原它動過的骨骼 */
+  private disposeChannel(t: Tracked, ch: Channel): void {
+    ch.mixer.stopAllAction();
+    ch.mixer.uncacheRoot(t.root);
   }
 
   private release(e: Entity): void {
     const t = this.tracked.get(e);
     if (!t) return;
-    t.mixer.stopAllAction();
-    t.mixer.uncacheRoot(t.root);
+    for (const ch of [...t.layers].reverse()) this.disposeChannel(t, ch);
+    this.disposeChannel(t, t.base);
     this.tracked.delete(e);
   }
 }

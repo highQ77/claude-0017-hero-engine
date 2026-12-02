@@ -421,6 +421,67 @@ console.log(blendWeights(move, 2.5)); // { Walk: 0.5, Run: 0.5 }
 console.log(blendWeights(move, 9)); // { Walk: 0, Run: 1 }
 ```
 
+## AnimationLayerDef
+狀態機的圖層：疊在基本的狀態上面，有自己的狀態與轉換（輸入共用）。`mask` 只影響那些骨骼（預設包含子骨骼），`mode` 是覆蓋或疊加，`weight`、`weightInput` 決定比重。圖層的狀態可以什麼都不播，這時下面的動作照常。
+
+```ts
+const upperBody: AnimationLayerDef = {
+  name: 'upper',
+  mask: ['Spine1'], // 上半身：脊椎以上（包含手臂、頭）
+  initial: 'none',
+  states: { none: {}, attack: { clip: 'Attack', loop: false, fade: 0.1 } },
+  transitions: [
+    { from: 'none', to: 'attack', conditions: [{ input: 'attack' }] },
+    { from: 'attack', to: 'none', exitTime: 1 },
+  ],
+};
+const def: AnimationStateMachineDef = {
+  initial: 'run',
+  inputs: { attack: { type: 'trigger' } },
+  states: { run: { clip: 'Run' } },
+  transitions: [],
+  layers: [upperBody],
+};
+console.log(def.layers?.length, '個圖層');
+```
+
+## AnimationLayerState
+圖層執行時的狀態（`AnimationStateMachineData.layers`）：目前與上一個狀態、播放時間、這一幀的權重。
+
+```ts
+const sm = AnimationStateMachine.create();
+for (const layer of sm.layers) console.log(layer.name, layer.state, layer.weight);
+const layer: AnimationLayerState = { name: 'upper', state: 'none', previous: null, time: 0, weight: 1 };
+console.log(layer);
+```
+
+## AnimationLayerMode
+圖層怎麼和下面的動作合起來：`override` 依權重取代，`additive` 加在下面的動作上（呼吸、受傷抖動）。
+
+```ts
+const mode: AnimationLayerMode = 'additive';
+console.log(mode);
+```
+
+## animatorLayer
+不用狀態機時直接給 Animator 加圖層：`play` 是這層的片段，`mask` 是只影響的骨骼。
+
+```ts
+const animator = Animator.create();
+animator.play = 'Run';
+animator.layers.push(animatorLayer({ play: 'Wave', mask: ['RightArm'], weight: 1 }));
+console.log(animator.layers[0].mode, animator.layers[0].maskChildren);
+```
+
+## AnimatorLayerData
+Animator 的一個圖層：和 Animator 一樣有 play、blend、loop、speed、fade，另外有 weight、mode、mask；current、time、duration、finished 由系統填寫。
+
+```ts
+const layer: AnimatorLayerData = animatorLayer({ play: 'Aim', mask: ['Spine2'], weight: 0.5 });
+layer.weight = 1; // 每幀可以改
+console.log(layer.current, layer.finished);
+```
+
 ## AnimationStateMachineData
 狀態機元件的資料：狀態機檔案（`src`，自動載入成定義）或直接給的定義、輸入（參數）的目前值、目前與上一個狀態、進入目前狀態後片段播放的時間（`time`）。
 

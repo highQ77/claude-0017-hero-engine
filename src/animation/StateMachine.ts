@@ -3,7 +3,14 @@ import { defineComponent } from '../ecs/Component';
 import { defineEvent } from '../ecs/Events';
 import { createLogger } from '../core/Logger';
 import { Model } from '../assets/Model';
-import { Animator, playAnimation, type AnimatorData } from './Animator';
+import {
+  type AnimationLayerMode,
+  Animator,
+  type AnimatorData,
+  type AnimatorLayerData,
+  animatorLayer,
+  playAnimation,
+} from './Animator';
 
 const log = createLogger('animation');
 
@@ -119,6 +126,50 @@ export interface AnimationStateMachineDef {
   states: Record<string, AnimationStateDef>;
   /** 依順序檢查，第一個成立的生效 */
   transitions: AnimationTransitionDef[];
+  /**
+   * 疊在上面的圖層（例如上半身攻擊、下半身繼續跑）：每層有自己的狀態與轉換，輸入共用。
+   * 依順序套用，後面的蓋過前面的。
+   */
+  layers?: AnimationLayerDef[];
+}
+
+/**
+ * 狀態機的一個圖層：自己的狀態、轉換，加上權重、覆蓋或疊加、遮罩。
+ * 圖層的狀態可以什麼都不播（沒有 clip 也沒有 blend）：這時下面的圖層照常（例如上半身平常不做事）。
+ */
+export interface AnimationLayerDef {
+  /** 圖層名稱（顯示、AnimationStateMachineData.layers 的 name） */
+  name: string;
+  /** 覆蓋（預設）或疊加 */
+  mode?: AnimationLayerMode;
+  /** 權重（0～1，預設 1） */
+  weight?: number;
+  /** 權重再乘上這個 number 輸入的值（0～1；例如瞄準時才舉槍） */
+  weightInput?: string;
+  /** 遮罩：只影響這些骨骼（名稱）；省略是全部 */
+  mask?: string[];
+  /** 遮罩包含子骨骼（預設 true） */
+  maskChildren?: boolean;
+  /** 一開始的狀態 */
+  initial: string;
+  /** 這層的狀態 */
+  states: Record<string, AnimationStateDef>;
+  /** 這層的轉換（依順序檢查，第一個成立的生效） */
+  transitions: AnimationTransitionDef[];
+}
+
+/** 圖層執行時的狀態（由系統填寫） */
+export interface AnimationLayerState {
+  /** 圖層名稱 */
+  name: string;
+  /** 目前狀態 */
+  state: string | null;
+  /** 上一個狀態 */
+  previous: string | null;
+  /** 進入目前狀態後，片段播放的時間（秒） */
+  time: number;
+  /** 這一幀的權重（含權重輸入） */
+  weight: number;
 }
 
 /**
@@ -155,6 +206,8 @@ export interface AnimationStateMachineData {
   previous: string | null;
   /** 進入目前狀態後，片段播放的時間（秒，乘過播放速度；循環時不取餘數）（由系統填寫） */
   time: number;
+  /** 圖層的目前狀態（定義有 layers 時，由系統填寫；layers[0] 是定義的 layers[0]） */
+  layers: AnimationLayerState[];
 }
 
 /** 動畫狀態機元件：依輸入與觸發器自動切換模型動畫（搭配 Animator） */
@@ -166,18 +219,21 @@ export const AnimationStateMachine = defineComponent<AnimationStateMachineData>(
   state: null,
   previous: null,
   time: 0,
+  layers: [],
 }));
 
 /**
- * 動畫狀態換了：world.events.on(AnimationStateChanged, ({ entity, from, to, transition }) => …)
+ * 動畫狀態換了：world.events.on(AnimationStateChanged, ({ entity, from, to, transition, layer }) => …)
  * - from：原本的狀態（null 表示剛開始）
- * - transition：因為定義裡第幾個轉換（從 0 算；剛開始是 null）
+ * - transition：因為那一層的第幾個轉換（從 0 算；剛開始是 null）
+ * - layer：哪一層（0 是基本的狀態，1 是 layers[0]…）
  */
 export const AnimationStateChanged = defineEvent<{
   entity: Entity;
   from: string | null;
   to: string;
   transition: number | null;
+  layer: number;
 }>('AnimationStateChanged');
 
 /**
@@ -238,7 +294,6 @@ function warnOnce(key: object, message: string): void {
 export function checkAnimationStateMachine(def: AnimationStateMachineDef): string[] {
   const errors: string[] = [];
   const inputs = def.inputs;
-  if (!def.states[def.initial]) errors.push(`狀態機的初始狀態「${def.initial}」不存在`);
   for (const [name, input] of Object.entries(inputs ?? {})) {
     if (!ANIMATION_INPUT_TYPES.includes(input.type)) errors.push(`輸入「${name}」的型別「${input.type}」不對`);
     else if (input.type === 'bool' && input.default !== undefined && typeof input.default !== 'boolean')
@@ -246,17 +301,56 @@ export function checkAnimationStateMachine(def: AnimationStateMachineDef): strin
     else if (input.type === 'number' && input.default !== undefined && typeof input.default !== 'number')
       errors.push(`輸入「${name}」的預設值要是數字`);
   }
-  for (const [name, state] of Object.entries(def.states)) {
-    if (state.speedInput && inputs && inputs[state.speedInput]?.type !== 'number')
-      errors.push(`狀態「${name}」的速度輸入「${state.speedInput}」不是 number 輸入`);
-    if (state.blend && state.clip) errors.push(`狀態「${name}」的 clip 和 blend 只能有一個`);
-    else if (!state.blend && !state.clip) errors.push(`狀態「${name}」沒有片段`);
-    if (state.blend) errors.push(...checkBlend(`狀態「${name}」的混合`, state.blend, inputs));
+  errors.push(...checkGraph('', def, inputs, false));
+  const names = new Set<string>();
+  for (const layer of def.layers ?? []) {
+    const where = `圖層「${layer.name}」`;
+    if (!layer.name) errors.push('圖層要有名稱');
+    else if (names.has(layer.name)) errors.push(`有兩個圖層都叫「${layer.name}」`);
+    names.add(layer.name);
+    if (layer.mode !== undefined && layer.mode !== 'override' && layer.mode !== 'additive')
+      errors.push(`${where}的 mode 要是 override 或 additive`);
+    if (layer.weight !== undefined && !(layer.weight >= 0 && layer.weight <= 1))
+      errors.push(`${where}的權重要在 0～1 之間`);
+    if (layer.weightInput && inputs && inputs[layer.weightInput]?.type !== 'number')
+      errors.push(`${where}的權重輸入「${layer.weightInput}」不是 number 輸入`);
+    errors.push(...checkGraph(where, layer, inputs, true));
   }
-  def.transitions.forEach((t, i) => {
-    const at = `第 ${i + 1} 個轉換（${t.from} → ${t.to}）`;
-    if (t.from !== '*' && !def.states[t.from]) errors.push(`轉換的來源狀態「${t.from}」不存在（${at}）`);
-    if (!def.states[t.to]) errors.push(`轉換的目標狀態「${t.to}」不存在（${at}）`);
+  return errors;
+}
+
+/** 一層的狀態圖（基本的狀態，或一個圖層） */
+interface StateGraph {
+  initial: string;
+  states: Record<string, AnimationStateDef>;
+  transitions: AnimationTransitionDef[];
+}
+
+/**
+ * 檢查一層的狀態與轉換
+ * @param where 錯誤訊息的開頭（圖層名稱；基本的狀態是空字串）
+ * @param allowEmpty 狀態可以不播（圖層）
+ */
+function checkGraph(
+  where: string,
+  graph: StateGraph,
+  inputs: Record<string, AnimationInputDef> | undefined,
+  allowEmpty: boolean,
+): string[] {
+  const errors: string[] = [];
+  const pre = where ? `${where}的` : '';
+  if (!graph.states[graph.initial]) errors.push(`${pre || '狀態機的'}初始狀態「${graph.initial}」不存在`);
+  for (const [name, state] of Object.entries(graph.states)) {
+    if (state.speedInput && inputs && inputs[state.speedInput]?.type !== 'number')
+      errors.push(`${pre}狀態「${name}」的速度輸入「${state.speedInput}」不是 number 輸入`);
+    if (state.blend && state.clip) errors.push(`${pre}狀態「${name}」的 clip 和 blend 只能有一個`);
+    else if (!state.blend && !state.clip && !allowEmpty) errors.push(`${pre}狀態「${name}」沒有片段`);
+    if (state.blend) errors.push(...checkBlend(`${pre}狀態「${name}」的混合`, state.blend, inputs));
+  }
+  graph.transitions.forEach((t, i) => {
+    const at = `${pre}第 ${i + 1} 個轉換（${t.from} → ${t.to}）`;
+    if (t.from !== '*' && !graph.states[t.from]) errors.push(`轉換的來源狀態「${t.from}」不存在（${at}）`);
+    if (!graph.states[t.to]) errors.push(`轉換的目標狀態「${t.to}」不存在（${at}）`);
     if (t.exitTime !== undefined && t.exitTime !== null && !(t.exitTime >= 0))
       errors.push(`${at}的離開時間要是 0 以上的數字`);
     for (const c of t.conditions ?? []) {
@@ -390,8 +484,8 @@ function stateBlend(
 }
 
 /** 狀態在 Animator 上的名稱（Animator.play、current）：混合時是狀態名稱，否則是片段名稱 */
-function motionName(name: string, state: AnimationStateDef): string {
-  return state.blend ? name : (state.clip ?? '');
+function motionName(name: string, state: AnimationStateDef): string | null {
+  return state.blend ? name : state.clip || null;
 }
 
 /** 狀態用到的所有片段 */
@@ -443,13 +537,13 @@ function testCondition(
 
 /** 目前狀態的片段播到的比例（離開時間用；循環時會超過 1） */
 function progress(
-  sm: AnimationStateMachineData,
-  animator: AnimatorData,
+  rt: { time: number },
+  target: Pick<AnimatorData, 'current' | 'duration'>,
   name: string,
   state: AnimationStateDef,
 ): number {
-  if (animator.current !== motionName(name, state) || !(animator.duration > 0)) return 0;
-  return sm.time / animator.duration;
+  if (target.current !== motionName(name, state) || !(target.duration > 0)) return 0;
+  return rt.time / target.duration;
 }
 
 /** 狀態的播放速度（含速度輸入） */
@@ -478,15 +572,110 @@ function checkClips(
   if (seen.has(clips)) return;
   seen.add(clips);
   const names = new Set(clips.map((c) => c.name));
-  const missing = [...new Set(Object.values(def.states).flatMap(stateClips))].filter((c) => !names.has(c));
+  const all = [def, ...(def.layers ?? [])].flatMap((g) => Object.values(g.states).flatMap(stateClips));
+  const missing = [...new Set(all)].filter((c) => !names.has(c));
   if (missing.length)
     log.warn(
       `動畫狀態機${sm.src ? ` ${sm.src}` : ''}：模型裡沒有片段 ${missing.map((c) => `「${c}」`).join('、')}，可用的有：${[...names].join('、')}`,
     );
 }
 
+/** 圖層這一幀的權重（含權重輸入，0～1） */
+function layerWeight(sm: AnimationStateMachineData, def: AnimationStateMachineDef, layer: AnimationLayerDef): number {
+  let w = layer.weight ?? 1;
+  if (layer.weightInput) w *= numberParam(sm, def, layer.weightInput);
+  return Math.min(1, Math.max(0, w));
+}
+
+/** 一層執行時的狀態（基本的狀態用狀態機元件本身） */
+type LayerRuntime = Pick<AnimationLayerState, 'state' | 'previous' | 'time'>;
+/** 一層播放的目標（Animator 本身或它的圖層） */
+type LayerTarget = AnimatorData | AnimatorLayerData;
+
 /**
- * 每幀評估所有狀態機（在 Animator 更新之前）
+ * 跑一層：剛開始進入一開始的狀態，之後依轉換換狀態
+ * @param graph 這一層的狀態與轉換
+ * @param prev 上一幀用的這一層（定義換了時套用目前狀態的新設定）
+ * @param layer 第幾層（0 是基本的狀態）
+ */
+function runLayer(
+  world: World,
+  entity: Entity,
+  sm: AnimationStateMachineData,
+  def: AnimationStateMachineDef,
+  graph: StateGraph,
+  rt: LayerRuntime,
+  target: LayerTarget,
+  prev: StateGraph | undefined,
+  paused: boolean,
+  delta: number,
+  layer: number,
+): void {
+  if (prev && prev !== graph && rt.state && graph.states[rt.state] && prev.states[rt.state]) {
+    // 定義換了（例如開發時存檔重新載入）、目前的狀態還在：片段、循環、速度改了就馬上套用（不重新進入、不發事件）
+    const before = prev.states[rt.state];
+    const now = graph.states[rt.state];
+    if (JSON.stringify(before) !== JSON.stringify(now))
+      playAnimation(target, motionName(rt.state, now), {
+        loop: now.loop ?? true,
+        speed: stateSpeed(sm, def, now),
+        fade: now.fade,
+        blend: stateBlend(sm, def, now),
+      });
+  }
+  /** 片段時間照實際播放速度累加（和 Animator 這一幀前進的一樣多） */
+  const advance = () => {
+    if (!paused) rt.time += delta * target.speed;
+  };
+  let entered = false;
+  const enter = (name: string, fade: number | undefined, transition: number | null) => {
+    entered = true;
+    const state = graph.states[name];
+    const from = rt.state;
+    rt.previous = from;
+    rt.state = name;
+    rt.time = 0;
+    playAnimation(target, motionName(name, state), {
+      loop: state.loop ?? true,
+      speed: stateSpeed(sm, def, state),
+      fade: fade ?? state.fade ?? target.fade,
+      restart: true, // 進入狀態一律從頭播放（例如連續攻擊）
+      blend: stateBlend(sm, def, state),
+    });
+    world.events.emit(AnimationStateChanged, { entity, from, to: name, transition, layer });
+  };
+  if (rt.state === null || !graph.states[rt.state]) enter(graph.initial, 0, null);
+  else {
+    const current = graph.states[rt.state];
+    // 速度輸入每幀更新；先算這一幀播到哪裡，再判斷離開時間
+    if (current.speedInput) target.speed = stateSpeed(sm, def, current);
+    // 混合的權重每幀依輸入更新
+    if (current.blend) target.blend = stateBlend(sm, def, current)!;
+    advance();
+    for (const [index, t] of graph.transitions.entries()) {
+      if (t.from !== '*' && t.from !== rt.state) continue;
+      const triggers = t.conditions?.filter((c) => isTriggerInput(def, sm, c.input)).map((c) => c.input) ?? [];
+      if (t.trigger) triggers.push(t.trigger);
+      // 避免「任何狀態」一直重新進入自己（觸發器、allowSelf 例外）
+      if (t.from === '*' && t.to === rt.state && !triggers.length && !t.allowSelf) continue;
+      if (t.trigger && !sm.triggers.has(t.trigger)) continue;
+      // 剛進入的狀態，Animator 還沒更新 → 不能用上一個片段的 finished 判斷
+      if (t.onFinish && !(target.finished && target.current === motionName(rt.state, current))) continue;
+      if (t.exitTime !== undefined && t.exitTime !== null && progress(rt, target, rt.state, current) < t.exitTime)
+        continue;
+      if (t.conditions && !t.conditions.every((c) => testCondition(def, sm, c))) continue;
+      if (t.when && !t.when(sm.params)) continue;
+      for (const name of triggers) sm.triggers.delete(name);
+      enter(t.to, t.fade, index);
+      break;
+    }
+  }
+  // 這一幀剛進入的狀態：Animator 這一幀從頭播放、也會前進
+  if (entered) advance();
+}
+
+/**
+ * 每幀評估所有狀態機（在 Animator 更新之前）：先跑基本的狀態，再依順序跑圖層
  * @param world ECS 世界
  * @param delta 經過的時間（秒；離開時間用。立刻更新時可以不給）
  */
@@ -498,73 +687,37 @@ export function updateStateMachines(world: World, delta = 0): void {
     checkClips(def, sm, animator.clips ?? world.get(entity, Model)?.animations);
     const prevDef = lastDef.get(sm);
     lastDef.set(sm, def);
-    if (prevDef && prevDef !== def && sm.state && def.states[sm.state]) {
-      // 定義換了（例如開發時存檔重新載入）、目前的狀態還在：片段、循環、速度改了就馬上套用（不重新進入、不發事件）
-      const before = prevDef.states[sm.state];
-      const now = def.states[sm.state];
-      if (JSON.stringify(before) !== JSON.stringify(now))
-        playAnimation(animator, motionName(sm.state, now), {
-          loop: now.loop ?? true,
-          speed: stateSpeed(sm, def, now),
-          fade: now.fade,
-          blend: stateBlend(sm, def, now),
-        });
-    }
-    /** 片段時間照實際播放速度累加（和 Animator 這一幀前進的一樣多） */
-    const advance = () => {
-      if (!animator.paused) sm.time += delta * animator.speed;
-    };
-    let entered = false;
-    const enter = (name: string, fade: number | undefined, transition: number | null) => {
-      entered = true;
-      const state = def.states[name];
-      const from = sm.state;
-      sm.previous = from;
-      sm.state = name;
-      sm.time = 0;
-      playAnimation(animator, motionName(name, state), {
-        loop: state.loop ?? true,
-        speed: stateSpeed(sm, def, state),
-        fade: fade ?? state.fade ?? animator.fade,
-        restart: true, // 進入狀態一律從頭播放（例如連續攻擊）
-        blend: stateBlend(sm, def, state),
-      });
-      world.events.emit(AnimationStateChanged, { entity, from, to: name, transition });
-    };
     if (sm.state === null || !def.states[sm.state]) {
       // 剛開始：沒設定過的輸入用預設值
       for (const [name, input] of Object.entries(def.inputs ?? {})) {
         const v = inputDefault(input);
         if (v !== undefined && sm.params[name] === undefined) sm.params[name] = v;
       }
-      enter(def.initial, 0, null);
-    } else {
-      const current = def.states[sm.state];
-      // 速度輸入每幀更新；先算這一幀播到哪裡，再判斷離開時間
-      if (current.speedInput) animator.speed = stateSpeed(sm, def, current);
-      // 混合的權重每幀依輸入更新
-      if (current.blend) animator.blend = stateBlend(sm, def, current)!;
-      advance();
-      for (const [index, t] of def.transitions.entries()) {
-        if (t.from !== '*' && t.from !== sm.state) continue;
-        const triggers = t.conditions?.filter((c) => isTriggerInput(def, sm, c.input)).map((c) => c.input) ?? [];
-        if (t.trigger) triggers.push(t.trigger);
-        // 避免「任何狀態」一直重新進入自己（觸發器、allowSelf 例外）
-        if (t.from === '*' && t.to === sm.state && !triggers.length && !t.allowSelf) continue;
-        if (t.trigger && !sm.triggers.has(t.trigger)) continue;
-        // 剛進入的狀態，Animator 還沒更新 → 不能用上一個片段的 finished 判斷
-        if (t.onFinish && !(animator.finished && animator.current === motionName(sm.state, current))) continue;
-        if (t.exitTime !== undefined && t.exitTime !== null && progress(sm, animator, sm.state, current) < t.exitTime)
-          continue;
-        if (t.conditions && !t.conditions.every((c) => testCondition(def, sm, c))) continue;
-        if (t.when && !t.when(sm.params)) continue;
-        for (const name of triggers) sm.triggers.delete(name);
-        enter(t.to, t.fade, index);
-        break;
-      }
     }
-    // 這一幀剛進入的狀態：Animator 這一幀從頭播放、也會前進
-    if (entered) advance();
+    runLayer(world, entity, sm, def, def, sm, animator, prevDef, animator.paused, delta, 0);
+
+    // 圖層：Animator 的圖層由狀態機管理（數量、遮罩、模式、權重）
+    const layers = def.layers ?? [];
+    if (layers.length || prevDef?.layers?.length) {
+      while (animator.layers.length < layers.length) animator.layers.push(animatorLayer());
+      animator.layers.length = layers.length;
+      // 圖層換了名稱或順序：從頭開始
+      sm.layers = layers.map((l, i) =>
+        sm.layers[i]?.name === l.name
+          ? sm.layers[i]
+          : { name: l.name, state: null, previous: null, time: 0, weight: 0 },
+      );
+      layers.forEach((l, i) => {
+        const target = animator.layers[i];
+        const rt = sm.layers[i];
+        target.mode = l.mode ?? 'override';
+        target.mask = l.mask?.length ? l.mask : null;
+        target.maskChildren = l.maskChildren ?? true;
+        target.weight = rt.weight = layerWeight(sm, def, l);
+        const prev = prevDef?.layers?.find((p) => p.name === l.name);
+        runLayer(world, entity, sm, def, l, rt, target, prev, animator.paused, delta, i + 1);
+      });
+    }
     // 沒被用掉的觸發器只保留一幀
     sm.triggers.clear();
   });

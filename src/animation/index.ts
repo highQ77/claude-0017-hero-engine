@@ -9,14 +9,14 @@ export { Easing } from './Easing';
 export type { EasingFn, EasingName } from './Easing';
 export { Timeline, Tween, TweenManager } from './Tween';
 export type { TweenOptions, StepOptions, PlayOptions, TweenProps, TweenState } from './Tween';
-export { Animator, AnimatorController, AnimationClipEvent } from './Animator';
+export { Animator, AnimatorController, AnimationClipEvent, animatorLayer } from './Animator';
 export { animatorCodec } from './sceneCodecs';
 export { animationStateMachineCodec } from './StateMachineLoader';
 export { loadAnimationStateMachine } from './smFile';
 export type { AnimSMFile } from './smFile';
 export { loadAnimationEvents } from './eventsFile';
 export type { AnimEventsFile, AnimationEventDef, AnimationClipEvents } from './eventsFile';
-export type { AnimatorData, PlayAnimationOptions } from './Animator';
+export type { AnimatorData, AnimatorLayerData, AnimationLayerMode, PlayAnimationOptions } from './Animator';
 // 設定輸入、觸發器用 play.setInput／play.getInput／play.fireTrigger（play.trigger）
 export {
   AnimationStateMachine,
@@ -30,6 +30,8 @@ export type {
   AnimationStateDef,
   AnimationBlendDef,
   AnimationBlendClipDef,
+  AnimationLayerDef,
+  AnimationLayerState,
   AnimationTransitionDef,
   AnimationParams,
   AnimationInputDef,

@@ -5,6 +5,7 @@ import {
   ANY,
   blendText,
   checkFile,
+  checkLayer,
   conditionText,
   deleteInput,
   deleteState,
@@ -140,7 +141,7 @@ describe('動畫編輯器：資料處理', () => {
     expect(renameInput(f, 'speed', 'velocity')).toBeNull();
     expect(Object.keys(f.inputs)).toEqual(['velocity', 'grounded', 'attack']);
     expect(f.states.run.speedInput).toBe('velocity');
-    expect(inputUsage(f, 'velocity')).toEqual({ transitions: [0, 1, 2, 3], states: ['run'] });
+    expect(inputUsage(f, 'velocity')).toEqual({ transitions: [0, 1, 2, 3], states: ['run'], layers: [] });
     setInputType(f, 'velocity', 'bool');
     expect(f.inputs.velocity).toEqual({ type: 'bool', default: false });
     expect(f.transitions[0].conditions).toEqual([{ input: 'velocity' }]);
@@ -215,5 +216,65 @@ describe('動畫編輯器：資料處理', () => {
     expect(blendText(f.states.move.blend!)).toBe('二維混合：Walk');
     f.states.move.clip = 'Walk';
     expect(msgs(null)).toContain('error:片段和混合只能有一個');
+  });
+});
+
+describe('圖層', () => {
+  const withLayer = (): AnimSMFile => ({
+    format: 'hero-animsm',
+    version: 1,
+    initial: 'run',
+    inputs: { aim: { type: 'number' }, fire: { type: 'trigger' } },
+    states: { run: { clip: 'Run' } },
+    transitions: [],
+    layers: [
+      {
+        name: 'upper',
+        mask: ['Spine', 'Tail'],
+        weightInput: 'aim',
+        initial: 'none',
+        states: { none: {}, shoot: { clip: 'Shoot', speedInput: 'aim' } },
+        transitions: [
+          { from: 'none', to: 'shoot', conditions: [{ input: 'fire' }] },
+          { from: 'shoot', to: 'none', exitTime: 1 },
+        ],
+      },
+    ],
+  });
+
+  it('圖層的狀態可以不播；輸入有被圖層用到就不提醒', () => {
+    const f = withLayer();
+    expect(checkFile(f, ['Run', 'Shoot'])).toEqual([]);
+    const layerView = { ...f, ...f.layers![0] } as unknown as AnimSMFile;
+    expect(checkFile(layerView, ['Run', 'Shoot'], { layer: true })).toEqual([]);
+  });
+
+  it('checkLayer：名稱重複、權重、權重輸入的型別、遮罩', () => {
+    const f = withLayer();
+    expect(checkLayer(f, 0, ['Spine', 'Head'])).toEqual([
+      { level: 'warn', message: '預覽的模型裡沒有骨骼「Tail」', layer: 1 },
+    ]);
+    f.layers!.push({ name: 'upper', weight: 0, weightInput: 'fire', initial: 'a', states: { a: {} }, transitions: [] });
+    expect(checkLayer(f, 1, null).map((i) => i.message)).toEqual([
+      '有兩個圖層都叫「upper」',
+      '權重輸入「fire」不是數字（number）輸入',
+      '沒有遮罩：這層會蓋過全身的動作',
+    ]);
+  });
+
+  it('輸入改名、刪除、換型別時圖層一起改', () => {
+    const f = withLayer();
+    expect(inputUsage(f, 'aim').layers).toEqual(['upper']);
+    renameInput(f, 'aim', 'aiming');
+    renameInput(f, 'fire', 'shoot');
+    const l = f.layers![0];
+    expect(l.weightInput).toBe('aiming');
+    expect(l.states.shoot.speedInput).toBe('aiming');
+    expect(l.transitions[0].conditions).toEqual([{ input: 'shoot' }]);
+    setInputType(f, 'aiming', 'bool');
+    expect(l.weightInput).toBeUndefined();
+    expect(l.states.shoot.speedInput).toBeUndefined();
+    deleteInput(f, 'shoot');
+    expect(l.transitions[0].conditions).toBeUndefined();
   });
 });

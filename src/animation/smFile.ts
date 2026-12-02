@@ -33,6 +33,7 @@ import {
   ANIMATION_INPUT_TYPES,
   type AnimationConditionDef,
   type AnimationInputDef,
+  type AnimationLayerDef,
   type AnimationBlendDef,
   type AnimationStateDef,
   type AnimationStateMachineDef,
@@ -51,6 +52,8 @@ export interface AnimSMEditorData {
   model?: string;
   /** 狀態節點在圖上的位置：狀態名稱 → [x, y]（'*' 是「任何狀態」節點） */
   positions?: Record<string, [number, number]>;
+  /** 圖層的節點位置：圖層名稱 → 狀態名稱 → [x, y] */
+  layers?: Record<string, Record<string, [number, number]>>;
 }
 
 /** 動畫狀態機檔案（也是可以直接用的 AnimationStateMachineDef） */
@@ -97,7 +100,8 @@ function parseState(name: string, raw: unknown): AnimationStateDef {
   if (!isObject(raw)) throw new Error(`${where}要是物件（{ clip, … }）`);
   const out: AnimationStateDef = {};
   if (raw.blend !== undefined) out.blend = parseBlend(`${where}的 blend`, raw.blend);
-  else if (typeof raw.clip !== 'string') throw new Error(`${where}的 clip（片段名稱）要是文字`);
+  else if (raw.clip !== undefined && typeof raw.clip !== 'string')
+    throw new Error(`${where}的 clip（片段名稱）要是文字`);
   if (typeof raw.clip === 'string' && (raw.clip || !out.blend)) out.clip = raw.clip;
   if (raw.loop !== undefined) {
     if (typeof raw.loop !== 'boolean') throw new Error(`${where}的 loop 要是 true 或 false`);
@@ -182,19 +186,98 @@ function parseTransition(i: number, raw: unknown): AnimationTransitionDef {
   return out;
 }
 
-function parseEditor(raw: unknown, states: Record<string, unknown>): AnimSMEditorData | undefined {
+/** 節點位置（只留還在的狀態） */
+function parsePositions(raw: unknown, states: Record<string, unknown>): Record<string, [number, number]> | undefined {
+  if (!isObject(raw)) return undefined;
+  const positions: Record<string, [number, number]> = {};
+  for (const [k, p] of Object.entries(raw))
+    if ((k in states || k === '*') && Array.isArray(p) && p.length === 2 && p.every(isNum)) positions[k] = [p[0], p[1]];
+  return Object.keys(positions).length ? positions : undefined;
+}
+
+function parseEditor(
+  raw: unknown,
+  states: Record<string, unknown>,
+  layers: readonly AnimationLayerDef[],
+): AnimSMEditorData | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (!isObject(raw)) throw new Error('editor 要是物件');
   const out: AnimSMEditorData = {};
   if (typeof raw.model === 'string' && raw.model) out.model = raw.model;
-  if (isObject(raw.positions)) {
-    const positions: Record<string, [number, number]> = {};
-    for (const [k, p] of Object.entries(raw.positions))
-      if ((k in states || k === '*') && Array.isArray(p) && p.length === 2 && p.every(isNum))
-        positions[k] = [p[0], p[1]];
-    if (Object.keys(positions).length) out.positions = positions;
+  const positions = parsePositions(raw.positions, states);
+  if (positions) out.positions = positions;
+  if (isObject(raw.layers)) {
+    const byLayer: Record<string, Record<string, [number, number]>> = {};
+    for (const layer of layers) {
+      const p = parsePositions(raw.layers[layer.name], layer.states);
+      if (p) byLayer[layer.name] = p;
+    }
+    if (Object.keys(byLayer).length) out.layers = byLayer;
   }
   return Object.keys(out).length ? out : undefined;
+}
+
+/** 狀態（名稱 → 設定） */
+function parseStates(where: string, raw: unknown): Record<string, AnimationStateDef> {
+  if (!isObject(raw)) throw new Error(`${where}states 要是物件（狀態名稱 → { clip, … }）`);
+  const states: Record<string, AnimationStateDef> = {};
+  for (const [name, def] of Object.entries(raw)) {
+    const bad = checkAnimSMName(name);
+    if (bad) throw new Error(`${where}狀態「${name}」：${bad}`);
+    try {
+      states[name] = parseState(name, def);
+    } catch (error) {
+      throw new Error(`${where}${(error as Error).message}`);
+    }
+  }
+  return states;
+}
+
+function parseTransitions(where: string, raw: unknown): AnimationTransitionDef[] {
+  const list = raw ?? [];
+  if (!Array.isArray(list)) throw new Error(`${where}transitions 要是陣列`);
+  return list.map((t, i) => {
+    try {
+      return parseTransition(i, t);
+    } catch (error) {
+      throw new Error(`${where}${(error as Error).message}`);
+    }
+  });
+}
+
+function parseLayer(i: number, raw: unknown): AnimationLayerDef {
+  if (!isObject(raw)) throw new Error(`第 ${i + 1} 個圖層要是物件（{ name, initial, states, transitions }）`);
+  if (typeof raw.name !== 'string' || !raw.name.trim()) throw new Error(`第 ${i + 1} 個圖層要有名稱（name）`);
+  const where = `圖層「${raw.name}」的`;
+  if (typeof raw.initial !== 'string') throw new Error(`${where}initial（一開始的狀態）要是狀態名稱`);
+  const out: AnimationLayerDef = {
+    name: raw.name,
+    initial: raw.initial,
+    states: parseStates(where, raw.states),
+    transitions: parseTransitions(where, raw.transitions),
+  };
+  if (raw.mode !== undefined) {
+    if (raw.mode !== 'override' && raw.mode !== 'additive') throw new Error(`${where}mode 要是 override 或 additive`);
+    out.mode = raw.mode;
+  }
+  if (raw.weight !== undefined) {
+    if (!isNum(raw.weight)) throw new Error(`${where}weight 要是 0～1 的數字`);
+    out.weight = raw.weight;
+  }
+  if (raw.weightInput !== undefined && raw.weightInput !== '') {
+    if (typeof raw.weightInput !== 'string') throw new Error(`${where}weightInput 要是輸入名稱`);
+    out.weightInput = raw.weightInput;
+  }
+  if (raw.mask !== undefined) {
+    if (!Array.isArray(raw.mask) || !raw.mask.every((b) => typeof b === 'string'))
+      throw new Error(`${where}mask 要是骨骼名稱的陣列`);
+    if (raw.mask.length) out.mask = [...raw.mask];
+  }
+  if (raw.maskChildren !== undefined) {
+    if (typeof raw.maskChildren !== 'boolean') throw new Error(`${where}maskChildren 要是 true 或 false`);
+    out.maskChildren = raw.maskChildren;
+  }
+  return out;
 }
 
 /** parseAnimSMFile 的設定 */
@@ -229,17 +312,13 @@ export function parseAnimSMFile(input: unknown, options: ParseAnimSMOptions = {}
     inputs[name] = parseInput(name, raw);
   }
 
-  if (!isObject(data.states)) throw new Error('states 要是物件（狀態名稱 → { clip, … }）');
-  const states: Record<string, AnimationStateDef> = {};
-  for (const [name, raw] of Object.entries(data.states)) {
-    const bad = checkAnimSMName(name);
-    if (bad) throw new Error(`狀態「${name}」：${bad}`);
-    states[name] = parseState(name, raw);
+  const states = parseStates('', data.states);
+  const transitions = parseTransitions('', data.transitions);
+  let layers: AnimationLayerDef[] | undefined;
+  if (data.layers !== undefined) {
+    if (!Array.isArray(data.layers)) throw new Error('layers 要是陣列');
+    layers = data.layers.map((l, i) => parseLayer(i, l));
   }
-
-  const rawTransitions = data.transitions ?? [];
-  if (!Array.isArray(rawTransitions)) throw new Error('transitions 要是陣列');
-  const transitions = rawTransitions.map((t, i) => parseTransition(i, t));
 
   const file: AnimSMFile = {
     format: ANIMSM_FILE_FORMAT,
@@ -249,7 +328,8 @@ export function parseAnimSMFile(input: unknown, options: ParseAnimSMOptions = {}
     states,
     transitions,
   };
-  const editor = parseEditor(data.editor, states);
+  if (layers?.length) file.layers = layers;
+  const editor = parseEditor(data.editor, states, layers ?? []);
   if (editor) file.editor = editor;
   if (options.check !== false) {
     const errors = checkAnimationStateMachine(file);

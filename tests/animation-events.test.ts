@@ -131,7 +131,17 @@ describe('動畫事件：觸發規則', () => {
     play.animation(a, 'walk');
     frame(200);
     expect(got).toEqual([
-      { entity: 0, clip: 'walk', name: 'step', time: 0.1, int: 0, float: 0, string: '', sound: 'sfx/step.wav' },
+      {
+        entity: 0,
+        clip: 'walk',
+        name: 'step',
+        time: 0.1,
+        int: 0,
+        float: 0,
+        string: '',
+        sound: 'sfx/step.wav',
+        layer: 0,
+      },
     ]);
     expect(sounds).toEqual([['sfx/step.wav', { volume: 0.5, spatial: {}, position: { x: 3, y: 0, z: 0 } }]]);
   });

@@ -46,6 +46,8 @@ export interface Issue {
   clip?: string;
   /** 問題在片段的第幾個事件（事件模式） */
   event?: number;
+  /** 問題在哪一層（0 或省略是基本的狀態，1 是 layers[0]…） */
+  layer?: number;
 }
 
 /** 轉換有沒有任何會讓它等待的條件（沒有的話一進來就轉換） */
@@ -116,7 +118,12 @@ function checkBlend(
  * @param file 動畫狀態機檔案
  * @param clips 預覽模型裡的片段名稱（還沒載入模型時是 null：不檢查片段）
  */
-export function checkFile(file: AnimSMFile, clips: readonly string[] | null): Issue[] {
+export function checkFile(
+  file: AnimSMFile,
+  clips: readonly string[] | null,
+  options: { layer?: boolean } = {},
+): Issue[] {
+  const isLayer = options.layer === true;
   const out: Issue[] = [];
   const err = (message: string, at: Omit<Issue, 'level' | 'message'> = {}) =>
     out.push({ level: 'error', message, ...at });
@@ -126,7 +133,7 @@ export function checkFile(file: AnimSMFile, clips: readonly string[] | null): Is
   if (!names.length) err('還沒有任何狀態');
   else if (!file.states[file.initial]) err(`一開始的狀態「${file.initial}」不存在`);
 
-  for (const [name, input] of Object.entries(file.inputs)) {
+  for (const [name, input] of isLayer ? [] : Object.entries(file.inputs)) {
     const bad = checkAnimSMName(name);
     if (bad) err(`輸入「${name}」：${bad}`, { input: name });
     if (input.type === 'bool' && input.default !== undefined && typeof input.default !== 'boolean')
@@ -139,8 +146,9 @@ export function checkFile(file: AnimSMFile, clips: readonly string[] | null): Is
     const bad = checkAnimSMName(name);
     if (bad) err(`狀態「${name}」：${bad}`, { state: name });
     if (s.blend) checkBlend(file, name, s.blend, clips, err, warn);
-    else if (!s.clip) err('還沒選片段', { state: name });
-    else if (clips && !clips.includes(s.clip)) warn(`預覽的模型裡沒有片段「${s.clip}」`, { state: name });
+    else if (!s.clip) {
+      if (!isLayer) err('還沒選片段', { state: name });
+    } else if (clips && !clips.includes(s.clip)) warn(`預覽的模型裡沒有片段「${s.clip}」`, { state: name });
     if (s.blend && s.clip) err('片段和混合只能有一個', { state: name });
     if (s.speedInput && file.inputs[s.speedInput]?.type !== 'number')
       err(`速度輸入「${s.speedInput}」不是數字（number）輸入`, { state: name });
@@ -209,8 +217,56 @@ export function checkFile(file: AnimSMFile, clips: readonly string[] | null): Is
         warn('沒有離開這個狀態的轉換（進來之後就一直停在這裡）', { state: name });
     }
   }
-  for (const name of Object.keys(file.inputs)) if (!used.has(name)) warn('沒有任何轉換用到這個輸入', { input: name });
+  if (!isLayer) {
+    // 圖層也會用到輸入
+    for (const l of file.layers ?? []) {
+      for (const t of l.transitions) {
+        for (const c of t.conditions ?? []) used.add(c.input);
+        if (t.trigger) used.add(t.trigger);
+      }
+      for (const st of Object.values(l.states)) {
+        if (st.speedInput) used.add(st.speedInput);
+        if (st.blend?.input) used.add(st.blend.input);
+        if (st.blend?.inputY) used.add(st.blend.inputY);
+      }
+      if (l.weightInput) used.add(l.weightInput);
+    }
+    for (const name of Object.keys(file.inputs)) if (!used.has(name)) warn('沒有任何轉換用到這個輸入', { input: name });
+  }
   return out;
+}
+
+/**
+ * 檢查圖層本身的設定（名稱、權重、權重輸入、遮罩）；狀態與轉換用 checkFile(…, { layer: true })
+ * @param file 動畫狀態機檔案
+ * @param index 第幾個圖層（file.layers 的索引）
+ * @param bones 預覽模型的骨骼名稱（還沒載入是 null：不檢查遮罩）
+ */
+export function checkLayer(file: AnimSMFile, index: number, bones: readonly string[] | null): Issue[] {
+  const l = file.layers?.[index];
+  if (!l) return [];
+  const out: Issue[] = [];
+  const at = { layer: index + 1 };
+  const bad = checkAnimSMName(l.name);
+  if (bad) out.push({ level: 'error', message: `圖層的名稱：${bad}`, ...at });
+  if (file.layers!.some((o, i) => i !== index && o.name === l.name))
+    out.push({ level: 'error', message: `有兩個圖層都叫「${l.name}」`, ...at });
+  if (l.weight !== undefined && !(l.weight >= 0 && l.weight <= 1))
+    out.push({ level: 'error', message: '權重要在 0～1 之間', ...at });
+  if (l.weightInput && file.inputs[l.weightInput]?.type !== 'number')
+    out.push({ level: 'error', message: `權重輸入「${l.weightInput}」不是數字（number）輸入`, ...at });
+  if (!l.mask?.length && l.mode !== 'additive')
+    out.push({ level: 'warn', message: '沒有遮罩：這層會蓋過全身的動作', ...at });
+  if (bones && l.mask)
+    for (const b of l.mask)
+      if (!bones.includes(b)) out.push({ level: 'warn', message: `預覽的模型裡沒有骨骼「${b}」`, ...at });
+  if ((l.weight ?? 1) === 0 && !l.weightInput) out.push({ level: 'warn', message: '權重是 0：這層沒有作用', ...at });
+  return out;
+}
+
+/** 檔案裡所有的狀態圖（基本的狀態與每個圖層） */
+function graphs(file: AnimSMFile): Pick<AnimSMFile, 'states' | 'transitions'>[] {
+  return [file, ...(file.layers ?? [])];
 }
 
 const fmt = (n: number) => String(Math.round(n * 1000) / 1000);
@@ -306,15 +362,18 @@ export function renameInput(file: AnimSMFile, from: string, to: string): string 
   if (bad) return bad;
   if (file.inputs[to]) return `已經有輸入「${to}」`;
   file.inputs = renameKey(file.inputs, from, to);
-  for (const t of file.transitions) {
-    for (const c of t.conditions ?? []) if (c.input === from) c.input = to;
-    if (t.trigger === from) t.trigger = to;
+  for (const g of graphs(file)) {
+    for (const t of g.transitions) {
+      for (const c of t.conditions ?? []) if (c.input === from) c.input = to;
+      if (t.trigger === from) t.trigger = to;
+    }
+    for (const s of Object.values(g.states)) {
+      if (s.speedInput === from) s.speedInput = to;
+      if (s.blend?.input === from) s.blend.input = to;
+      if (s.blend?.inputY === from) s.blend.inputY = to;
+    }
   }
-  for (const s of Object.values(file.states)) {
-    if (s.speedInput === from) s.speedInput = to;
-    if (s.blend?.input === from) s.blend.input = to;
-    if (s.blend?.inputY === from) s.blend.inputY = to;
-  }
+  for (const l of file.layers ?? []) if (l.weightInput === from) l.weightInput = to;
   return null;
 }
 
@@ -325,19 +384,22 @@ export function renameInput(file: AnimSMFile, from: string, to: string): string 
  */
 export function deleteInput(file: AnimSMFile, name: string): void {
   delete file.inputs[name];
-  for (const t of file.transitions) {
-    if (t.conditions) {
-      t.conditions = t.conditions.filter((c) => c.input !== name);
-      if (!t.conditions.length) delete t.conditions;
+  for (const g of graphs(file)) {
+    for (const t of g.transitions) {
+      if (t.conditions) {
+        t.conditions = t.conditions.filter((c) => c.input !== name);
+        if (!t.conditions.length) delete t.conditions;
+      }
+      if (t.trigger === name) delete t.trigger;
     }
-    if (t.trigger === name) delete t.trigger;
+    for (const s of Object.values(g.states)) {
+      if (s.speedInput === name) delete s.speedInput;
+      // 混合的軸清空（保留片段與位置，換一個輸入就好）
+      if (s.blend?.input === name) s.blend.input = '';
+      if (s.blend?.inputY === name) s.blend.inputY = '';
+    }
   }
-  for (const s of Object.values(file.states)) {
-    if (s.speedInput === name) delete s.speedInput;
-    // 混合的軸清空（保留片段與位置，換一個輸入就好）
-    if (s.blend?.input === name) s.blend.input = '';
-    if (s.blend?.inputY === name) s.blend.inputY = '';
-  }
+  for (const l of file.layers ?? []) if (l.weightInput === name) delete l.weightInput;
 }
 
 /**
@@ -350,7 +412,7 @@ export function setInputType(file: AnimSMFile, name: string, type: AnimationInpu
   const input = file.inputs[name];
   if (!input || input.type === type) return;
   file.inputs[name] = type === 'trigger' ? { type } : { type, default: type === 'bool' ? false : 0 };
-  for (const t of file.transitions)
+  for (const t of graphs(file).flatMap((g) => g.transitions))
     for (const c of t.conditions ?? [])
       if (c.input === name) {
         delete c.op;
@@ -360,12 +422,23 @@ export function setInputType(file: AnimSMFile, name: string, type: AnimationInpu
           c.value = 0;
         }
       }
-  if (type !== 'number') for (const s of Object.values(file.states)) if (s.speedInput === name) delete s.speedInput;
+  if (type !== 'number') {
+    for (const g of graphs(file))
+      for (const s of Object.values(g.states)) if (s.speedInput === name) delete s.speedInput;
+    for (const l of file.layers ?? []) if (l.weightInput === name) delete l.weightInput;
+  }
 }
 
 /** 輸入在哪裡用到（屬性面板顯示）：轉換的索引、速度輸入的狀態 */
-export function inputUsage(file: AnimSMFile, name: string): { transitions: number[]; states: string[] } {
+export function inputUsage(
+  file: AnimSMFile,
+  name: string,
+): { transitions: number[]; states: string[]; layers: string[] } {
+  const usesIn = (g: Pick<AnimSMFile, 'states' | 'transitions'>) =>
+    g.transitions.some((t) => t.conditions?.some((c) => c.input === name) || t.trigger === name) ||
+    Object.values(g.states).some((s) => s.speedInput === name || s.blend?.input === name || s.blend?.inputY === name);
   return {
+    layers: (file.layers ?? []).filter((l) => l.weightInput === name || usesIn(l)).map((l) => l.name),
     transitions: file.transitions
       .map((t, i) => (t.conditions?.some((c) => c.input === name) || t.trigger === name ? i : -1))
       .filter((i) => i >= 0),

@@ -17,7 +17,7 @@ const log = createLogger('animation');
 
 /** AnimationStateMachine 的場景檔存讀規則：只存 src（定義、輸入的值、目前狀態是執行時的資料） */
 export const animationStateMachineCodec: ComponentCodec<AnimationStateMachineData> = plainCodec(AnimationStateMachine, {
-  skip: ['definition', 'params', 'triggers', 'state', 'previous', 'time'],
+  skip: ['definition', 'params', 'triggers', 'state', 'previous', 'time', 'layers'],
 });
 
 interface LoadState {

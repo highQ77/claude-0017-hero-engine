@@ -60,6 +60,7 @@ import {
   ANY,
   type Issue,
   checkFile,
+  checkLayer,
   conditionText,
   deleteInput,
   deleteState,
@@ -74,7 +75,7 @@ import {
   usageCode,
 } from './model';
 import { BlendView } from './blendView';
-import { AnimPreview } from './preview';
+import { AnimPreview, type PreviewBone } from './preview';
 import { TimelineView } from './timeline';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -123,9 +124,65 @@ let mode: 'sm' | 'events' = storage.get(MODE_KEY) === 'events' ? 'events' : 'sm'
 /** 事件模式選取的片段 */
 let clipSel: string | null = null;
 
+/** 正在編輯第幾層（0 是基本的狀態，1 是 file.layers[0]…） */
+let layerIdx = 0;
+
+/**
+ * 某一層看起來像一個狀態機檔案：states、transitions、initial、節點位置是那一層的，
+ * 輸入、預覽的模型、圖層清單是整個檔案的（狀態圖、屬性面板的程式不用知道有圖層）
+ * @param index 第幾層（0 是整個檔案本身）
+ */
+function layerView(index: number): AnimSMFile {
+  const layer = () => file.layers?.[index - 1];
+  if (index === 0 || !layer()) return file;
+  const editor = new Proxy({} as NonNullable<AnimSMFile['editor']>, {
+    get: (_, k) =>
+      k === 'positions' ? file.editor?.layers?.[layer()!.name] : k === 'model' ? file.editor?.model : undefined,
+    set: (_, k, v) => {
+      file.editor ??= {};
+      if (k === 'positions') {
+        file.editor.layers ??= {};
+        file.editor.layers[layer()!.name] = v;
+      } else if (k === 'model') file.editor.model = v;
+      return true;
+    },
+    deleteProperty: (_, k) => {
+      if (k === 'positions' && file.editor?.layers) delete file.editor.layers[layer()!.name];
+      return true;
+    },
+  });
+  const SHARED = new Set<PropertyKey>(['inputs', 'format', 'version', 'layers']);
+  return new Proxy({} as AnimSMFile, {
+    get: (_, k) => (SHARED.has(k) ? file[k as keyof AnimSMFile] : k === 'editor' ? editor : layer()![k as 'states']),
+    set: (_, k, v) => {
+      if (k === 'inputs') file.inputs = v;
+      else if (k !== 'editor' && !SHARED.has(k)) (layer() as unknown as Record<PropertyKey, unknown>)[k] = v;
+      return true;
+    },
+  });
+}
+/** 正在編輯的那一層 */
+const g = () => layerView(layerIdx);
+/** 正在編輯的圖層（基本的狀態時 undefined） */
+const curLayer = () => (layerIdx > 0 ? file.layers?.[layerIdx - 1] : undefined);
+/** 預覽模型的骨架（遮罩用；還沒載入是空的） */
+let bones: PreviewBone[] = [];
+
+/** 所有的問題：基本的狀態、每個圖層（狀態圖與圖層本身的設定） */
+function allIssues(): Issue[] {
+  const boneNames = bones.length ? bones.map((b) => b.name) : null;
+  return [
+    ...checkFile(file, clips),
+    ...(file.layers ?? []).flatMap((_, i) => [
+      ...checkFile(layerView(i + 1), clips, { layer: true }).map((x) => ({ ...x, layer: i + 1 })),
+      ...checkLayer(file, i, boneNames),
+    ]),
+  ];
+}
+
 const undoStack: string[] = [];
 const redoStack: string[] = [];
-const snapshot = () => JSON.stringify({ file, events, selection, clipSel });
+const snapshot = () => JSON.stringify({ file, events, selection, clipSel, layerIdx });
 /** 不含 editor（預覽的模型、節點位置）的內容 */
 const coreText = (f: object) => JSON.stringify({ ...f, editor: undefined });
 /** 狀態機要不要存（還沒有檔案時：只改了預覽的模型、位置不算） */
@@ -188,10 +245,17 @@ function change(fn: () => string | null | void, options: { keepProps?: boolean }
 }
 
 function restore(text: string): void {
-  const s = JSON.parse(text) as { file: AnimSMFile; events: AnimEventsFile; selection: Selection; clipSel: string };
+  const s = JSON.parse(text) as {
+    file: AnimSMFile;
+    events: AnimEventsFile;
+    selection: Selection;
+    clipSel: string;
+    layerIdx: number;
+  };
   file = s.file;
   events = s.events;
   selection = s.selection;
+  layerIdx = s.layerIdx && file.layers?.[s.layerIdx - 1] ? s.layerIdx : 0;
   if (mode === 'events' && s.clipSel && s.clipSel !== clipSel) selectClip(s.clipSel, selection);
   refresh();
 }
@@ -211,8 +275,8 @@ function redo(): void {
 /** 選取的東西還在不在 */
 function validSelection(sel: Selection): Selection {
   if (!sel) return null;
-  if (sel.kind === 'state') return file.states[sel.name] ? sel : null;
-  if (sel.kind === 'transition') return file.transitions[sel.index] ? sel : null;
+  if (sel.kind === 'state') return g().states[sel.name] ? sel : null;
+  if (sel.kind === 'transition') return g().transitions[sel.index] ? sel : null;
   if (sel.kind === 'event') return events.clips[sel.clip]?.[sel.index] ? sel : null;
   return file.inputs[sel.name] ? sel : null;
 }
@@ -220,7 +284,8 @@ function validSelection(sel: Selection): Selection {
 /** 整份重畫（keepProps：不重畫屬性面板，例如正在輸入時） */
 function refresh(keepProps = false): void {
   selection = validSelection(selection);
-  issues = mode === 'sm' ? checkFile(file, clips) : checkEvents(events, clipInfos, sounds);
+  if (layerIdx > 0 && !curLayer()) layerIdx = 0;
+  issues = mode === 'sm' ? allIssues() : checkEvents(events, clipInfos, sounds);
   renderMain();
   preview.setDefinition(file);
   preview.setEvents(events.clips);
@@ -231,7 +296,13 @@ function refresh(keepProps = false): void {
 /** 依模式畫左邊與中間（狀態圖或時間軸） */
 function renderMain(): void {
   if (mode === 'sm') {
-    graph.render(file, selection, issues);
+    renderLayerTabs();
+    graph.emptyText = layerIdx > 0 ? '（不播：下面的動作照常）' : '（還沒選片段）';
+    graph.render(
+      g(),
+      selection,
+      issues.filter((i) => (i.layer ?? 0) === layerIdx),
+    );
     renderInputs();
   } else {
     renderClipList();
@@ -242,28 +313,30 @@ function renderMain(): void {
 function select(sel: Selection): void {
   selection = validSelection(sel);
   if (selection?.kind === 'event' && selection.clip !== clipSel) return selectClip(selection.clip, selection);
+  if (mode === 'sm') graph.emptyText = layerIdx > 0 ? '（不播：下面的動作照常）' : '（還沒選片段）';
   renderMain();
   renderProps();
 }
 
 function setPos(name: string, x: number, y: number): void {
-  file.editor ??= {};
-  file.editor.positions ??= {};
-  file.editor.positions[name] = [x, y];
+  const v = g();
+  v.editor ??= {};
+  v.editor.positions ??= {};
+  v.editor.positions[name] = [x, y];
 }
 
 // ───────── 狀態、轉換、輸入的操作 ─────────
 
 function addState(pos?: [number, number]): void {
-  const name = uniqueName('state', Object.keys(file.states));
+  const name = uniqueName('state', Object.keys(g().states));
   // 預設用模型裡還沒用到的第一個片段
-  const usedClips = new Set(Object.values(file.states).flatMap(stateClips));
+  const usedClips = new Set(Object.values(g().states).flatMap(stateClips));
   const clip = clips?.find((c) => !usedClips.has(c)) ?? clips?.[0] ?? '';
   const stateName =
-    clip && !file.states[clip.toLowerCase()] && !checkAnimSMName(clip.toLowerCase()) ? clip.toLowerCase() : name;
+    clip && !g().states[clip.toLowerCase()] && !checkAnimSMName(clip.toLowerCase()) ? clip.toLowerCase() : name;
   const ok = change(() => {
-    file.states[stateName] = { clip };
-    if (!file.initial || !file.states[file.initial]) file.initial = stateName;
+    g().states[stateName] = { clip };
+    if (!g().initial || !g().states[g().initial]) g().initial = stateName;
     const [x, y] = pos ?? graph.centerPosition();
     setPos(stateName, x, y);
   });
@@ -278,8 +351,8 @@ function addTransition(from: string, to: string): void {
   else t.exitTime = 1;
   let index = -1;
   const ok = change(() => {
-    file.transitions.push(t);
-    index = file.transitions.length - 1;
+    g().transitions.push(t);
+    index = g().transitions.length - 1;
   });
   if (ok) select({ kind: 'transition', index });
 }
@@ -293,10 +366,10 @@ function defaultCondition(input: string): AnimationConditionDef {
 
 async function promptRenameState(name: string): Promise<void> {
   const next = await showPrompt('狀態的名稱', name, {
-    validate: (v) => (v === name ? null : (checkAnimSMName(v) ?? (file.states[v] ? '已經有這個名稱了' : null))),
+    validate: (v) => (v === name ? null : (checkAnimSMName(v) ?? (g().states[v] ? '已經有這個名稱了' : null))),
   });
   if (next === null || next === name) return;
-  if (change(() => renameState(file, name, next))) select({ kind: 'state', name: next });
+  if (change(() => renameState(g(), name, next))) select({ kind: 'state', name: next });
 }
 
 async function promptRenameInput(name: string): Promise<void> {
@@ -322,17 +395,17 @@ async function deleteSelected(): Promise<void> {
   const sel = selection;
   if (!sel) return;
   if (sel.kind === 'state') {
-    const n = file.transitions.filter((t) => t.from === sel.name || t.to === sel.name).length;
+    const n = g().transitions.filter((t) => t.from === sel.name || t.to === sel.name).length;
     if (n && !(await showConfirm(`刪除狀態「${sel.name}」和連到它的 ${n} 個轉換？`, { danger: true, ok: '刪除' })))
       return;
-    change(() => deleteState(file, sel.name));
+    change(() => deleteState(g(), sel.name));
   } else if (sel.kind === 'transition') {
-    change(() => void file.transitions.splice(sel.index, 1));
+    change(() => void g().transitions.splice(sel.index, 1));
   } else if (sel.kind === 'event') {
     change(() => void events.clips[sel.clip]?.splice(sel.index, 1));
   } else {
     const use = inputUsage(file, sel.name);
-    const n = use.transitions.length + use.states.length;
+    const n = use.transitions.length + use.states.length + use.layers.length;
     if (
       n &&
       !(await showConfirm(`刪除輸入「${sel.name}」？用到它的 ${n} 個地方會一起拿掉。`, { danger: true, ok: '刪除' }))
@@ -346,10 +419,10 @@ async function deleteSelected(): Promise<void> {
 /** 轉換往前、往後移（同一個狀態有好幾個轉換時，排在前面的先檢查） */
 function moveTransition(index: number, dir: -1 | 1): void {
   const j = index + dir;
-  if (j < 0 || j >= file.transitions.length) return;
+  if (j < 0 || j >= g().transitions.length) return;
   const keep = selection?.kind === 'transition' && selection.index === index;
   change(() => {
-    [file.transitions[index], file.transitions[j]] = [file.transitions[j], file.transitions[index]];
+    [g().transitions[index], g().transitions[j]] = [g().transitions[j], g().transitions[index]];
     if (keep) selection = { kind: 'transition', index: j };
   });
 }
@@ -357,11 +430,11 @@ function moveTransition(index: number, dir: -1 | 1): void {
 function duplicateSelected(): void {
   const sel = selection;
   if (sel?.kind === 'state') {
-    const name = uniqueName(sel.name, Object.keys(file.states));
-    const pos = file.editor?.positions?.[sel.name];
+    const name = uniqueName(sel.name, Object.keys(g().states));
+    const pos = g().editor?.positions?.[sel.name];
     if (
       change(() => {
-        file.states[name] = structuredClone(file.states[sel.name]);
+        g().states[name] = structuredClone(g().states[sel.name]);
         if (pos) setPos(name, pos[0] + 40, pos[1] + 40);
       })
     )
@@ -381,7 +454,7 @@ function duplicateSelected(): void {
     let index = -1;
     if (
       change(() => {
-        file.transitions.splice(sel.index + 1, 0, structuredClone(file.transitions[sel.index]));
+        g().transitions.splice(sel.index + 1, 0, structuredClone(g().transitions[sel.index]));
         index = sel.index + 1;
       })
     )
@@ -484,13 +557,13 @@ function transitionList(indexes: number[], showFrom: boolean): HTMLElement {
   const list = h('div', 't-list');
   if (!indexes.length) list.append(h('div', 'p-empty', '（沒有）'));
   for (const i of indexes) {
-    const t = file.transitions[i];
+    const t = g().transitions[i];
     const item = h('div', 't-item');
     const ord = h('span', 'ord');
     const up = button('▲', () => moveTransition(i, -1), 'ghost', '往前（先檢查）');
     const down = button('▼', () => moveTransition(i, 1), 'ghost', '往後');
     up.disabled = i === 0;
-    down.disabled = i === file.transitions.length - 1;
+    down.disabled = i === g().transitions.length - 1;
     for (const b of [up, down]) b.addEventListener('click', (e) => e.stopPropagation());
     ord.append(up, down);
     const where = showFrom ? `${stateLabel(t.from)} → ${t.to}` : `→ ${t.to}`;
@@ -513,7 +586,8 @@ function renderProps(): void {
   if (mode === 'events') {
     if (sel?.kind === 'event') renderEventProps(sel.clip, sel.index);
     else renderClipProps();
-  } else if (sel?.kind === 'state') renderStateProps(sel.name);
+  } else if (!sel && layerIdx > 0) renderLayerProps();
+  else if (sel?.kind === 'state') renderStateProps(sel.name);
   else if (sel?.kind === 'transition') renderTransitionProps(sel.index);
   else if (sel?.kind === 'input') renderInputProps(sel.name);
   else renderFileProps();
@@ -523,6 +597,298 @@ function head(title: string, chip: string): HTMLDivElement {
   const d = h('div', 'p-head');
   d.append(h('span', 't', title), h('span', 'chip', chip));
   return d;
+}
+
+// ───────── 圖層 ─────────
+
+const layerTabs = $('layerTabs');
+/** 換到第幾層（0 是基本的狀態） */
+function setLayer(index: number): void {
+  if (index === layerIdx) return;
+  layerIdx = index > 0 && file.layers?.[index - 1] ? index : 0;
+  selection = null;
+  fired = null;
+  graph.resetView();
+  renderMain();
+  renderProps();
+  graph.fit();
+}
+
+function renderLayerTabs(): void {
+  layerTabs.replaceChildren();
+  const tab = (label: string, index: number, title: string) => {
+    const level = issues.some((i) => (i.layer ?? 0) === index && i.level === 'error')
+      ? ' issue-error'
+      : issues.some((i) => (i.layer ?? 0) === index && !i.input)
+        ? ' issue-warn'
+        : '';
+    const b = button(label, () => setLayer(index), `layer-tab${index === layerIdx ? ' active' : ''}${level}`, title);
+    layerTabs.append(b);
+  };
+  tab('基本', 0, '基本的狀態（全身）');
+  (file.layers ?? []).forEach((l, i) =>
+    tab(
+      l.name,
+      i + 1,
+      `圖層「${l.name}」：${l.mode === 'additive' ? '疊加' : '覆蓋'}，${l.mask?.length ? `遮罩 ${l.mask.join('、')}` : '沒有遮罩（全身）'}`,
+    ),
+  );
+  layerTabs.append(button('＋ 圖層', addLayer, 'layer-tab add', '加一個圖層（例如上半身攻擊、下半身繼續跑）'));
+}
+
+function addLayer(): void {
+  const names = (file.layers ?? []).map((l) => l.name);
+  const name = uniqueName(names.includes('upper') ? 'layer' : 'upper', names);
+  let index = 0;
+  if (
+    change(() => {
+      file.layers ??= [];
+      file.layers.push({ name, initial: 'none', states: { none: {} }, transitions: [] });
+      index = file.layers.length;
+    })
+  )
+    setLayer(index);
+}
+
+/** 圖層改名：節點位置跟著搬 */
+function renameLayer(index: number, to: string): void {
+  const l = file.layers?.[index - 1];
+  if (!l || l.name === to) return;
+  const bad = checkAnimSMName(to) ?? (file.layers!.some((o) => o.name === to) ? `已經有圖層「${to}」` : null);
+  if (bad) {
+    toast(bad, true);
+    renderProps();
+    return;
+  }
+  change(() => {
+    const pos = file.editor?.layers?.[l.name];
+    if (pos && file.editor?.layers) {
+      delete file.editor.layers[l.name];
+      file.editor.layers[to] = pos;
+    }
+    l.name = to;
+  });
+}
+
+async function deleteLayer(index: number): Promise<void> {
+  const l = file.layers?.[index - 1];
+  if (!l) return;
+  if (
+    !(await showConfirm(`刪除圖層「${l.name}」和它的 ${Object.keys(l.states).length} 個狀態？`, {
+      danger: true,
+      ok: '刪除',
+    }))
+  )
+    return;
+  change(() => {
+    file.layers!.splice(index - 1, 1);
+    if (!file.layers!.length) delete file.layers;
+    if (file.editor?.layers) {
+      delete file.editor.layers[l.name];
+      if (!Object.keys(file.editor.layers).length) delete file.editor.layers;
+    }
+    layerIdx = 0;
+  });
+  selection = null;
+  refresh();
+}
+
+function moveLayer(index: number, dir: -1 | 1): void {
+  const list = file.layers;
+  const j = index - 1 + dir;
+  if (!list || j < 0 || j >= list.length) return;
+  change(() => {
+    [list[index - 1], list[j]] = [list[j], list[index - 1]];
+    layerIdx = j + 1;
+  });
+}
+
+function renderLayerProps(): void {
+  const l = curLayer()!;
+  const index = layerIdx;
+  $('propsTitle').textContent = '圖層';
+  props.append(head(l.name, `第 ${index} 層`));
+  props.append(
+    h(
+      'div',
+      'p-desc',
+      '圖層疊在下面的動作上：有自己的狀態與轉換（輸入共用）。用遮罩選它影響哪些骨骼，例如上半身攻擊、下半身繼續跑。狀態可以「不播」，這時下面的動作照常。',
+    ),
+  );
+  const own = issueList(issues.filter((i) => i.layer === index && !i.state && i.transition === undefined));
+  if (own) props.append(own);
+  props.append(
+    row(
+      '名稱',
+      '程式裡 sm.layers[i].name',
+      textInput(l.name, (v) => renameLayer(index, v.trim())),
+    ),
+  );
+  props.append(
+    row(
+      '合成',
+      '覆蓋：依權重取代下面的動作；疊加：加在下面的動作上（片段和第一格的差值，例如呼吸、受傷抖動）',
+      selectInput(
+        [
+          ['override', '覆蓋'],
+          ['additive', '疊加'],
+        ],
+        l.mode ?? 'override',
+        (v) =>
+          change(() => {
+            if (v === 'additive') l.mode = 'additive';
+            else delete l.mode;
+          }),
+      ),
+    ),
+  );
+  props.append(
+    row(
+      '權重',
+      '0～1：覆蓋時 0.5 是一半這層、一半下面的',
+      numberInput(
+        l.weight ?? 1,
+        (v) =>
+          change(() => {
+            const w = Math.min(1, Math.max(0, v));
+            if (w === 1) delete l.weight;
+            else l.weight = w;
+          }),
+        { min: 0, max: 1, step: 0.05 },
+      ),
+    ),
+  );
+  const numberInputs = Object.entries(file.inputs).filter(([, d]) => d.type === 'number');
+  props.append(
+    row(
+      '權重跟著',
+      '權重再乘上這個數字輸入的值（0～1；例如瞄準時才舉槍）',
+      selectInput(
+        [['', '（不跟著）'], ...numberInputs.map(([k]): [string, string] => [k, `× ${k}`])],
+        l.weightInput ?? '',
+        (v) =>
+          change(() => {
+            if (v) l.weightInput = v;
+            else delete l.weightInput;
+          }),
+      ),
+    ),
+  );
+  const names = Object.keys(l.states);
+  props.append(
+    row(
+      '一開始',
+      '一開始（或重新開始時）這層的狀態',
+      selectInput(names.length ? names.map((n) => [n, n]) : [['', '（還沒有狀態）']], l.initial, (v) =>
+        change(() => void (l.initial = v)),
+      ),
+    ),
+  );
+  renderMaskSection(l);
+  const actions = h('div', 'p-actions');
+  const up = button('▲ 往下面放', () => moveLayer(index, -1), '', '先套用（被後面的圖層蓋過）');
+  up.disabled = index === 1;
+  const down = button('▼ 往上面放', () => moveLayer(index, 1), '', '後套用（蓋過前面的圖層）');
+  down.disabled = index === (file.layers?.length ?? 0);
+  actions.append(
+    up,
+    down,
+    button('刪除圖層', () => void deleteLayer(index), 'danger'),
+  );
+  props.append(actions);
+  const ts = section('這層的轉換');
+  ts.append(
+    h('div', 'p-desc', '同一個狀態有好幾個轉換同時成立時，編號小的先發生。'),
+    transitionList(
+      l.transitions.map((_, i) => i),
+      true,
+    ),
+  );
+  props.append(ts);
+}
+
+/** 遮罩：模型的骨架樹，勾選這層影響的骨骼 */
+function renderMaskSection(l: NonNullable<AnimSMFile['layers']>[number]): void {
+  const sec = section('遮罩（影響的骨骼）');
+  const mask = new Set(l.mask ?? []);
+  const children = l.maskChildren !== false;
+  sec.append(
+    h(
+      'div',
+      'p-desc',
+      mask.size
+        ? `${mask.size} 根骨骼${children ? '（包含子骨骼）' : ''}`
+        : '沒有勾選：影響全身（覆蓋時會蓋過整個下面的動作）',
+    ),
+    checkbox('包含子骨骼（勾上臂就包含前臂、手）', children, (v) =>
+      change(() => {
+        if (v) delete l.maskChildren;
+        else l.maskChildren = false;
+      }),
+    ),
+  );
+  const setMask = (next: Set<string>) =>
+    change(() => {
+      if (next.size) l.mask = [...next];
+      else delete l.mask;
+    });
+  if (!bones.length) {
+    // 還沒有模型：直接打骨骼名稱
+    const input = textInput([...mask].join(', '), (v) =>
+      setMask(
+        new Set(
+          v
+            .split(/[,，\s]+/)
+            .map((x) => x.trim())
+            .filter(Boolean),
+        ),
+      ),
+    );
+    input.placeholder = '骨骼名稱，用逗號分開';
+    sec.append(row('骨骼', '選了預覽的模型之後可以從骨架勾選', input));
+    props.append(sec);
+    return;
+  }
+  // 被勾選的骨骼的子骨骼（包含子骨骼時顯示成已包含）
+  const included = new Set<string>();
+  if (children) {
+    const byName = new Map(bones.map((b) => [b.name, b]));
+    const add = (n: string) => {
+      for (const c of byName.get(n)?.children ?? []) {
+        included.add(c);
+        add(c);
+      }
+    };
+    for (const n of mask) add(n);
+  }
+  const tools = h('div', 'p-actions');
+  tools.append(button('全部清除', () => setMask(new Set()), 'ghost'));
+  sec.append(tools);
+  const tree = h('div', 'mask-tree');
+  for (const b of bones) {
+    const r = h('label', `mask-row${mask.has(b.name) ? ' on' : included.has(b.name) ? ' inc' : ''}`);
+    r.style.paddingLeft = `${4 + b.depth * 12}px`;
+    const cb = h('input');
+    cb.type = 'checkbox';
+    cb.checked = mask.has(b.name) || included.has(b.name);
+    cb.indeterminate = !mask.has(b.name) && included.has(b.name);
+    cb.addEventListener('change', () => {
+      const next = new Set(mask);
+      if (mask.has(b.name)) next.delete(b.name);
+      else next.add(b.name);
+      setMask(next);
+    });
+    r.append(cb, h('span', '', b.name));
+    r.title = included.has(b.name) && !mask.has(b.name) ? '已經包含在勾選的骨骼裡' : b.name;
+    tree.append(r);
+  }
+  for (const n of mask)
+    if (!bones.some((b) => b.name === n)) {
+      const r = h('div', 'mask-row missing', `⚠ ${n}（模型裡沒有）`);
+      tree.append(r);
+    }
+  sec.append(tree);
+  props.append(sec);
 }
 
 function renderFileProps(): void {
@@ -537,13 +903,13 @@ function renderFileProps(): void {
   );
   const fileIssues = issueList(issues.filter((i) => !i.state && i.transition === undefined && !i.input));
   if (fileIssues) props.append(fileIssues);
-  const names = Object.keys(file.states);
+  const names = Object.keys(g().states);
   props.append(
     row(
       '一開始',
       '一開始（或重新開始時）進入的狀態',
-      selectInput(names.length ? names.map((n) => [n, n]) : [['', '（還沒有狀態）']], file.initial, (v) =>
-        change(() => void (file.initial = v)),
+      selectInput(names.length ? names.map((n) => [n, n]) : [['', '（還沒有狀態）']], g().initial, (v) =>
+        change(() => void (g().initial = v)),
       ),
     ),
   );
@@ -551,7 +917,7 @@ function renderFileProps(): void {
   ms.append(
     h('div', 'p-desc', '同一個狀態有好幾個轉換同時成立時，編號小的先發生。'),
     transitionList(
-      file.transitions.map((_, i) => i),
+      g().transitions.map((_, i) => i),
       true,
     ),
   );
@@ -574,9 +940,9 @@ function renderFileProps(): void {
 }
 
 function renderStateProps(name: string): void {
-  const s = file.states[name];
+  const s = g().states[name];
   $('propsTitle').textContent = '狀態';
-  props.append(head(name, file.initial === name ? '一開始的狀態' : '狀態'));
+  props.append(head(name, g().initial === name ? '一開始的狀態' : '狀態'));
   const list = issueList(issues.filter((i) => i.state === name));
   if (list) props.append(list);
   props.append(
@@ -609,7 +975,15 @@ function renderStateProps(name: string): void {
       row(
         '片段',
         '播放模型裡的哪個動畫片段（在 Blender 做好、匯出成 glb）',
-        clipField(s.clip ?? '', (v) => change(() => void (s.clip = v))),
+        clipField(
+          s.clip ?? '',
+          (v) =>
+            change(() => {
+              if (v) s.clip = v;
+              else delete s.clip;
+            }),
+          layerIdx > 0,
+        ),
       ),
     );
     if (!clips) props.append(h('div', 'p-hint', '選了預覽的模型之後可以從清單選片段'));
@@ -675,8 +1049,8 @@ function renderStateProps(name: string): void {
     ),
   );
   const actions = h('div', 'p-actions');
-  const startBtn = button('設為一開始', () => change(() => void (file.initial = name)), '', '一開始進入這個狀態');
-  startBtn.disabled = file.initial === name;
+  const startBtn = button('設為一開始', () => change(() => void (g().initial = name)), '', '一開始進入這個狀態');
+  startBtn.disabled = g().initial === name;
   actions.append(
     startBtn,
     button('＋ 轉換到…', () => void pickTarget(name), '', '新增從這個狀態出去的轉換'),
@@ -688,12 +1062,16 @@ function renderStateProps(name: string): void {
   const out = section('出去的轉換');
   out.append(
     transitionList(
-      file.transitions.map((t, i) => (t.from === name ? i : -1)).filter((i) => i >= 0),
+      g()
+        .transitions.map((t, i) => (t.from === name ? i : -1))
+        .filter((i) => i >= 0),
       false,
     ),
   );
   props.append(out);
-  const anyIn = file.transitions.map((t, i) => (t.from === ANY ? i : -1)).filter((i) => i >= 0);
+  const anyIn = g()
+    .transitions.map((t, i) => (t.from === ANY ? i : -1))
+    .filter((i) => i >= 0);
   if (anyIn.length) {
     const any = section('任何狀態的轉換（這裡也會檢查）');
     any.append(transitionList(anyIn, false));
@@ -702,7 +1080,9 @@ function renderStateProps(name: string): void {
   const inc = section('進來的轉換');
   inc.append(
     transitionList(
-      file.transitions.map((t, i) => (t.to === name && t.from !== name ? i : -1)).filter((i) => i >= 0),
+      g()
+        .transitions.map((t, i) => (t.to === name && t.from !== name ? i : -1))
+        .filter((i) => i >= 0),
       true,
     ),
   );
@@ -710,11 +1090,12 @@ function renderStateProps(name: string): void {
 }
 
 /** 選片段的欄位：模型裡的片段清單；檔案裡的片段不在清單裡時也列出來；還沒有模型時是文字欄位 */
-function clipField(value: string, onChange: (v: string) => void): HTMLElement {
+function clipField(value: string, onChange: (v: string) => void, allowNone = false): HTMLElement {
   if (!clips) return textInput(value, (v) => onChange(v.trim()));
   const options: [string, string][] = clips.map((c) => [c, c]);
   if (value && !options.some(([c]) => c === value)) options.unshift([value, `${value}（模型裡沒有）`]);
-  if (!value) options.unshift(['', '（選擇片段）']);
+  if (allowNone) options.unshift(['', '（不播：下面的動作照常）']);
+  else if (!value) options.unshift(['', '（選擇片段）']);
   return selectInput(options, value, onChange);
 }
 
@@ -872,25 +1253,25 @@ function renderBlendSection(name: string, b: AnimationBlendDef): void {
 }
 
 function renameStateTo(from: string, to: string): void {
-  if (change(() => renameState(file, from, to.trim()))) select({ kind: 'state', name: to.trim() });
+  if (change(() => renameState(g(), from, to.trim()))) select({ kind: 'state', name: to.trim() });
 }
 
 async function pickTarget(from: string): Promise<void> {
-  const names = Object.keys(file.states);
+  const names = Object.keys(g().states);
   const to = await showPrompt(`從「${stateLabel(from)}」轉換到哪個狀態？（${names.join('、')}）`, '', {
-    validate: (v) => (file.states[v] ? null : '沒有這個狀態'),
+    validate: (v) => (g().states[v] ? null : '沒有這個狀態'),
   });
   if (to !== null) addTransition(from, to);
 }
 
 function renderTransitionProps(index: number): void {
-  const t = file.transitions[index];
+  const t = g().transitions[index];
   $('propsTitle').textContent = '轉換';
   props.append(head(`${stateLabel(t.from)} → ${t.to}`, `第 ${index + 1} 個`));
   props.append(h('div', 'p-desc', '下面設定的條件全部成立時，就從來源狀態換到目標狀態。'));
   const list = issueList(issues.filter((i) => i.transition === index));
   if (list) props.append(list);
-  const names = Object.keys(file.states);
+  const names = Object.keys(g().states);
   props.append(
     row(
       '從',
@@ -973,7 +1354,7 @@ function renderTransitionProps(index: number): void {
       ),
     ),
   );
-  const target = file.states[t.to];
+  const target = g().states[t.to];
   ts.append(
     row(
       '淡入',
@@ -1001,7 +1382,7 @@ function renderTransitionProps(index: number): void {
   const up = button('▲ 往前', () => moveTransition(index, -1), '', '同一個狀態的轉換，前面的先檢查');
   const down = button('▼ 往後', () => moveTransition(index, 1));
   up.disabled = index === 0;
-  down.disabled = index === file.transitions.length - 1;
+  down.disabled = index === g().transitions.length - 1;
   actions.append(
     up,
     down,
@@ -1030,7 +1411,7 @@ function fadeInput(t: AnimationTransitionDef, fallback: number): HTMLInputElemen
 }
 
 function reverseTransition(index: number): void {
-  const t = file.transitions[index];
+  const t = g().transitions[index];
   if (t.from === ANY) return toast('從「任何狀態」出發的轉換不能反過來', true);
   addTransition(t.to, t.from);
 }
@@ -1146,10 +1527,15 @@ function renderInputProps(name: string): void {
         ),
       ),
     );
-  const use = inputUsage(file, name);
-  const us = section('用到的地方');
-  if (use.states.length) us.append(h('div', 'p-desc', `速度跟著：${use.states.join('、')}`));
+  // 轉換的編號是正在看的那一層的
+  const use = inputUsage(g(), name);
+  const us = section(layerIdx > 0 ? `用到的地方（圖層「${curLayer()?.name}」）` : '用到的地方');
+  if (use.states.length) us.append(h('div', 'p-desc', `狀態：${use.states.join('、')}`));
   us.append(transitionList(use.transitions, true));
+  const others = inputUsage(file, name).layers.filter((n) => n !== curLayer()?.name);
+  const base = inputUsage(layerView(0), name);
+  if (layerIdx > 0 && base.transitions.length + base.states.length) others.unshift('基本');
+  if (others.length) us.append(h('div', 'p-desc', `也用在：${others.join('、')}`));
   props.append(us);
   const actions = h('div', 'p-actions');
   actions.append(button('刪除', () => void deleteSelected(), 'danger', 'Delete'));
@@ -1629,10 +2015,12 @@ newInputName.addEventListener('keydown', (e) => e.key === 'Enter' && addInputFro
 // ───────── 左下：狀態變化紀錄 ─────────
 
 const logEl = $('log');
-function addLog(time: number, from: string | null, to: string, transition: number | null): void {
+function addLog(time: number, from: string | null, to: string, transition: number | null, layer = 0): void {
   const r = h('div', 'log-row');
-  r.append(h('span', 't', `${time.toFixed(2)}s`), h('span', '', `${from === null ? '開始' : from} → ${to}`));
-  const t = transition === null ? null : file.transitions[transition];
+  const lname = layer > 0 ? `［${file.layers?.[layer - 1]?.name ?? layer}］` : '';
+  r.append(h('span', 't', `${time.toFixed(2)}s`), h('span', '', `${lname}${from === null ? '開始' : from} → ${to}`));
+  const view = layerView(layer);
+  const t = transition === null ? null : view.transitions[transition];
   r.append(
     h(
       'span',
@@ -1641,13 +2029,14 @@ function addLog(time: number, from: string | null, to: string, transition: numbe
     ),
   );
   r.title = '點一下選取';
-  r.addEventListener('click', () =>
+  r.addEventListener('click', () => {
+    if (layer !== layerIdx) setLayer(layer);
     select(
-      transition === null || !file.transitions[transition]
+      transition === null || !layerView(layer).transitions[transition]
         ? { kind: 'state', name: to }
         : { kind: 'transition', index: transition },
-    ),
-  );
+    );
+  });
   logEl.prepend(r);
   while (logEl.childElementCount > 200) logEl.lastElementChild?.remove();
 }
@@ -1676,6 +2065,7 @@ preview.onModel = (list, error) => {
   clipInfos = list;
   clips = list?.map((c) => c.name) ?? null;
   modelError = error;
+  bones = list ? preview.skeleton() : [];
   // 事件模式：還沒選片段（或模型裡沒有）時選第一個
   if (mode === 'events' && (!clipSel || !clipNames().includes(clipSel))) {
     clipSel = clipNames()[0] ?? null;
@@ -1692,9 +2082,10 @@ preview.onError = (message) => {
 };
 let fired: number | null = null;
 let firedTimer = 0;
-preview.onChange = ({ time, from, to, transition }) => {
+preview.onChange = ({ time, from, to, transition, layer }) => {
   if (mode !== 'sm') return;
-  addLog(time, from, to, transition);
+  addLog(time, from, to, transition, layer);
+  if (layer !== layerIdx) return;
   fired = transition;
   clearTimeout(firedTimer);
   firedTimer = window.setTimeout(() => (fired = null), 900);
@@ -1708,7 +2099,7 @@ preview.onEvent = ({ at, clip, name, time, string }) => {
   }
 };
 const liveState = $('liveState');
-preview.onFrame = ({ state, clip, time, duration, progress, params, speed }) => {
+preview.onFrame = ({ state, clip, time, duration, progress, params, speed, layers }) => {
   if (mode === 'events') {
     if (clip && clip === clipSel) {
       playTime = time;
@@ -1717,15 +2108,20 @@ preview.onFrame = ({ state, clip, time, duration, progress, params, speed }) => 
     liveState.textContent = clip ? `● ${clip}  ${fmtTime(time)} / ${fmtTime(duration)}s` : '';
     return;
   }
-  graph.setLive(state, fired, progress);
+  const cur = layerIdx > 0 ? layers.find((l) => l.name === curLayer()?.name) : null;
+  if (layerIdx > 0) graph.setLive(cur?.state ?? null, fired, cur?.progress ?? 0);
+  else graph.setLive(state, fired, progress);
   if (blendView) {
-    const b = file.states[blendView.name]?.blend;
+    const b = g().states[blendView.name]?.blend;
     if (b) {
       const v = (k: string | undefined) => (k ? (params[k] as number | undefined) : undefined);
       blendView.view.setLive(v(b.input) ?? 0, b.inputY !== undefined ? (v(b.inputY) ?? 0) : undefined);
     }
   }
-  liveState.textContent = state ? `● ${state}  ×${speed.toFixed(2)}` : '';
+  const layerText = layers
+    .map((l) => `［${l.name}］${l.state ?? '—'}${l.weight < 1 ? ` ${Math.round(l.weight * 100)}%` : ''}`)
+    .join(' ');
+  liveState.textContent = state ? `● ${state}  ×${speed.toFixed(2)}${layerText ? `  ${layerText}` : ''}` : '';
   const key = JSON.stringify(params);
   if (key !== lastParams) {
     lastParams = key;
@@ -1962,10 +2358,9 @@ async function save(): Promise<void> {
   const evDirty = evNeedsSave();
   const writeSm = smDirty || (!evDirty && mode === 'sm');
   const writeEv = evDirty || (!smDirty && mode === 'events');
-  const errors = [
-    ...(writeSm ? checkFile(file, clips) : []),
-    ...(writeEv ? checkEvents(events, clipInfos, sounds) : []),
-  ].filter((i) => i.level === 'error');
+  const errors = [...(writeSm ? allIssues() : []), ...(writeEv ? checkEvents(events, clipInfos, sounds) : [])].filter(
+    (i) => i.level === 'error',
+  );
   if (
     errors.length &&
     !(await showConfirm(`還有 ${errors.length} 個錯誤（遊戲載入時會失敗），仍然要儲存嗎？`, { ok: '仍然儲存' }))

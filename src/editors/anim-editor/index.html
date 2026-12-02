@@ -99,6 +99,18 @@
 
       .graph-tools { position: absolute; right: 10px; top: 10px; display: flex; gap: 6px; z-index: 5; }
       .graph-tools button { height: 26px; padding: 0 9px; font-size: 12px; }
+      .layer-tabs { position: absolute; left: 10px; top: 10px; display: flex; gap: 4px; z-index: 5; flex-wrap: wrap; max-width: calc(100% - 110px); }
+      .layer-tab { height: 26px; padding: 0 10px; font-size: 12px; border-radius: var(--radius); }
+      .layer-tab.active { background: var(--accent); color: #111; border-color: var(--accent); }
+      .layer-tab.issue-error:not(.active) { box-shadow: inset 0 -2px 0 var(--danger, #e5484d); }
+      .layer-tab.issue-warn:not(.active) { box-shadow: inset 0 -2px 0 #d9a23a; }
+      .layer-tab.add { color: var(--muted); }
+      .mask-tree { max-height: 280px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 0; margin-top: 6px; font-size: 12px; }
+      .mask-row { display: flex; align-items: center; gap: 6px; padding: 1px 6px; cursor: pointer; white-space: nowrap; }
+      .mask-row:hover { background: var(--raise); }
+      .mask-row.on span { color: var(--text); font-weight: 600; }
+      .mask-row.inc span { color: var(--muted); }
+      .mask-row.missing { color: #d9a23a; cursor: default; }
       .graph-hint { position: absolute; left: 12px; bottom: 8px; color: var(--muted); font-size: 11px; pointer-events: none; z-index: 5; }
 
       #splitter { height: 7px; flex: none; cursor: row-resize; background: var(--panel); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
@@ -306,6 +318,7 @@
       <section id="center">
         <div id="timeline" class="ev-only"></div>
         <div id="graph" class="sm-only">
+          <div id="layerTabs" class="layer-tabs"></div>
           <div class="graph-tools">
             <button id="fitBtn" title="縮放到看得到全部（F）">⤢ 全部</button>
           </div>

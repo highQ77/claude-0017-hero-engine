@@ -31,6 +31,27 @@ export interface PreviewChange {
   from: string | null;
   to: string;
   transition: number | null;
+  /** 哪一層（0 是基本的狀態） */
+  layer: number;
+}
+
+/** 圖層這一幀的狀態 */
+export interface PreviewLayerFrame {
+  name: string;
+  state: string | null;
+  /** 目前片段播到的比例 */
+  progress: number;
+  /** 這一幀的權重 */
+  weight: number;
+}
+
+/** 模型骨架裡的一個節點（遮罩用） */
+export interface PreviewBone {
+  name: string;
+  /** 在樹裡的深度 */
+  depth: number;
+  /** 子節點的名稱 */
+  children: string[];
 }
 
 /** 動畫事件觸發了 */
@@ -58,6 +79,8 @@ export interface PreviewFrame {
   params: Record<string, number | boolean>;
   /** 播放速度（含速度輸入） */
   speed: number;
+  /** 圖層的狀態 */
+  layers: PreviewLayerFrame[];
 }
 
 export class AnimPreview {
@@ -119,8 +142,8 @@ export class AnimPreview {
       Animator,
       AnimationStateMachine.with({ definition: null }),
     );
-    w.events.on(AnimationStateChanged, ({ entity, from, to, transition }) => {
-      if (entity === this.entity) this.onChange?.({ time: this.elapsed, from, to, transition });
+    w.events.on(AnimationStateChanged, ({ entity, from, to, transition, layer }) => {
+      if (entity === this.entity) this.onChange?.({ time: this.elapsed, from, to, transition, layer });
     });
     w.events.on(AnimationClipEvent, ({ entity, clip, name, time, string }) => {
       if (entity === this.entity) this.onEvent?.({ at: this.elapsed, clip, name, time, string });
@@ -196,6 +219,8 @@ export class AnimPreview {
     const sm = this.sm;
     sm.definition = null;
     sm.state = null;
+    sm.layers = [];
+    a.layers.length = 0;
     a.play = clip;
     a.loop = true;
     a.speed = 1;
@@ -239,10 +264,42 @@ export class AnimPreview {
     sm.state = null;
     sm.previous = null;
     sm.time = 0;
+    sm.layers = [];
     this.elapsed = 0;
     const a = this.animator;
     a.play = null;
     a.token++;
+    for (const l of a.layers) {
+      l.play = null;
+      l.token++;
+    }
+  }
+
+  /** 模型的骨架（有骨骼時只列骨骼，沒有時列所有節點），依樹的順序 */
+  skeleton(): PreviewBone[] {
+    const root = this.world.get(this.entity, SceneObject)?.object;
+    if (!root) return [];
+    let hasBones = false;
+    root.traverse((o: THREE.Object3D) => {
+      if ((o as THREE.Bone).isBone) hasBones = true;
+    });
+    const keep = (o: THREE.Object3D) => (hasBones ? (o as THREE.Bone).isBone === true : o !== root) && o.name !== '';
+    const out: PreviewBone[] = [];
+    const walk = (o: THREE.Object3D, depth: number) => {
+      const me = keep(o);
+      if (me) {
+        const kids: string[] = [];
+        const collect = (c: THREE.Object3D) => {
+          if (keep(c)) kids.push(c.name);
+          else for (const cc of c.children) collect(cc);
+        };
+        for (const c of o.children) collect(c);
+        out.push({ name: o.name, depth, children: kids });
+      }
+      for (const c of o.children) walk(c, me ? depth + 1 : depth);
+    };
+    walk(root, 0);
+    return out;
   }
 
   /**
@@ -340,6 +397,15 @@ export class AnimPreview {
       progress,
       params: sm.params,
       speed: a.speed,
+      layers: sm.layers.map((l, i) => {
+        const al = a.layers[i];
+        return {
+          name: l.name,
+          state: l.state,
+          weight: l.weight,
+          progress: al && al.duration > 0 && al.current ? (al.time / al.duration) % 1 : 0,
+        };
+      }),
     });
   }
 }

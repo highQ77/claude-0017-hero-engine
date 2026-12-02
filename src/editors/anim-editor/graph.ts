@@ -36,6 +36,8 @@ const GRID = 10;
 const snap = (v: number) => Math.round(v / GRID) * GRID;
 
 export class GraphView {
+  /** 狀態沒有片段時節點上的文字（圖層的狀態可以不播） */
+  emptyText = '（還沒選片段）';
   private readonly world: HTMLDivElement;
   private readonly svg: SVGSVGElement;
   private readonly edgeLayer: SVGGElement;
@@ -215,7 +217,7 @@ export class GraphView {
       head.append(h('span', 'sm-name', name));
       if (level) head.append(h('span', `sm-issue ${level}`, level === 'error' ? '✖' : '⚠'));
       const sub = h('div', 'sm-sub');
-      sub.append(h('span', 'clip', s.blend ? blendText(s.blend) : s.clip || '（還沒選片段）'));
+      sub.append(h('span', 'clip', s.blend ? blendText(s.blend) : s.clip || this.emptyText));
       const flags: string[] = [];
       if (s.loop === false) flags.push('一次');
       if (s.speedInput) flags.push(`×${s.speedInput}`);
