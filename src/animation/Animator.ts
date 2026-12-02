@@ -16,14 +16,19 @@ const log = createLogger('animation');
  *
  * 動畫事件：clipEvents（或 events 檔案）標在片段上的時間點，播到時發出 AnimationClipEvent。
  *
+ * 混合：blend 給「片段名稱 → 權重」時同時播好幾個片段（play 是這組混合的名稱），權重每幀可以改。
+ * 混合中的片段共用播放進度（播到幾成），長度不同的片段會調整速度對齊（走路、跑步的腳步一致）。
+ *
  * 注意：根物件本身的位置由 Transform 決定，片段裡對根物件位移的動畫不會生效；
  * 要移動整個實體請用 Tween 改 Transform。
  */
 export interface AnimatorData {
   /** 自訂片段；null 代表使用 Model 的動畫 */
   clips: THREE.AnimationClip[] | null;
-  /** 想播放的片段名稱；null 代表淡出停止 */
+  /** 想播放的片段名稱（有 blend 時是這組混合的名稱）；null 代表淡出停止 */
   play: string | null;
+  /** 混合：片段名稱 → 權重（會自動正規化；每幀可以改，不會重新開始）；null 代表只播 play 這個片段 */
+  blend: Record<string, number> | null;
   /** 是否重複播放 */
   loop: boolean;
   /** 播放速度 */
@@ -40,12 +45,14 @@ export interface AnimatorData {
   clipEvents: AnimationClipEvents | null;
 
   // ── 以下由系統填寫 ──
-  /** 目前播放中的片段 */
+  /** 目前播放中的片段（混合時是 play 的名稱） */
   current: string | null;
-  /** 目前片段的播放時間（秒） */
+  /** 目前片段的播放時間（秒；混合時是加權平均長度上的時間） */
   time: number;
-  /** 目前片段長度（秒） */
+  /** 目前片段長度（秒；混合時是加權平均長度） */
   duration: number;
+  /** 混合時權重最大的片段（動畫事件從它觸發）；不是混合時等於 current */
+  clip: string | null;
   /** 不循環的片段是否已播完 */
   finished: boolean;
 }
@@ -54,6 +61,7 @@ export interface AnimatorData {
 export const Animator = defineComponent<AnimatorData>('Animator', () => ({
   clips: null,
   play: null,
+  blend: null,
   loop: true,
   speed: 1,
   fade: 0.25,
@@ -64,6 +72,7 @@ export const Animator = defineComponent<AnimatorData>('Animator', () => ({
   current: null,
   time: 0,
   duration: 0,
+  clip: null,
   finished: false,
 }));
 
@@ -77,6 +86,8 @@ export interface PlayAnimationOptions {
   fade?: number;
   /** 即使正在播放同一個片段，也從頭播放 */
   restart?: boolean;
+  /** 混合：片段名稱 → 權重（name 是這組混合的名稱）；省略時只播 name 這個片段 */
+  blend?: Record<string, number> | null;
 }
 
 /**
@@ -87,6 +98,7 @@ export interface PlayAnimationOptions {
  */
 export function playAnimation(animator: AnimatorData, name: string | null, options: PlayAnimationOptions = {}): void {
   animator.play = name;
+  animator.blend = options.blend ?? null;
   if (options.loop !== undefined) animator.loop = options.loop;
   if (options.speed !== undefined) animator.speed = options.speed;
   if (options.fade !== undefined) animator.fade = options.fade;
@@ -95,7 +107,7 @@ export function playAnimation(animator: AnimatorData, name: string | null, optio
 
 /**
  * 片段播到標了事件的時間點：world.events.on(AnimationClipEvent, ({ entity, clip, name, int, float, string }) => …)
- * - 只有目前的片段（Animator.play）會觸發；交叉淡化時淡出中的片段不觸發
+ * - 只有目前的片段（Animator.play）會觸發；交叉淡化時淡出中的片段不觸發；混合時只有權重最大的片段觸發
  * - 循環、速度（含倒著播）、一幀跨好幾圈都會正確觸發；暫停時不觸發
  * - sound：有 AudioPlugin 時已經在角色的位置播放，這裡只是告訴你
  */
@@ -129,7 +141,14 @@ interface Tracked {
   mixer: THREE.AnimationMixer;
   name: string | null;
   token: number;
+  /** 觸發事件、回報時間的 action（混合時是權重最大的） */
   action: THREE.AnimationAction | null;
+  /** 目前這組動作的所有 action（單一片段時只有一個） */
+  motion: THREE.AnimationAction[];
+  /** 混合：片段名稱 → action（不是混合時 null） */
+  blendActions: Map<string, THREE.AnimationAction> | null;
+  /** 混合的加權平均長度 */
+  blendDuration: number;
   finishedAction: THREE.AnimationAction | null;
   warned: Set<string>;
   /** 剛開始播（換片段、重新播放）：0 秒的事件也要觸發 */
@@ -190,9 +209,10 @@ export class AnimatorController {
 
       if (a.play !== t.name || a.token !== t.token) this.transition(t, a);
 
-      if (t.action) {
-        t.action.setLoop(a.loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
-        t.action.clampWhenFinished = !a.loop;
+      if (t.blendActions) this.applyBlend(t, a);
+      for (const act of t.motion) {
+        act.setLoop(a.loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+        act.clampWhenFinished = !a.loop;
       }
       t.mixer.timeScale = a.paused ? 0 : a.speed;
       const action = t.action;
@@ -207,8 +227,16 @@ export class AnimatorController {
       }
 
       a.current = t.action ? t.name : null;
-      a.time = t.action?.time ?? 0;
-      a.duration = t.action?.getClip().duration ?? 0;
+      a.clip = t.action ? t.action.getClip().name : null;
+      const d = t.action?.getClip().duration ?? 0;
+      if (t.blendActions && t.action) {
+        // 混合：共用的進度 × 加權平均長度
+        a.duration = t.blendDuration;
+        a.time = d > 0 ? (t.action.time / d) * t.blendDuration : 0;
+      } else {
+        a.time = t.action?.time ?? 0;
+        a.duration = d;
+      }
       a.finished = t.action !== null && t.finishedAction === t.action;
     });
   }
@@ -217,6 +245,60 @@ export class AnimatorController {
   dispose(): void {
     this.off();
     for (const e of [...this.tracked.keys()]) this.release(e);
+  }
+
+  /**
+   * 混合：套用這一幀的權重（正規化），片段組合改了時加入新的片段（接在目前的進度），
+   * 每個片段的速度 × 自己長度／加權平均長度（進度一致）；權重最大的片段當作 t.action
+   */
+  private applyBlend(t: Tracked, a: AnimatorData): void {
+    const actions = t.blendActions!;
+    const blend = a.blend ?? {};
+    const phase = t.action && t.action.getClip().duration > 0 ? t.action.time / t.action.getClip().duration : 0;
+    for (const name of Object.keys(blend)) {
+      if (actions.has(name)) continue;
+      const clip = this.findClip(t, name);
+      if (!clip) continue;
+      const act = t.mixer.clipAction(clip);
+      act.reset();
+      act.time = phase * clip.duration;
+      act.play();
+      actions.set(name, act);
+      t.motion.push(act);
+    }
+    let sum = 0;
+    for (const [name] of actions) sum += Math.max(0, blend[name] ?? 0);
+    let total = 0;
+    let best: THREE.AnimationAction | null = null;
+    let bestW = -1;
+    const weights = new Map<THREE.AnimationAction, number>();
+    for (const [name, act] of actions) {
+      const w = sum > 0 ? Math.max(0, blend[name] ?? 0) / sum : act === t.action ? 1 : 0;
+      weights.set(act, w);
+      total += w * act.getClip().duration;
+      if (w > bestW) {
+        bestW = w;
+        best = act;
+      }
+    }
+    t.blendDuration = total;
+    for (const [act, w] of weights) {
+      // 直接改 weight（setEffectiveWeight 會停止淡入淡出）；淡入淡出的值會再乘上去
+      act.weight = w;
+      const d = act.getClip().duration;
+      act.timeScale = total > 0 && d > 0 ? d / total : 1;
+    }
+    if (best) t.action = best;
+  }
+
+  /** 找片段（找不到時警告一次） */
+  private findClip(t: Tracked, name: string): THREE.AnimationClip | undefined {
+    const clip = t.clips.find((c) => c.name === name);
+    if (!clip && !t.warned.has(name)) {
+      t.warned.add(name);
+      log.warn(`找不到動畫片段「${name}」，可用的有：${t.clips.map((c) => c.name).join('、') || '（無）'}`);
+    }
+    return clip;
   }
 
   /**
@@ -288,6 +370,9 @@ export class AnimatorController {
       name: null,
       token: -1,
       action: null,
+      motion: [],
+      blendActions: null,
+      blendDuration: 0,
       finishedAction: null,
       warned: new Set(),
       fresh: false,
@@ -300,36 +385,41 @@ export class AnimatorController {
   }
 
   private transition(t: Tracked, a: AnimatorData): void {
-    const prev = t.action;
+    const prev = t.motion;
     t.name = a.play;
     t.token = a.token;
     t.finishedAction = null;
 
-    const clip = a.play === null ? undefined : t.clips.find((c) => c.name === a.play);
-    if (a.play !== null && !clip && !t.warned.has(a.play)) {
-      t.warned.add(a.play);
-      log.warn(`找不到動畫片段「${a.play}」，可用的有：${t.clips.map((c) => c.name).join('、') || '（無）'}`);
-    }
-    if (!clip) {
-      if (prev) a.fade > 0 ? prev.fadeOut(a.fade) : prev.stop();
+    const names = a.play === null ? [] : a.blend ? Object.keys(a.blend) : [a.play];
+    const clips = names.map((n) => this.findClip(t, n)).filter((c): c is THREE.AnimationClip => c !== undefined);
+    if (!clips.length) {
+      for (const p of prev) a.fade > 0 ? p.fadeOut(a.fade) : p.stop();
       t.action = null;
+      t.motion = [];
+      t.blendActions = null;
       return;
     }
 
-    const next = t.mixer.clipAction(clip);
-    next.reset();
-    next.setLoop(a.loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
-    next.clampWhenFinished = !a.loop;
-    if (prev && prev !== next) {
-      if (a.fade > 0) {
-        prev.fadeOut(a.fade);
-        next.fadeIn(a.fade);
-      } else {
-        prev.stop();
-      }
+    const next = clips.map((c) => t.mixer.clipAction(c));
+    // 換成新的動作：舊的淡出（或停止），新的淡入；兩邊都有的片段從頭播、不淡入
+    const fading = a.fade > 0 && prev.some((p) => !next.includes(p));
+    for (const p of prev) {
+      if (next.includes(p)) continue;
+      a.fade > 0 ? p.fadeOut(a.fade) : p.stop();
     }
-    next.play();
-    t.action = next;
+    for (const n of next) {
+      n.reset();
+      n.setLoop(a.loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+      n.clampWhenFinished = !a.loop;
+      n.timeScale = 1;
+      n.weight = 1;
+      if (fading && !prev.includes(n)) n.fadeIn(a.fade);
+      n.play();
+    }
+    t.motion = next;
+    t.action = next[0];
+    t.blendActions = a.blend ? new Map(clips.map((c, i) => [c.name, next[i]])) : null;
+    if (t.blendActions) this.applyBlend(t, a);
     t.fresh = true;
   }
 

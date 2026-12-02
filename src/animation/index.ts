@@ -18,11 +18,18 @@ export { loadAnimationEvents } from './eventsFile';
 export type { AnimEventsFile, AnimationEventDef, AnimationClipEvents } from './eventsFile';
 export type { AnimatorData, PlayAnimationOptions } from './Animator';
 // 設定輸入、觸發器用 play.setInput／play.getInput／play.fireTrigger（play.trigger）
-export { AnimationStateMachine, AnimationStateChanged, checkAnimationStateMachine } from './StateMachine';
+export {
+  AnimationStateMachine,
+  AnimationStateChanged,
+  blendWeights,
+  checkAnimationStateMachine,
+} from './StateMachine';
 export type {
   AnimationStateMachineData,
   AnimationStateMachineDef,
   AnimationStateDef,
+  AnimationBlendDef,
+  AnimationBlendClipDef,
   AnimationTransitionDef,
   AnimationParams,
   AnimationInputDef,

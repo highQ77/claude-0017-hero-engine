@@ -4,8 +4,10 @@
  */
 import {
   ANIMATION_CONDITION_OPS,
+  type AnimationBlendDef,
   type AnimationConditionDef,
   type AnimationInputDef,
+  type AnimationStateDef,
   type AnimationTransitionDef,
 } from '../../animation/StateMachine';
 import { ANIMSM_FILE_FORMAT, ANIMSM_FILE_VERSION, type AnimSMFile, checkAnimSMName } from '../../animation/smFile';
@@ -57,6 +59,58 @@ export function hasGate(t: AnimationTransitionDef): boolean {
   );
 }
 
+/** 狀態是二維混合 */
+export const isBlend2D = (b: AnimationBlendDef) => b.inputY !== undefined;
+
+/** 狀態用到的片段（單一片段或混合裡的全部） */
+export function stateClips(s: AnimationStateDef): string[] {
+  return s.blend ? s.blend.clips.map((c) => c.clip) : s.clip ? [s.clip] : [];
+}
+
+/** 混合在節點上的說明文字 */
+export function blendText(b: AnimationBlendDef): string {
+  const names = b.clips.map((c) => c.clip || '？');
+  return `${isBlend2D(b) ? '二維' : '一維'}混合：${names.length ? names.join('、') : '（沒有片段）'}`;
+}
+
+function checkBlend(
+  file: AnimSMFile,
+  name: string,
+  b: AnimationBlendDef,
+  clips: readonly string[] | null,
+  err: (message: string, at: Omit<Issue, 'level' | 'message'>) => void,
+  warn: (message: string, at: Omit<Issue, 'level' | 'message'>) => void,
+): void {
+  const at = { state: name };
+  const twoD = isBlend2D(b);
+  for (const [axis, label] of twoD
+    ? ([
+        [b.input, '橫軸'],
+        [b.inputY!, '縱軸'],
+      ] as const)
+    : ([[b.input, '']] as const)) {
+    if (!axis) err(`混合還沒選${label}輸入`, at);
+    else if (!file.inputs[axis]) err(`混合的${label}輸入「${axis}」不存在`, at);
+    else if (file.inputs[axis].type !== 'number') err(`混合的${label}輸入「${axis}」不是數字（number）輸入`, at);
+  }
+  if (twoD && b.input && b.input === b.inputY) warn('橫軸和縱軸用同一個輸入', at);
+  if (!b.clips.length) err('混合還沒有片段', at);
+  else if (b.clips.length === 1) warn('混合只有一個片段，不會混合', at);
+  const seen = new Set<string>();
+  for (const c of b.clips) {
+    if (!c.clip) err('混合裡有片段還沒選', at);
+    else if (clips && !clips.includes(c.clip)) warn(`預覽的模型裡沒有片段「${c.clip}」`, at);
+    const ok = twoD ? Array.isArray(c.at) : typeof c.at === 'number';
+    if (!ok) {
+      err(`「${c.clip}」的位置要是${twoD ? ' [x, y]' : '數字'}`, at);
+      continue;
+    }
+    const key = String(c.at);
+    if (seen.has(key)) err(`兩個片段在同一個位置（${twoD ? `${key.replace(',', ', ')}` : key}）`, at);
+    seen.add(key);
+  }
+}
+
 /**
  * 檢查整個檔案
  * @param file 動畫狀態機檔案
@@ -84,8 +138,10 @@ export function checkFile(file: AnimSMFile, clips: readonly string[] | null): Is
   for (const [name, s] of Object.entries(file.states)) {
     const bad = checkAnimSMName(name);
     if (bad) err(`狀態「${name}」：${bad}`, { state: name });
-    if (!s.clip) err('還沒選片段', { state: name });
+    if (s.blend) checkBlend(file, name, s.blend, clips, err, warn);
+    else if (!s.clip) err('還沒選片段', { state: name });
     else if (clips && !clips.includes(s.clip)) warn(`預覽的模型裡沒有片段「${s.clip}」`, { state: name });
+    if (s.blend && s.clip) err('片段和混合只能有一個', { state: name });
     if (s.speedInput && file.inputs[s.speedInput]?.type !== 'number')
       err(`速度輸入「${s.speedInput}」不是數字（number）輸入`, { state: name });
   }
@@ -117,7 +173,11 @@ export function checkFile(file: AnimSMFile, clips: readonly string[] | null): Is
       else warn('沒有任何條件：一進入就馬上轉換', at);
     }
   });
-  for (const s of Object.values(file.states)) if (s.speedInput) used.add(s.speedInput);
+  for (const s of Object.values(file.states)) {
+    if (s.speedInput) used.add(s.speedInput);
+    if (s.blend?.input) used.add(s.blend.input);
+    if (s.blend?.inputY) used.add(s.blend.inputY);
+  }
 
   // 同一個來源，排在「沒有條件的轉換」後面的永遠不會發生（任何狀態的轉換會先被檢查到時也是）
   file.transitions.forEach((t, i) => {
@@ -250,7 +310,11 @@ export function renameInput(file: AnimSMFile, from: string, to: string): string 
     for (const c of t.conditions ?? []) if (c.input === from) c.input = to;
     if (t.trigger === from) t.trigger = to;
   }
-  for (const s of Object.values(file.states)) if (s.speedInput === from) s.speedInput = to;
+  for (const s of Object.values(file.states)) {
+    if (s.speedInput === from) s.speedInput = to;
+    if (s.blend?.input === from) s.blend.input = to;
+    if (s.blend?.inputY === from) s.blend.inputY = to;
+  }
   return null;
 }
 
@@ -268,7 +332,12 @@ export function deleteInput(file: AnimSMFile, name: string): void {
     }
     if (t.trigger === name) delete t.trigger;
   }
-  for (const s of Object.values(file.states)) if (s.speedInput === name) delete s.speedInput;
+  for (const s of Object.values(file.states)) {
+    if (s.speedInput === name) delete s.speedInput;
+    // 混合的軸清空（保留片段與位置，換一個輸入就好）
+    if (s.blend?.input === name) s.blend.input = '';
+    if (s.blend?.inputY === name) s.blend.inputY = '';
+  }
 }
 
 /**
@@ -301,7 +370,7 @@ export function inputUsage(file: AnimSMFile, name: string): { transitions: numbe
       .map((t, i) => (t.conditions?.some((c) => c.input === name) || t.trigger === name ? i : -1))
       .filter((i) => i >= 0),
     states: Object.entries(file.states)
-      .filter(([, s]) => s.speedInput === name)
+      .filter(([, s]) => s.speedInput === name || s.blend?.input === name || s.blend?.inputY === name)
       .map(([k]) => k),
   };
 }

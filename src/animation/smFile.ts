@@ -9,7 +9,8 @@
  *     "inputs": { "speed": { "type": "number", "default": 0 }, "jump": { "type": "trigger" } },
  *     "states": {
  *       "idle": { "clip": "Idle" },
- *       "run": { "clip": "Run", "speed": 0.3, "speedInput": "speed" }
+ *       "run": { "clip": "Run", "speed": 0.3, "speedInput": "speed" },
+ *       "move": { "blend": { "input": "speed", "clips": [{ "clip": "Walk", "at": 1 }, { "clip": "Run", "at": 4 }] } }
  *     },
  *     "transitions": [
  *       { "from": "idle", "to": "run", "conditions": [{ "input": "speed", "op": ">", "value": 0.1 }], "fade": 0.2 },
@@ -32,6 +33,7 @@ import {
   ANIMATION_INPUT_TYPES,
   type AnimationConditionDef,
   type AnimationInputDef,
+  type AnimationBlendDef,
   type AnimationStateDef,
   type AnimationStateMachineDef,
   type AnimationTransitionDef,
@@ -93,8 +95,10 @@ function parseInput(name: string, raw: unknown): AnimationInputDef {
 function parseState(name: string, raw: unknown): AnimationStateDef {
   const where = `狀態「${name}」`;
   if (!isObject(raw)) throw new Error(`${where}要是物件（{ clip, … }）`);
-  if (typeof raw.clip !== 'string') throw new Error(`${where}的 clip（片段名稱）要是文字`);
-  const out: AnimationStateDef = { clip: raw.clip };
+  const out: AnimationStateDef = {};
+  if (raw.blend !== undefined) out.blend = parseBlend(`${where}的 blend`, raw.blend);
+  else if (typeof raw.clip !== 'string') throw new Error(`${where}的 clip（片段名稱）要是文字`);
+  if (typeof raw.clip === 'string' && (raw.clip || !out.blend)) out.clip = raw.clip;
   if (raw.loop !== undefined) {
     if (typeof raw.loop !== 'boolean') throw new Error(`${where}的 loop 要是 true 或 false`);
     out.loop = raw.loop;
@@ -109,6 +113,26 @@ function parseState(name: string, raw: unknown): AnimationStateDef {
     if (typeof raw.speedInput !== 'string') throw new Error(`${where}的 speedInput 要是輸入名稱`);
     out.speedInput = raw.speedInput;
   }
+  return out;
+}
+
+function parseBlend(where: string, raw: unknown): AnimationBlendDef {
+  if (!isObject(raw)) throw new Error(`${where}要是物件（{ input, clips }）`);
+  if (typeof raw.input !== 'string') throw new Error(`${where}的 input 要是輸入名稱`);
+  const out: AnimationBlendDef = { input: raw.input, clips: [] };
+  if (raw.inputY !== undefined && raw.inputY !== null) {
+    if (typeof raw.inputY !== 'string') throw new Error(`${where}的 inputY 要是輸入名稱`);
+    out.inputY = raw.inputY;
+  }
+  if (!Array.isArray(raw.clips)) throw new Error(`${where}的 clips 要是陣列`);
+  raw.clips.forEach((c, i) => {
+    const at = `${where}的第 ${i + 1} 個片段`;
+    if (!isObject(c) || typeof c.clip !== 'string') throw new Error(`${at}要是 { clip, at }`);
+    const pos = c.at;
+    const ok = isNum(pos) || (Array.isArray(pos) && pos.length === 2 && pos.every(isNum));
+    if (!ok) throw new Error(`${at}的 at 要是數字或 [x, y]`);
+    out.clips.push({ clip: c.clip, at: isNum(pos) ? pos : ([pos[0], pos[1]] as [number, number]) });
+  });
   return out;
 }
 

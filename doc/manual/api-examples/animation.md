@@ -376,6 +376,51 @@ const die: AnimationStateDef = { clip: 'Die', loop: false };
 console.log({ run, die }, '速度 5 時播放速度是', 0.4 * 5);
 ```
 
+## AnimationBlendDef
+混合樹：狀態用 `blend` 代替 `clip`，依 number 輸入同時播好幾個片段。只有 `input` 是一維（走路到跑步依速度），再加 `inputY` 是二維（八方向移動）。混合中的片段共用播放進度，長度不同時會調整速度，讓腳步對齊。
+
+```ts
+const move: AnimationBlendDef = {
+  input: 'speed',
+  clips: [
+    { clip: 'Idle', at: 0 },
+    { clip: 'Walk', at: 1.5 },
+    { clip: 'Run', at: 4 },
+  ],
+};
+const strafe: AnimationBlendDef = {
+  input: 'moveX',
+  inputY: 'moveY',
+  clips: [
+    { clip: 'Idle', at: [0, 0] },
+    { clip: 'Forward', at: [0, 1] },
+    { clip: 'Back', at: [0, -1] },
+    { clip: 'Left', at: [-1, 0] },
+    { clip: 'Right', at: [1, 0] },
+  ],
+};
+const state: AnimationStateDef = { blend: move, fade: 0.2 };
+console.log(state, strafe.clips.length, '個方向');
+```
+
+## AnimationBlendClipDef
+混合樹裡的一個片段與它的位置：一維是數字，二維是 `[x, y]`。輸入剛好在這個位置時只播這個片段。
+
+```ts
+const walk: AnimationBlendClipDef = { clip: 'Walk', at: 1.5 };
+const right: AnimationBlendClipDef = { clip: 'StrafeRight', at: [1, 0] };
+console.log(walk, right);
+```
+
+## blendWeights
+算混合樹在某個輸入值的權重（片段名稱 → 權重，加起來是 1）；狀態機每幀用它，編輯器也用它畫目前的權重。
+
+```ts
+const move = { input: 'speed', clips: [{ clip: 'Walk', at: 1 }, { clip: 'Run', at: 4 }] };
+console.log(blendWeights(move, 2.5)); // { Walk: 0.5, Run: 0.5 }
+console.log(blendWeights(move, 9)); // { Walk: 0, Run: 1 }
+```
+
 ## AnimationStateMachineData
 狀態機元件的資料：狀態機檔案（`src`，自動載入成定義）或直接給的定義、輸入（參數）的目前值、目前與上一個狀態、進入目前狀態後片段播放的時間（`time`）。
 

@@ -8,7 +8,7 @@
  */
 import type { AnimSMFile } from '../../animation/smFile';
 import { h } from '../shared/dom';
-import { ANY, type Issue, NODE_H, NODE_W, nodePositions, transitionText } from './model';
+import { ANY, type Issue, NODE_H, NODE_W, blendText, nodePositions, transitionText } from './model';
 
 /** 選取的東西 */
 export type Selection =
@@ -215,7 +215,7 @@ export class GraphView {
       head.append(h('span', 'sm-name', name));
       if (level) head.append(h('span', `sm-issue ${level}`, level === 'error' ? '✖' : '⚠'));
       const sub = h('div', 'sm-sub');
-      sub.append(h('span', 'clip', s.clip || '（還沒選片段）'));
+      sub.append(h('span', 'clip', s.blend ? blendText(s.blend) : s.clip || '（還沒選片段）'));
       const flags: string[] = [];
       if (s.loop === false) flags.push('一次');
       if (s.speedInput) flags.push(`×${s.speedInput}`);

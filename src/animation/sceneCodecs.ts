@@ -5,11 +5,11 @@ import { animationStateMachineCodec } from './StateMachineLoader';
 
 /**
  * Animator：{ play: '片段名稱', loop, speed, fade, paused, events: '事件檔案' }
- * （自訂片段 clips、程式給的 clipEvents 不能存：用 Model 附帶的動畫、events 檔案）
+ * （自訂片段 clips、程式給的 clipEvents、混合的權重 blend 不能存：用 Model 附帶的動畫、events 檔案、狀態機的混合樹）
  */
 export const animatorCodec = plainCodec(Animator, {
   nullable: ['play'],
-  skip: ['clips', 'clipEvents', 'token', 'current', 'time', 'duration', 'finished'],
+  skip: ['clips', 'clipEvents', 'blend', 'token', 'current', 'time', 'duration', 'clip', 'finished'],
 });
 
 /** 動畫模組提供的所有存讀規則 */

@@ -3,6 +3,7 @@ import { checkAnimationStateMachine } from '../src/animation/StateMachine';
 import { type AnimSMFile, parseAnimSMFile, stringifyAnimSMFile } from '../src/animation/smFile';
 import {
   ANY,
+  blendText,
   checkFile,
   conditionText,
   deleteInput,
@@ -13,6 +14,7 @@ import {
   renameInput,
   renameState,
   setInputType,
+  stateClips,
   transitionText,
   uniqueName,
   usageCode,
@@ -169,5 +171,49 @@ describe('動畫編輯器：資料處理', () => {
     expect(code).toContain("play.setInput(sm, 'speed', 3)");
     expect(code).toContain("play.setInput(sm, 'grounded', true)");
     expect(code).toContain("play.fireTrigger(sm, 'attack')");
+  });
+
+  it('混合樹：檢查、輸入改名與刪除、用到的地方、節點文字', () => {
+    const f = newFile('Idle');
+    f.inputs = { speed: { type: 'number' }, x: { type: 'number' }, on: { type: 'bool' } };
+    f.states.move = {
+      blend: {
+        input: 'speed',
+        clips: [
+          { clip: 'Walk', at: 1 },
+          { clip: 'Run', at: 4 },
+        ],
+      },
+    };
+    f.transitions.push({ from: 'idle', to: 'move', conditions: [{ input: 'on' }] });
+    f.transitions.push({ from: 'move', to: 'idle', conditions: [{ input: 'on', value: false }] });
+    expect(checkFile(f, ['Idle', 'Walk', 'Run']).filter((i) => i.state === 'move')).toEqual([]);
+    expect(blendText(f.states.move.blend!)).toBe('一維混合：Walk、Run');
+    expect(stateClips(f.states.move)).toEqual(['Walk', 'Run']);
+    expect(inputUsage(f, 'speed').states).toEqual(['move']);
+    // 沒用到的輸入不包含混合用的
+    expect(checkFile(f, null).some((i) => i.input === 'speed')).toBe(false);
+
+    renameInput(f, 'speed', 'velocity');
+    expect(f.states.move.blend!.input).toBe('velocity');
+    const msgs = (clips: string[] | null) =>
+      checkFile(f, clips)
+        .filter((i) => i.state === 'move')
+        .map((i) => `${i.level}:${i.message}`);
+    f.states.move.blend!.clips.push({ clip: 'Jog', at: 4 });
+    expect(msgs(['Walk', 'Run'])).toEqual(['warn:預覽的模型裡沒有片段「Jog」', 'error:兩個片段在同一個位置（4）']);
+    deleteInput(f, 'velocity');
+    expect(f.states.move.blend!.input).toBe('');
+    f.states.move.blend!.clips = [{ clip: 'Walk', at: 1 }];
+    f.states.move.blend!.inputY = 'on';
+    expect(msgs(null)).toEqual([
+      'error:混合還沒選橫軸輸入',
+      'error:混合的縱軸輸入「on」不是數字（number）輸入',
+      'warn:混合只有一個片段，不會混合',
+      'error:「Walk」的位置要是 [x, y]',
+    ]);
+    expect(blendText(f.states.move.blend!)).toBe('二維混合：Walk');
+    f.states.move.clip = 'Walk';
+    expect(msgs(null)).toContain('error:片段和混合只能有一個');
   });
 });

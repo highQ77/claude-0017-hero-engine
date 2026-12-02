@@ -13,9 +13,11 @@
  */
 import {
   ANIMATION_CONDITION_OPS,
+  type AnimationBlendDef,
   type AnimationConditionDef,
   type AnimationConditionOp,
   type AnimationInputType,
+  type AnimationStateDef,
   type AnimationTransitionDef,
 } from '../../animation/StateMachine';
 import { type AnimEventsFile, type AnimationEventDef, stringifyAnimEventsFile } from '../../animation/eventsFile';
@@ -66,10 +68,12 @@ import {
   renameInput,
   renameState,
   setInputType,
+  stateClips,
   transitionText,
   uniqueName,
   usageCode,
 } from './model';
+import { BlendView } from './blendView';
 import { AnimPreview } from './preview';
 import { TimelineView } from './timeline';
 
@@ -253,7 +257,7 @@ function setPos(name: string, x: number, y: number): void {
 function addState(pos?: [number, number]): void {
   const name = uniqueName('state', Object.keys(file.states));
   // 預設用模型裡還沒用到的第一個片段
-  const usedClips = new Set(Object.values(file.states).map((s) => s.clip));
+  const usedClips = new Set(Object.values(file.states).flatMap(stateClips));
   const clip = clips?.find((c) => !usedClips.has(c)) ?? clips?.[0] ?? '';
   const stateName =
     clip && !file.states[clip.toLowerCase()] && !checkAnimSMName(clip.toLowerCase()) ? clip.toLowerCase() : name;
@@ -504,6 +508,7 @@ const props = $('props');
 
 function renderProps(): void {
   props.replaceChildren();
+  blendView = null;
   const sel = selection;
   if (mode === 'events') {
     if (sel?.kind === 'event') renderEventProps(sel.clip, sel.index);
@@ -582,15 +587,33 @@ function renderStateProps(name: string): void {
     ),
   );
 
-  // 片段：模型裡的片段清單；檔案裡的片段不在清單裡時也列出來
-  const options: [string, string][] = (clips ?? []).map((c) => [c, c]);
-  if (s.clip && !options.some(([c]) => c === s.clip)) options.unshift([s.clip, `${s.clip}（模型裡沒有）`]);
-  if (!s.clip) options.unshift(['', '（選擇片段）']);
-  const clipField = clips
-    ? selectInput(options, s.clip, (v) => change(() => void (s.clip = v)))
-    : textInput(s.clip, (v) => change(() => void (s.clip = v.trim())));
-  props.append(row('片段', '播放模型裡的哪個動畫片段（在 Blender 做好、匯出成 glb）', clipField));
-  if (!clips) props.append(h('div', 'p-hint', '選了預覽的模型之後可以從清單選片段'));
+  const kind = !s.blend ? 'clip' : s.blend.inputY !== undefined ? '2d' : '1d';
+  props.append(
+    row(
+      '動作',
+      '單一片段；一維混合：依一個數字輸入混合好幾個片段（走路到跑步依速度）；二維混合：依兩個數字輸入（八方向移動）',
+      selectInput(
+        [
+          ['clip', '單一片段'],
+          ['1d', '一維混合（一個輸入）'],
+          ['2d', '二維混合（兩個輸入）'],
+        ],
+        kind,
+        (v) => change(() => setStateKind(s, v as 'clip' | '1d' | '2d')),
+      ),
+    ),
+  );
+  if (s.blend) renderBlendSection(name, s.blend);
+  else {
+    props.append(
+      row(
+        '片段',
+        '播放模型裡的哪個動畫片段（在 Blender 做好、匯出成 glb）',
+        clipField(s.clip ?? '', (v) => change(() => void (s.clip = v))),
+      ),
+    );
+    if (!clips) props.append(h('div', 'p-hint', '選了預覽的模型之後可以從清單選片段'));
+  }
   props.append(
     row(
       '循環',
@@ -684,6 +707,168 @@ function renderStateProps(name: string): void {
     ),
   );
   props.append(inc);
+}
+
+/** 選片段的欄位：模型裡的片段清單；檔案裡的片段不在清單裡時也列出來；還沒有模型時是文字欄位 */
+function clipField(value: string, onChange: (v: string) => void): HTMLElement {
+  if (!clips) return textInput(value, (v) => onChange(v.trim()));
+  const options: [string, string][] = clips.map((c) => [c, c]);
+  if (value && !options.some(([c]) => c === value)) options.unshift([value, `${value}（模型裡沒有）`]);
+  if (!value) options.unshift(['', '（選擇片段）']);
+  return selectInput(options, value, onChange);
+}
+
+/** 第 n 個數字輸入（沒有時空字串） */
+const numberInputName = (n: number) => Object.entries(file.inputs).filter(([, d]) => d.type === 'number')[n]?.[0] ?? '';
+
+/** 換狀態的動作種類：單一片段、一維混合、二維混合（片段與位置盡量保留） */
+function setStateKind(s: AnimationStateDef, kind: 'clip' | '1d' | '2d'): void {
+  const b = s.blend;
+  if (kind === 'clip') {
+    if (!b) return;
+    s.clip = b.clips[0]?.clip ?? clips?.[0] ?? '';
+    delete s.blend;
+    return;
+  }
+  if (!b) {
+    const clip = s.clip || clips?.[0] || '';
+    delete s.clip;
+    s.blend =
+      kind === '1d'
+        ? { input: numberInputName(0), clips: [{ clip, at: 0 }] }
+        : { input: numberInputName(0), inputY: numberInputName(1), clips: [{ clip, at: [0, 0] }] };
+    return;
+  }
+  if (kind === '2d' && b.inputY === undefined) {
+    b.inputY = numberInputName(1) === b.input ? numberInputName(0) : numberInputName(1);
+    b.clips = b.clips.map((c) => ({ clip: c.clip, at: [typeof c.at === 'number' ? c.at : 0, 0] }));
+  } else if (kind === '1d' && b.inputY !== undefined) {
+    delete b.inputY;
+    b.clips = b.clips.map((c) => ({ clip: c.clip, at: Array.isArray(c.at) ? c.at[0] : c.at }));
+  }
+}
+
+/** 目前屬性面板上的混合圖（預覽時每幀更新紅點） */
+let blendView: { name: string; view: BlendView } | null = null;
+
+function renderBlendSection(name: string, b: AnimationBlendDef): void {
+  const twoD = b.inputY !== undefined;
+  const numberInputs = Object.entries(file.inputs).filter(([, d]) => d.type === 'number');
+  const axisSelect = (value: string, onChange: (v: string) => void) =>
+    selectInput(
+      [
+        ['', numberInputs.length ? '（選擇數字輸入）' : '（還沒有數字輸入）'],
+        ...numberInputs.map(([k]): [string, string] => [k, k]),
+        ...(value && !numberInputs.some(([k]) => k === value)
+          ? [[value, `${value}（不是數字輸入）`] as [string, string]]
+          : []),
+      ],
+      value,
+      onChange,
+    );
+  const sec = section(twoD ? '二維混合' : '一維混合');
+  sec.append(
+    h(
+      'div',
+      'p-desc',
+      twoD
+        ? '依兩個數字輸入的值，混合最接近的幾個片段（例如 [0, 1] 往前、[1, 0] 往右、[0, 0] 待機）。'
+        : '依數字輸入的值，混合位置最接近的兩個片段（例如速度 0 待機、1.5 走路、4 跑步）。',
+    ),
+    row(
+      twoD ? '橫軸' : '輸入',
+      '數字（number）輸入；在左邊新增',
+      axisSelect(b.input, (v) => change(() => void (b.input = v))),
+    ),
+  );
+  if (twoD)
+    sec.append(
+      row(
+        '縱軸',
+        '數字（number）輸入',
+        axisSelect(b.inputY ?? '', (v) => change(() => void (b.inputY = v))),
+      ),
+    );
+
+  const view = new BlendView({
+    move: (index, at) =>
+      change(() => {
+        const c = b.clips[index];
+        if (c) c.at = at;
+      }),
+    setInput: (x, y) => {
+      if (b.input) preview.setInput(b.input, x);
+      if (y !== null && b.inputY) preview.setInput(b.inputY, y);
+    },
+  });
+  view.render(b);
+  blendView = { name, view };
+  sec.append(view.el);
+
+  const list = h('div', 'blend-list');
+  b.clips.forEach((c, i) => {
+    const r = h('div', `blend-row${twoD ? ' two' : ''}`);
+    const pos = twoD
+      ? (['x', 'y'] as const).map((_, k) =>
+          numberInput(
+            Array.isArray(c.at) ? c.at[k] : 0,
+            (v) =>
+              change(() => {
+                const at: [number, number] = Array.isArray(c.at) ? [c.at[0], c.at[1]] : [0, 0];
+                at[k] = v;
+                c.at = at;
+              }),
+            { step: 0.1 },
+          ),
+        )
+      : [numberInput(typeof c.at === 'number' ? c.at : 0, (v) => change(() => void (c.at = v)), { step: 0.1 })];
+    const del = button('✕', () => change(() => void b.clips.splice(i, 1)), 'ghost', '從混合拿掉');
+    r.append(
+      clipField(c.clip, (v) => change(() => void (c.clip = v))),
+      ...pos,
+      del,
+    );
+    list.append(r);
+  });
+  const head2 = h('div', `blend-row head${twoD ? ' two' : ''}`);
+  head2.append(
+    h('span', '', '片段'),
+    ...(twoD ? [h('span', '', 'x'), h('span', '', 'y')] : [h('span', '', '位置')]),
+    h('span'),
+  );
+  sec.append(head2, list);
+  sec.append(
+    button(
+      '＋ 片段',
+      () =>
+        change(() => {
+          const used = new Set(b.clips.map((c) => c.clip));
+          const clip = clips?.find((n) => !used.has(n)) ?? clips?.[0] ?? '';
+          if (twoD) {
+            // 放在還沒用到的方向
+            const dirs: [number, number][] = [
+              [0, 0],
+              [0, 1],
+              [1, 0],
+              [-1, 0],
+              [0, -1],
+              [1, 1],
+              [-1, 1],
+              [1, -1],
+              [-1, -1],
+            ];
+            const taken = new Set(b.clips.map((c) => String(c.at)));
+            b.clips.push({ clip, at: dirs.find((d) => !taken.has(String(d))) ?? [0, 2] });
+          } else {
+            const xs = b.clips.map((c) => (typeof c.at === 'number' ? c.at : 0));
+            b.clips.push({ clip, at: xs.length ? Math.max(...xs) + 1 : 0 });
+          }
+        }),
+      'ghost',
+      '加一個片段到混合',
+    ),
+  );
+  props.append(sec);
 }
 
 function renameStateTo(from: string, to: string): void {
@@ -1533,6 +1718,13 @@ preview.onFrame = ({ state, clip, time, duration, progress, params, speed }) => 
     return;
   }
   graph.setLive(state, fired, progress);
+  if (blendView) {
+    const b = file.states[blendView.name]?.blend;
+    if (b) {
+      const v = (k: string | undefined) => (k ? (params[k] as number | undefined) : undefined);
+      blendView.view.setLive(v(b.input) ?? 0, b.inputY !== undefined ? (v(b.inputY) ?? 0) : undefined);
+    }
+  }
   liveState.textContent = state ? `● ${state}  ×${speed.toFixed(2)}` : '';
   const key = JSON.stringify(params);
   if (key !== lastParams) {

@@ -96,6 +96,39 @@ engine.start();
 <h2>模型動畫</h2>
 <p>載入的 glTF 模型若有動畫，加上 <code>Animator</code> 元件後用 <code>play.animation(world.require(實體, Animator), '動畫名稱', { loop: true })</code> 播放。</p>
 <p>動作很多時用 <code>AnimationStateMachine</code>（動畫狀態機）：定義狀態（播哪個片段）與轉換（什麼條件下換到另一個狀態，例如 <code>speed &gt; 2.5</code> 時走路 → 跑步），遊戲程式只要用 <code>play.setInput(狀態機, '輸入', 值)</code>、<code>play.fireTrigger(狀態機, '觸發')</code> 設定輸入。狀態機最方便的做法是用<a href="#/anim-editor">動畫編輯器</a>邊看邊做，存成 <code>public/anims/名稱.animsm.json</code>，場景檔寫 <code>&lt;AnimationStateMachine src="anims/名稱.animsm.json"/&gt;</code>（程式裡用 <code>loadAnimationStateMachine</code> 讀也可以）。也可以直接在程式裡寫定義；舊的寫法（<code>when</code> 函式條件、<code>trigger</code>、<code>onFinish</code>、<code>play.trigger</code>）照樣可以用。換狀態時會發出 <code>AnimationStateChanged</code> 事件。</p>
+<h3>混合樹</h3>
+<p>狀態可以用 <code>blend</code> 代替 <code>clip</code>，依數字輸入同時播好幾個片段：一維混合（走路到跑步依速度）只有 <code>input</code>，二維混合（八方向移動）再加 <code>inputY</code>。混合中的片段共用播放進度，長度不同時調整速度讓腳步對齊；權重每幀跟著輸入變。在<a href="#/anim-editor">動畫編輯器</a>的狀態屬性選「動作：一維混合／二維混合」最方便。</p>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="走路到跑步的一維混合">
+import { AnimationStateMachine, play } from '@engine/animation';
+import type { Entity } from '@engine/ecs';
+import { world } from './engine';
+
+declare const soldier: Entity;
+
+world.add(soldier, AnimationStateMachine, {
+  definition: {
+    initial: 'move',
+    inputs: { speed: { type: 'number' } },
+    states: {
+      move: {
+        blend: {
+          input: 'speed',
+          clips: [
+            { clip: 'Idle', at: 0 },
+            { clip: 'Walk', at: 1.5 },
+            { clip: 'Run', at: 4 },
+          ],
+        },
+      },
+    },
+    transitions: [],
+  },
+});
+// 每幀依移動速度設定：2 的時候約 80% 走路、20% 跑步
+play.setInput(world.get(soldier, AnimationStateMachine)!, 'speed', 2);
+</script>
+<p>不用狀態機時也可以直接混合：<code>play.animation(animator, 'move', { blend: { Walk: 0.7, Run: 0.3 } })</code>，之後改 <code>animator.blend</code> 的權重（不會重新開始）。混合時動畫事件只從權重最大的片段觸發。</p>
+
 <h3>動畫事件</h3>
 <p>片段播到某個時間點時通知遊戲：腳步聲、攻擊打中的那一格、揮刀的特效。glTF 沒有動畫事件，所以用<a href="#/anim-editor">動畫編輯器</a>的「事件」模式標，存成 <code>public/anims/名稱.animev.json</code>，場景檔寫 <code>&lt;Animator events="anims/名稱.animev.json"/&gt;</code>；也可以在程式裡直接給 <code>Animator.with({ clipEvents: { Walk: [{ time: 0.1, name: 'step' }] } })</code>。</p>
 <ul>

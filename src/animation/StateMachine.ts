@@ -45,10 +45,35 @@ export interface AnimationConditionDef {
   value?: boolean | number;
 }
 
+/** 混合樹裡的一個片段：在輸入的哪個位置是這個片段 */
+export interface AnimationBlendClipDef {
+  /** 片段名稱 */
+  clip: string;
+  /** 位置：一維混合是數字（例如速度 0、1.5、4），二維混合是 [x, y]（例如 [0, 1] 往前、[1, 0] 往右） */
+  at: number | [number, number];
+}
+
+/**
+ * 混合樹：依輸入的值同時播好幾個片段、調整權重（走路到跑步依速度、八方向移動）。
+ * - 一維：只有 input；相鄰兩個片段線性內插，超出兩端用最近的片段
+ * - 二維：有 inputY；用 gradient band（freeform cartesian）算權重，輸入剛好在片段的位置時只播那個片段
+ * 混合中的片段共用播放進度，長度不同時調整速度對齊（腳步一致）。
+ */
+export interface AnimationBlendDef {
+  /** 橫軸（一維時唯一的軸）的 number 輸入 */
+  input: string;
+  /** 縱軸的 number 輸入（有的話是二維混合） */
+  inputY?: string;
+  /** 片段與位置（至少一個） */
+  clips: AnimationBlendClipDef[];
+}
+
 /** 動畫狀態：播放哪個動畫、怎麼播 */
 export interface AnimationStateDef {
-  /** 播放的片段名稱 */
-  clip: string;
+  /** 播放的片段名稱（用 blend 時不用） */
+  clip?: string;
+  /** 混合樹：依輸入混合好幾個片段（和 clip 擇一） */
+  blend?: AnimationBlendDef;
   /** 預設 true */
   loop?: boolean;
   /** 播放速度（1 為原速） */
@@ -224,6 +249,9 @@ export function checkAnimationStateMachine(def: AnimationStateMachineDef): strin
   for (const [name, state] of Object.entries(def.states)) {
     if (state.speedInput && inputs && inputs[state.speedInput]?.type !== 'number')
       errors.push(`狀態「${name}」的速度輸入「${state.speedInput}」不是 number 輸入`);
+    if (state.blend && state.clip) errors.push(`狀態「${name}」的 clip 和 blend 只能有一個`);
+    else if (!state.blend && !state.clip) errors.push(`狀態「${name}」沒有片段`);
+    if (state.blend) errors.push(...checkBlend(`狀態「${name}」的混合`, state.blend, inputs));
   }
   def.transitions.forEach((t, i) => {
     const at = `第 ${i + 1} 個轉換（${t.from} → ${t.to}）`;
@@ -243,6 +271,132 @@ export function checkAnimationStateMachine(def: AnimationStateMachineDef): strin
     }
   });
   return errors;
+}
+
+function checkBlend(
+  where: string,
+  blend: AnimationBlendDef,
+  inputs: Record<string, AnimationInputDef> | undefined,
+): string[] {
+  const errors: string[] = [];
+  const twoD = blend.inputY !== undefined;
+  for (const axis of twoD ? [blend.input, blend.inputY!] : [blend.input]) {
+    if (!axis) errors.push(`${where}沒有選輸入`);
+    else if (inputs && inputs[axis]?.type !== 'number') errors.push(`${where}的輸入「${axis}」不是 number 輸入`);
+  }
+  if (!blend.clips.length) errors.push(`${where}至少要有一個片段`);
+  const seen = new Set<string>();
+  for (const c of blend.clips) {
+    if (!c.clip) errors.push(`${where}有片段沒有名稱`);
+    const ok = twoD
+      ? Array.isArray(c.at) && c.at.length === 2 && c.at.every(Number.isFinite)
+      : typeof c.at === 'number' && Number.isFinite(c.at);
+    if (!ok) {
+      errors.push(`${where}的「${c.clip}」位置要是${twoD ? ' [x, y]' : '數字'}`);
+      continue;
+    }
+    const key = String(c.at);
+    if (seen.has(key)) errors.push(`${where}有兩個片段在同一個位置（${twoD ? `[${key}]` : key}）`);
+    seen.add(key);
+  }
+  return errors;
+}
+
+/**
+ * 混合樹的權重：片段名稱 → 權重（加起來是 1）。編輯器也用它畫目前的權重。
+ * @param blend 混合樹
+ * @param x 橫軸輸入的值
+ * @param y 縱軸輸入的值（一維時不用）
+ */
+export function blendWeights(blend: AnimationBlendDef, x: number, y = 0): Record<string, number> {
+  const out: Record<string, number> = {};
+  const clips = blend.clips;
+  for (const c of clips) out[c.clip] = 0;
+  if (!clips.length) return out;
+  if (blend.inputY === undefined) {
+    const pts = clips
+      .filter((c) => typeof c.at === 'number')
+      .map((c) => ({ clip: c.clip, at: c.at as number }))
+      .sort((a, b) => a.at - b.at);
+    if (!pts.length) return out;
+    if (x <= pts[0].at) out[pts[0].clip] = 1;
+    else if (x >= pts[pts.length - 1].at) out[pts[pts.length - 1].clip] = 1;
+    else {
+      const i = pts.findIndex((p) => p.at > x);
+      const a = pts[i - 1];
+      const b = pts[i];
+      const f = (x - a.at) / (b.at - a.at);
+      out[a.clip] += 1 - f;
+      out[b.clip] += f;
+    }
+    return out;
+  }
+  // 二維：gradient band（每個片段的影響 = 和其他每個片段比較時，輸入離它多近的最小值）
+  const pts = clips.filter((c) => Array.isArray(c.at)).map((c) => ({ clip: c.clip, p: c.at as [number, number] }));
+  if (pts.length === 1) {
+    out[pts[0].clip] = 1;
+    return out;
+  }
+  const ws = pts.map((pi, i) => {
+    let w = Number.POSITIVE_INFINITY;
+    const ix = x - pi.p[0];
+    const iy = y - pi.p[1];
+    for (let j = 0; j < pts.length; j++) {
+      if (j === i) continue;
+      const dx = pts[j].p[0] - pi.p[0];
+      const dy = pts[j].p[1] - pi.p[1];
+      const len2 = dx * dx + dy * dy;
+      if (len2 === 0) continue;
+      w = Math.min(w, 1 - (ix * dx + iy * dy) / len2);
+    }
+    return Math.max(0, Number.isFinite(w) ? w : 0);
+  });
+  const sum = ws.reduce((a, b) => a + b, 0);
+  if (sum <= 0) {
+    // 不會發生（gradient band 至少有一個正的）；保險起見用最近的片段
+    let best = 0;
+    let bd = Number.POSITIVE_INFINITY;
+    pts.forEach((pt, i) => {
+      const d = (x - pt.p[0]) ** 2 + (y - pt.p[1]) ** 2;
+      if (d < bd) {
+        bd = d;
+        best = i;
+      }
+    });
+    out[pts[best].clip] = 1;
+    return out;
+  }
+  pts.forEach((pt, i) => {
+    out[pt.clip] += ws[i] / sum;
+  });
+  return out;
+}
+
+/** number 輸入的目前值（沒有設定時用預設值） */
+function numberParam(sm: AnimationStateMachineData, def: AnimationStateMachineDef, name: string): number {
+  const input = def.inputs?.[name];
+  return Number(sm.params[name] ?? (input ? inputDefault(input) : 0) ?? 0) || 0;
+}
+
+/** 狀態目前的混合權重（不是混合時 undefined） */
+function stateBlend(
+  sm: AnimationStateMachineData,
+  def: AnimationStateMachineDef,
+  state: AnimationStateDef,
+): Record<string, number> | undefined {
+  const b = state.blend;
+  if (!b) return undefined;
+  return blendWeights(b, numberParam(sm, def, b.input), b.inputY !== undefined ? numberParam(sm, def, b.inputY) : 0);
+}
+
+/** 狀態在 Animator 上的名稱（Animator.play、current）：混合時是狀態名稱，否則是片段名稱 */
+function motionName(name: string, state: AnimationStateDef): string {
+  return state.blend ? name : (state.clip ?? '');
+}
+
+/** 狀態用到的所有片段 */
+function stateClips(state: AnimationStateDef): string[] {
+  return state.blend ? state.blend.clips.map((c) => c.clip) : state.clip ? [state.clip] : [];
 }
 
 const validated = new WeakSet<AnimationStateMachineDef>();
@@ -288,8 +442,13 @@ function testCondition(
 }
 
 /** 目前狀態的片段播到的比例（離開時間用；循環時會超過 1） */
-function progress(sm: AnimationStateMachineData, animator: AnimatorData, state: AnimationStateDef): number {
-  if (animator.current !== state.clip || !(animator.duration > 0)) return 0;
+function progress(
+  sm: AnimationStateMachineData,
+  animator: AnimatorData,
+  name: string,
+  state: AnimationStateDef,
+): number {
+  if (animator.current !== motionName(name, state) || !(animator.duration > 0)) return 0;
   return sm.time / animator.duration;
 }
 
@@ -319,7 +478,7 @@ function checkClips(
   if (seen.has(clips)) return;
   seen.add(clips);
   const names = new Set(clips.map((c) => c.name));
-  const missing = [...new Set(Object.values(def.states).map((s) => s.clip))].filter((c) => !names.has(c));
+  const missing = [...new Set(Object.values(def.states).flatMap(stateClips))].filter((c) => !names.has(c));
   if (missing.length)
     log.warn(
       `動畫狀態機${sm.src ? ` ${sm.src}` : ''}：模型裡沒有片段 ${missing.map((c) => `「${c}」`).join('、')}，可用的有：${[...names].join('、')}`,
@@ -344,7 +503,12 @@ export function updateStateMachines(world: World, delta = 0): void {
       const before = prevDef.states[sm.state];
       const now = def.states[sm.state];
       if (JSON.stringify(before) !== JSON.stringify(now))
-        playAnimation(animator, now.clip, { loop: now.loop ?? true, speed: stateSpeed(sm, def, now), fade: now.fade });
+        playAnimation(animator, motionName(sm.state, now), {
+          loop: now.loop ?? true,
+          speed: stateSpeed(sm, def, now),
+          fade: now.fade,
+          blend: stateBlend(sm, def, now),
+        });
     }
     /** 片段時間照實際播放速度累加（和 Animator 這一幀前進的一樣多） */
     const advance = () => {
@@ -358,11 +522,12 @@ export function updateStateMachines(world: World, delta = 0): void {
       sm.previous = from;
       sm.state = name;
       sm.time = 0;
-      playAnimation(animator, state.clip, {
+      playAnimation(animator, motionName(name, state), {
         loop: state.loop ?? true,
         speed: stateSpeed(sm, def, state),
         fade: fade ?? state.fade ?? animator.fade,
         restart: true, // 進入狀態一律從頭播放（例如連續攻擊）
+        blend: stateBlend(sm, def, state),
       });
       world.events.emit(AnimationStateChanged, { entity, from, to: name, transition });
     };
@@ -377,6 +542,8 @@ export function updateStateMachines(world: World, delta = 0): void {
       const current = def.states[sm.state];
       // 速度輸入每幀更新；先算這一幀播到哪裡，再判斷離開時間
       if (current.speedInput) animator.speed = stateSpeed(sm, def, current);
+      // 混合的權重每幀依輸入更新
+      if (current.blend) animator.blend = stateBlend(sm, def, current)!;
       advance();
       for (const [index, t] of def.transitions.entries()) {
         if (t.from !== '*' && t.from !== sm.state) continue;
@@ -386,8 +553,9 @@ export function updateStateMachines(world: World, delta = 0): void {
         if (t.from === '*' && t.to === sm.state && !triggers.length && !t.allowSelf) continue;
         if (t.trigger && !sm.triggers.has(t.trigger)) continue;
         // 剛進入的狀態，Animator 還沒更新 → 不能用上一個片段的 finished 判斷
-        if (t.onFinish && !(animator.finished && animator.current === current.clip)) continue;
-        if (t.exitTime !== undefined && t.exitTime !== null && progress(sm, animator, current) < t.exitTime) continue;
+        if (t.onFinish && !(animator.finished && animator.current === motionName(sm.state, current))) continue;
+        if (t.exitTime !== undefined && t.exitTime !== null && progress(sm, animator, sm.state, current) < t.exitTime)
+          continue;
         if (t.conditions && !t.conditions.every((c) => testCondition(def, sm, c))) continue;
         if (t.when && !t.when(sm.params)) continue;
         for (const name of triggers) sm.triggers.delete(name);
