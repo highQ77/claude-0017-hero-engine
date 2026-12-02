@@ -8,7 +8,7 @@ import type { ComponentType } from '../../ecs';
 import { Transform } from '../../scene';
 import { Camera, CameraLayers, CameraViewport, Light, RenderLayer } from '../../render';
 import { Model } from '../../assets';
-import { Animator } from '../../animation';
+import { AnimationStateMachine, Animator } from '../../animation';
 import { Collider, RigidBody } from '../../physics/components';
 import { ParticleEmitter, ParticleFx } from '../../particles';
 import { AudioSource } from '../../audio';
@@ -31,7 +31,7 @@ export type FieldKind =
   | 'duration';
 
 /** 文字欄位的建議清單：模型網址、音效網址、模型裡的動畫片段、粒子特效檔、行為樹檔案 */
-export type SuggestKind = 'models' | 'sounds' | 'clips' | 'particles' | 'behaviors';
+export type SuggestKind = 'models' | 'sounds' | 'clips' | 'particles' | 'behaviors' | 'anims';
 
 export interface FieldDef {
   key: string;
@@ -203,6 +203,21 @@ export const SCHEMAS: readonly ComponentSchema[] = [
       { key: 'speed', label: '速度', kind: 'number', step: 0.05 },
       { key: 'fade', label: '淡入淡出', kind: 'number', step: 0.05, min: 0, hint: '切換片段時的秒數' },
       { key: 'paused', label: '暫停', kind: 'bool' },
+    ],
+  },
+  {
+    name: 'AnimationStateMachine',
+    label: '動畫狀態機',
+    type: AnimationStateMachine,
+    fields: [
+      {
+        key: 'src',
+        label: '檔案',
+        kind: 'text',
+        suggest: 'anims',
+        placeholder: 'anims/soldier.animsm.json',
+        hint: '動畫編輯器（/anim-editor）存的檔案，相對於專案的 public/；決定什麼時候播哪個動畫（需要模型與動畫元件）',
+      },
     ],
   },
   {
@@ -662,6 +677,7 @@ export const NEW_COMPONENT: Record<string, unknown> = {
   RigidBody: {},
   Collider: {},
   Animator: {},
+  AnimationStateMachine: {},
   ParticleEmitter: {},
   ParticleFx: {},
   Brain: {},

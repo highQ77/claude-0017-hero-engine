@@ -35,7 +35,7 @@ const SCENE_FILE = /\.(?:xml|json)$/;
 const VALID_FOLDER = new RegExp(`^${SEGMENT}$`);
 /** 素材面板列出的檔案：模型、貼圖、音效 */
 const ASSET_FILE =
-  /\.(glb|gltf|fbx|obj|png|jpe?g|webp|ktx2|hdr|exr|mp3|ogg|wav|m4a|shader\.json|particle\.json|bt\.json)$/i;
+  /\.(glb|gltf|fbx|obj|png|jpe?g|webp|ktx2|hdr|exr|mp3|ogg|wav|m4a|shader\.json|particle\.json|bt\.json|animsm\.json)$/i;
 const MAX_SIZE = 8 * 1024 * 1024;
 
 export function sceneFilesPlugin(): Plugin {

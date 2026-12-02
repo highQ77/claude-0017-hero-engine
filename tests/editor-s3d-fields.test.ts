@@ -11,7 +11,7 @@ import { SCHEMAS, defaultOf, schemaOf, toFileValue, withDefaults } from '../src/
 import { cameraCodec, lightCodec } from '../src/render';
 import { transformCodec } from '../src/scene';
 import { modelCodec } from '../src/assets';
-import { animatorCodec } from '../src/animation';
+import { animationStateMachineCodec, animatorCodec } from '../src/animation';
 import { colliderCodec, rigidBodyCodec } from '../src/physics/sceneCodecs';
 import { particleFxCodec } from '../src/particles/ParticleFx';
 import { particleEmitterCodec } from '../src/particles';
@@ -74,6 +74,7 @@ describe('3D 場景編輯器：欄位說明', () => {
       Light: lightCodec,
       Model: modelCodec,
       Animator: animatorCodec,
+      AnimationStateMachine: animationStateMachineCodec,
       RigidBody: rigidBodyCodec,
       Collider: colliderCodec,
       ParticleEmitter: particleEmitterCodec,

@@ -17,6 +17,7 @@
  *        Cmd/Ctrl+P 試玩／停止（試玩中 Esc 也可以停止）
  */
 import { Model } from '../../assets';
+import { AnimationStateMachine } from '../../animation';
 import * as THREE from 'three';
 import { Collider, type ColliderShape } from '../../physics';
 import {
@@ -178,7 +179,11 @@ async function saveAssetText(asset: AssetRef, text: string): Promise<void> {
   else refreshView();
 }
 const assets = new AssetPanel($('assets'), (asset) =>
-  asset.kind === 'behavior' ? openBehavior(asset.path) : assetPreview.open(asset),
+  asset.kind === 'behavior'
+    ? openBehavior(asset.path)
+    : asset.kind === 'anim'
+      ? openAnimEditor(asset.path)
+      : assetPreview.open(asset),
 );
 
 /** 用行為樹編輯器打開行為樹檔案（ai/guard.bt.json） */
@@ -186,6 +191,22 @@ function openBehavior(url: string): void {
   const m = /^\/?ai\/([^/]+)\.bt\.json$/.exec(url.trim());
   if (!m) return showStatus('行為樹編輯器只能打開 public/ai/ 裡的 .bt.json', 'warn');
   window.open(`/bt-editor.html?file=${encodeURIComponent(m[1])}`, 'hero-bt-editor');
+}
+/**
+ * 用動畫編輯器打開動畫狀態機檔案（anims/soldier.animsm.json）；給了實體時把它的模型帶過去當預覽
+ * （空字串：打開編輯器新增一個）
+ */
+function openAnimEditor(url: string, id?: string): void {
+  const params = new URLSearchParams();
+  if (url.trim()) {
+    const m = /^\/?anims\/([^/]+)\.animsm\.json$/.exec(url.trim());
+    if (!m) return showStatus('動畫編輯器只能打開 public/anims/ 裡的 .animsm.json', 'warn');
+    params.set('file', m[1]);
+  }
+  const model = id !== undefined ? (entityView(id)?.components?.Model as { url?: string } | undefined)?.url : undefined;
+  if (model) params.set('model', model.replace(/^\.?\//, ''));
+  const q = params.toString();
+  window.open(`/anim-editor.html${q ? `?${q}` : ''}`, 'hero-anim-editor');
 }
 const hierarchy = new HierarchyPanel($('tree'), doc, {
   onSelect: (ids) => select(ids),
@@ -225,6 +246,7 @@ const inspector = new Inspector($('props'), doc, {
     if (kind === 'sounds') return assets.paths('audio');
     if (kind === 'particles') return assets.paths('particle');
     if (kind === 'behaviors') return assets.paths('behavior');
+    if (kind === 'anims') return assets.paths('anim');
     const e = viewport.sync.entityOf(id);
     return (e !== undefined ? viewport.world.get(e, Model)?.animations : undefined)?.map((c) => c.name) ?? [];
   },
@@ -251,6 +273,22 @@ const inspector = new Inspector($('props'), doc, {
   },
   behaviorFile: (src) => behaviorFile(src),
   openBehavior: (src) => openBehavior(src),
+  openAnim: (src, id) => openAnimEditor(src, id),
+  animState: (id) => {
+    const e = viewport.sync.entityOf(id);
+    const sm = e !== undefined ? viewport.world.get(e, AnimationStateMachine) : undefined;
+    if (!sm) return null;
+    const inputs = sm.definition?.inputs ?? {};
+    return {
+      state: sm.state,
+      loaded: sm.definition !== null,
+      inputs: Object.entries(inputs).map(([name, def]) => ({
+        name,
+        type: def.type,
+        value: def.type === 'trigger' ? null : (sm.params[name] ?? null),
+      })),
+    };
+  },
   pickPoints: (onPoint) => viewport.pickPoints(onPoint),
   setMarkers: (groups) => viewport.setMarkers(groups),
 });
@@ -301,6 +339,8 @@ function behaviorFile(src: string): Promise<BTFile | null> {
 }
 if (import.meta.hot)
   import.meta.hot.on('hero:file-changed', (data: { path: string }) => {
+    // 動畫狀態機：引擎自己會重新載入用到它的物件；這裡只更新素材清單（新增、刪除檔案）
+    if (data.path.endsWith('.animsm.json')) return void assets.refresh();
     if (!data.path.endsWith('.bt.json')) return;
     behaviorFiles.delete(data.path);
     assets.refresh();
@@ -654,6 +694,20 @@ function placeAsset(asset: AssetRef, at: { point: number[]; id: string | null } 
           PathFollower: {},
         },
       });
+  } else if (asset.kind === 'anim') {
+    // 拖到有模型的物件上：用這個動畫狀態機（沒有動畫元件時一起加上）
+    const hit = at ? at.id : primary();
+    const has = hit ? entityView(hit)?.components : undefined;
+    if (!hit || !has) return showStatus('把動畫狀態機拖到有模型（Model）的物件上', 'warn');
+    if (!has.Model) return showStatus('這個物件沒有模型（Model）：動畫狀態機要播模型裡的動畫片段', 'warn');
+    doc.commit('加上動畫狀態機', (d) => {
+      if (!has.Animator) writeComponent(d, hit, 'Animator', {});
+      writeComponent(d, hit, 'AnimationStateMachine', {
+        ...((has.AnimationStateMachine as object) ?? {}),
+        src: asset.path,
+      });
+    });
+    select(hit);
   } else if (asset.kind === 'shader') {
     const hit = at ? at.id : primary();
     if (!hit) return showStatus('把節點圖拖到畫面上的物件，或先選一個物件，再按預覽視窗的「套用到選取的物件」', 'warn');

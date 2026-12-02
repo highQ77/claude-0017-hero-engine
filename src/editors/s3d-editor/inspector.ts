@@ -39,6 +39,14 @@ import {
 
 type Json = Record<string, unknown>;
 
+/** 屬性面板顯示的動畫狀態機執行狀態 */
+export interface AnimStateView {
+  state: string | null;
+  /** 檔案載入好了 */
+  loaded: boolean;
+  inputs: { name: string; type: string; value: unknown }[];
+}
+
 /** 屬性面板需要編輯器提供的東西 */
 export interface InspectorHooks {
   /** 實體目前的內容（預製物件內部的實體是展開後、套用覆蓋後的內容） */
@@ -66,6 +74,10 @@ export interface InspectorHooks {
   behaviorFile(src: string): Promise<BTFile | null>;
   /** 用行為樹編輯器打開行為樹檔案 */
   openBehavior(src: string): void;
+  /** 用動畫編輯器打開動畫狀態機檔案（空字串：新增），把這個實體的模型帶過去預覽 */
+  openAnim(src: string, id: string): void;
+  /** 動畫狀態機目前的狀態與輸入的值（畫面上的物件；沒有時是 null） */
+  animState(id: string): AnimStateView | null;
   /** 開始（傳函式）或結束（null）在畫面上點選位置 */
   pickPoints(onPoint: ((point: number[]) => void) | null): void;
   /** 畫面上的位置標記（AI 大腦的巡邏點等） */
@@ -345,6 +357,7 @@ export class Inspector {
     } else if (schema) {
       section = this.schemaSection(id, body, schema, data, change);
       if (name === 'Brain') section = this.brainSection(id, body, data, change, section);
+      if (name === 'AnimationStateMachine') section = this.animSection(id, body, data, section);
     } else section = json();
     this.sections.push(section);
     return box;
@@ -539,6 +552,80 @@ export class Inspector {
         full = withDefaults(schema, given);
         for (const r of rows) r.field.set(full[r.def.key] as never);
         applyWhen();
+        return true;
+      },
+    };
+  }
+
+  /**
+   * 動畫狀態機：在動畫編輯器打開、缺少模型或動畫元件時提示、目前的狀態與輸入的值（唯讀，每 0.2 秒更新）
+   */
+  private animSection(id: string, body: HTMLElement, data: unknown, fields: Section): Section {
+    let given = (data ?? {}) as Json;
+    const tools = h('div', 'insp-actions');
+    const openBtn = h('button', 'small-btn');
+    openBtn.addEventListener('click', () => this.hooks.openAnim(String(given.src ?? ''), id));
+    tools.append(openBtn);
+    const comps = this.hooks.entity(id)?.components ?? {};
+    if (!comps.Animator) {
+      const addAnimator = h('button', 'small-btn', '＋ 動畫元件（Animator）');
+      addAnimator.title = '動畫狀態機透過動畫元件播放模型裡的片段';
+      addAnimator.addEventListener('click', () =>
+        this.doc.commit('加上動畫元件', (d) => writeComponent(d, id, 'Animator', NEW_COMPONENT.Animator)),
+      );
+      tools.append(addAnimator);
+    }
+    body.append(tools);
+    if (!comps.Model) body.append(h('div', 'comp-note', '這個物件沒有模型（Model）：動畫狀態機要播模型裡的動畫片段。'));
+    else if (!comps.Animator)
+      body.append(h('div', 'comp-note', '還需要動畫元件（Animator）才會播放：按上面的按鈕加上。'));
+    const live = h('div', 'anim-live');
+    body.append(live);
+
+    let last = '';
+    const update = () => {
+      const src = String(given.src ?? '');
+      openBtn.textContent = src ? '在動畫編輯器打開' : '在動畫編輯器新增…';
+      openBtn.title = src
+        ? `打開 ${src}（用這個物件的模型預覽）`
+        : '打開動畫編輯器新增一個動畫狀態機（用這個物件的模型預覽），存檔後回來選檔案';
+      const v = src ? this.hooks.animState(id) : null;
+      const key = JSON.stringify([src, v]);
+      if (key === last) return;
+      last = key;
+      live.replaceChildren();
+      if (!src) {
+        live.append(h('div', 'comp-note', '選一個動畫狀態機檔案（素材面板的「動畫狀態機」也可以直接拖到物件上）。'));
+        return;
+      }
+      if (!v?.loaded) {
+        live.append(h('div', 'comp-note', `讀取 ${src}…（讀不到時請看主控台的警告）`));
+        return;
+      }
+      live.append(row('目前狀態', h('code', 'insp-id', v.state ?? '（還沒開始）'), '執行中的狀態（唯讀）'));
+      for (const input of v.inputs) {
+        const text =
+          input.type === 'trigger'
+            ? '觸發'
+            : typeof input.value === 'number'
+              ? String(Math.round(input.value * 1000) / 1000)
+              : String(input.value);
+        live.append(
+          row(input.name, h('code', 'insp-id', text), `輸入（${input.type}）：遊戲程式用 play.setInput 設定`),
+        );
+      }
+    };
+    update();
+    const timer = window.setInterval(() => {
+      if (!body.isConnected) return window.clearInterval(timer);
+      update();
+    }, 200);
+    return {
+      name: fields.name,
+      update: (d) => {
+        given = (d ?? {}) as Json;
+        if (!fields.update(d)) return false;
+        update();
         return true;
       },
     };
