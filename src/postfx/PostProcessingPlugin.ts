@@ -245,6 +245,24 @@ const MAX_CACHED_CHAINS = 6;
 /** 放到一旁、預先編譯時的解析度（只是為了編譯著色器、縮小緩衝區） */
 const TINY_SCALE = 0.1;
 
+/**
+ * 接下來新建的繪製管線改在背景編譯（three.js 的 compileAsync 用的方式：WebGPU 的 createRenderPipelineAsync、
+ * WebGL2 的 KHR_parallel_shader_compile），還沒編譯好的物件這次先不畫。回傳還原的函式。
+ * three.js 沒有公開這個開關，這裡包住內部的 _pipelines.getForRender；找不到時維持同步編譯
+ */
+function compileInBackground(renderer: WebGPURenderer, pending: Promise<void>[]): () => void {
+  type GetForRender = (renderObject: unknown, promises?: Promise<void>[] | null) => unknown;
+  const pipelines = (renderer as unknown as { _pipelines?: { getForRender?: GetForRender } })._pipelines;
+  const original = pipelines?.getForRender;
+  if (!pipelines || typeof original !== 'function') return () => {};
+  const own = Object.hasOwn(pipelines, 'getForRender');
+  pipelines.getForRender = (renderObject, promises) => original.call(pipelines, renderObject, promises ?? pending);
+  return () => {
+    if (own) pipelines.getForRender = original;
+    else delete pipelines.getForRender;
+  };
+}
+
 /** 合併設定：每一組效果的欄位各自合併 */
 function mergeSettings(base: PostFxSettings, settings: DeepPartial<PostFxSettings>): PostFxSettings {
   return {
@@ -294,6 +312,10 @@ export class PostProcessingPlugin implements Plugin {
   private readonly cache = new Map<string, Chain>();
   /** 等著預先建立的效果組合（每幀在繪製時處理一個） */
   private readonly prewarmQueue: { variant: DeepPartial<PostFxSettings>; done: () => void }[] = [];
+  /** 放到一旁、等這一幀畫完再縮小緩衝區的管線（見 renderTiny） */
+  private readonly pendingTiny = new Set<Chain>();
+  /** 預先建立的著色器還在背景編譯（編譯完才做下一個） */
+  private compiling = false;
   private readonly custom: { pass: PostFxPass; stage: PassStage; id: number }[] = [];
   private nextId = 1;
   private offResize: (() => void) | null = null;
@@ -414,15 +436,22 @@ export class PostProcessingPlugin implements Plugin {
     const s = this.settings;
     renderer.toneMapping = TONE_MAPPING[s.toneMapping];
     renderer.toneMappingExposure = s.exposure;
-    // 預先建立（每幀一個）：畫到和這一幀相同的地方（畫布），接著這一幀的繪製會整個蓋掉
-    const job = this.prewarmQueue.shift();
-    if (job) {
-      try {
-        this.prewarmOne(job.variant, scene, camera, overlay);
-      } finally {
-        job.done();
-      }
+    try {
+      return this.drawFrame(scene, camera, overlay);
+    } finally {
+      // 這一幀畫完之後才做：預先建立（每幀一個）、縮小放到一旁的管線
+      this.afterFrame(scene, camera, overlay);
     }
+  }
+
+  private drawFrame(
+    scene: THREE.Scene,
+    camera: THREE.Camera,
+    overlay: OverlayCompositor | null,
+  ): 'encoded' | 'composited' | undefined {
+    const render = this.render!;
+    const renderer = render.renderer as WebGPURenderer;
+    const s = this.settings;
     const signature = this.signature(camera, overlay);
     if (signature === null) {
       // 沒有任何效果：直接繪製（色調映射由繪製器處理）
@@ -450,6 +479,59 @@ export class PostProcessingPlugin implements Plugin {
     c.pipeline.render();
     // 介面：有 overlay 時已經在管線最後疊上去；沒有時由 RenderPlugin 最後疊上去（不受色調映射、後製影響）
     return overlay ? 'composited' : 'encoded';
+  }
+
+  /**
+   * 這一幀畫完之後：縮小放到一旁的管線、預先建立一個效果組合（每幀一個）。
+   * 這些都要畫到畫布（和實際繪製相同的條件，最後一步的著色器才會共用），
+   * 但只畫在 1 像素的範圍、不清除畫布，所以看不到：
+   * Safari（WebGPU）一幀裡畫布畫了好幾次時，顯示的是第一次畫的內容，
+   * 以前先畫這些（3D 只有 1/10 解析度）再畫這一幀，Safari 會看到一格一格的畫面
+   */
+  private afterFrame(scene: THREE.Scene, camera: THREE.Camera, overlay: OverlayCompositor | null): void {
+    const job = this.compiling ? undefined : this.prewarmQueue.shift();
+    if (!job && this.pendingTiny.size === 0) return;
+    const renderer = this.render!.renderer as WebGPURenderer;
+    const viewport = renderer.getViewport(new THREE.Vector4());
+    const autoClear = renderer.autoClear;
+    renderer.setViewport(0, 0, 1, 1);
+    renderer.autoClear = false;
+    // 這裡新建的著色器都在背景編譯（不卡住畫面；Safari 同步編譯一個組合要很久）
+    const pending: Promise<void>[] = [];
+    const restore = compileInBackground(renderer, pending);
+    /** 有新的著色器在編譯的管線：編譯完再畫一次（有些效果畫過才決定最終的著色器，例如環境光遮蔽） */
+    const again: Chain[] = [];
+    const run = (c: Chain | null, fn: () => void) => {
+      const before = pending.length;
+      fn();
+      if (c && pending.length > before) again.push(c);
+    };
+    try {
+      for (const c of [...this.pendingTiny]) {
+        this.pendingTiny.delete(c);
+        // 還在保留區（沒被釋放、也沒有又被拿出來用）才縮小
+        if (this.cache.get(c.signature) === c) run(c, () => this.renderTiny(c));
+      }
+      if (job) {
+        let chain: Chain | null = null;
+        run(null, () => (chain = this.prewarmOne(job.variant, scene, camera, overlay)));
+        if (chain && pending.length) again.push(chain);
+      }
+    } finally {
+      restore();
+      renderer.setViewport(viewport);
+      renderer.autoClear = autoClear;
+    }
+    if (!pending.length) {
+      job?.done();
+      return;
+    }
+    this.compiling = true;
+    void Promise.all(pending).then(() => {
+      this.compiling = false;
+      for (const c of again) this.pendingTiny.add(c);
+      job?.done();
+    });
   }
 
   /** 實際使用的反鋸齒方式（auto 依像素比決定） */
@@ -655,7 +737,7 @@ export class PostProcessingPlugin implements Plugin {
 
   /** 管線先放到一旁（之後切換回這個組合時直接用）：縮到很小的解析度；保留太多時釋放最久沒用的 */
   private park(c: Chain, shrink = true): void {
-    if (shrink) this.renderTiny(c);
+    if (shrink) this.pendingTiny.add(c); // 這一幀畫完再縮小（afterFrame）
     this.cache.delete(c.signature);
     this.cache.set(c.signature, c);
     while (this.cache.size > MAX_CACHED_CHAINS) {
@@ -711,7 +793,7 @@ export class PostProcessingPlugin implements Plugin {
     scene: THREE.Scene,
     camera: THREE.Camera,
     overlay: OverlayCompositor | null,
-  ): void {
+  ): Chain | null {
     const renderer = this.render!.renderer as WebGPURenderer;
     const self = this as unknown as { settings: PostFxSettings };
     const saved = this.settings;
@@ -719,17 +801,17 @@ export class PostProcessingPlugin implements Plugin {
     self.settings = mergeSettings(saved, variant);
     try {
       const signature = this.signature(camera, overlay);
-      if (signature === null || signature === this.chain?.signature || this.cache.has(signature)) return;
+      if (signature === null || signature === this.chain?.signature || this.cache.has(signature)) return null;
       const chain = this.build(signature, scene, camera, overlay);
       this.update(camera, chain);
       chain.scenePass.setResolutionScale(TINY_SCALE);
       for (const t of chain.sceneTextures) t.setResolutionScale(TINY_SCALE);
       if (chain.ao) chain.ao.resolutionScale = TINY_SCALE;
       renderer.toneMapping = TONE_MAPPING[this.settings.toneMapping];
-      // 畫兩次：有些效果（環境光遮蔽）第一次畫完才決定最終的著色器，第二次才編譯到最後的版本
-      chain.pipeline.render();
+      // 著色器在背景編譯；編譯完 afterFrame 會再畫一次（有些效果第一次畫完才決定最終的著色器）
       chain.pipeline.render();
       this.park(chain, false);
+      return chain;
     } finally {
       self.settings = saved;
       renderer.toneMapping = toneMapping;
