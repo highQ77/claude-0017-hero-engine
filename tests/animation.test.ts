@@ -370,7 +370,9 @@ describe('動畫狀態機：輸入、條件、離開時間（可以存成檔案�
   test('輸入的預設值；數字條件依序轉換；狀態變化發出事件', () => {
     const { clock, world, e, sm } = spawn(locomotion);
     const changes: string[] = [];
-    world.events.on(AnimationStateChanged, (ev) => changes.push(`${ev.from}→${ev.to}${ev.entity === e ? '' : '?'}`));
+    world.events.on(AnimationStateChanged, (ev) =>
+      changes.push(`${ev.from}→${ev.to}#${ev.transition}${ev.entity === e ? '' : '?'}`),
+    );
     clock.frame(16);
     expect(sm.state).toBe('idle');
     expect(play.getInput(sm, 'speed')).toBe(0);
@@ -387,7 +389,7 @@ describe('動畫狀態機：輸入、條件、離開時間（可以存成檔案�
     clock.frame(16);
     clock.frame(16);
     expect(sm.state).toBe('idle');
-    expect(changes).toEqual(['null→idle', 'idle→walk', 'walk→run', 'run→walk', 'walk→idle']);
+    expect(changes).toEqual(['null→idle#null', 'idle→walk#2', 'walk→run#3', 'run→walk#4', 'walk→idle#5']);
   });
 
   test('觸發器輸入：所有條件成立才轉換、用掉就消失、只保留一幀；任何狀態可以用觸發器重新進入自己', () => {

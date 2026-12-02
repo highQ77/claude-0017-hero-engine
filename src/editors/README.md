@@ -10,6 +10,7 @@
 | `se-editor/`     | 音效編輯器（Tone.js 合成，存成 `public/sounds/*.sfx.json` 與 `.wav`）                                                | `se-editor/index.html`，開發時在 `/se-editor.html`         |
 | `p-editor/`      | 粒子編輯器（特效檔 `public/particles/*.particle.json`，遊戲用 `loadParticleEffect` 載入）                            | `p-editor/index.html`，開發時在 `/p-editor.html`           |
 | `bt-editor/`     | 行為樹編輯器（AI，`public/ai/*.bt.json`，遊戲用 `loadBehaviorTree` 或 `<Brain src>` 載入）                           | `bt-editor/index.html`，開發時在 `/bt-editor.html`         |
+| `anim-editor/`   | 動畫編輯器（動畫狀態機，`public/anims/*.animsm.json`，遊戲用 `<AnimationStateMachine src>` 載入）                    | `anim-editor/index.html`，開發時在 `/anim-editor.html`     |
 | `obone-viewer/`  | OpenBone 骨骼動畫預覽器（`.obonb`／`.obon`；UI2D 上層／UI2D／UI2D 下層、3D 場景裡的 UI3D、3D 場景下層五個畫面）      | `obone-viewer/index.html`，開發時在 `/obone-viewer.html`   |
 | `build-editor/`  | 建置與發布設定（`projects/<專案>/build.json`：App 名稱、版本號、識別碼、圖示、啟動畫面、各平台設定；簽章；直接打包） | `build-editor/index.html`，開發時在 `/build-editor.html`   |
 | `portal/`        | 入口頁：列出專案，點一下切換；也能新增、刪除專案（同 `node hero select／create／remove`）                            | `portal/index.html`，開發時在 `/portal.html`               |

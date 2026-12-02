@@ -143,10 +143,17 @@ export const AnimationStateMachine = defineComponent<AnimationStateMachineData>(
   time: 0,
 }));
 
-/** 動畫狀態換了（from 是 null 表示剛開始）：world.events.on(AnimationStateChanged, ({ entity, from, to }) => …) */
-export const AnimationStateChanged = defineEvent<{ entity: Entity; from: string | null; to: string }>(
-  'AnimationStateChanged',
-);
+/**
+ * 動畫狀態換了：world.events.on(AnimationStateChanged, ({ entity, from, to, transition }) => …)
+ * - from：原本的狀態（null 表示剛開始）
+ * - transition：因為定義裡第幾個轉換（從 0 算；剛開始是 null）
+ */
+export const AnimationStateChanged = defineEvent<{
+  entity: Entity;
+  from: string | null;
+  to: string;
+  transition: number | null;
+}>('AnimationStateChanged');
 
 /**
  * 觸發觸發器（trigger 型別的輸入，或轉換的 trigger）：只在這一幀有效
@@ -344,7 +351,7 @@ export function updateStateMachines(world: World, delta = 0): void {
       if (!animator.paused) sm.time += delta * animator.speed;
     };
     let entered = false;
-    const enter = (name: string, fade?: number) => {
+    const enter = (name: string, fade: number | undefined, transition: number | null) => {
       entered = true;
       const state = def.states[name];
       const from = sm.state;
@@ -357,7 +364,7 @@ export function updateStateMachines(world: World, delta = 0): void {
         fade: fade ?? state.fade ?? animator.fade,
         restart: true, // 進入狀態一律從頭播放（例如連續攻擊）
       });
-      world.events.emit(AnimationStateChanged, { entity, from, to: name });
+      world.events.emit(AnimationStateChanged, { entity, from, to: name, transition });
     };
     if (sm.state === null || !def.states[sm.state]) {
       // 剛開始：沒設定過的輸入用預設值
@@ -365,13 +372,13 @@ export function updateStateMachines(world: World, delta = 0): void {
         const v = inputDefault(input);
         if (v !== undefined && sm.params[name] === undefined) sm.params[name] = v;
       }
-      enter(def.initial, 0);
+      enter(def.initial, 0, null);
     } else {
       const current = def.states[sm.state];
       // 速度輸入每幀更新；先算這一幀播到哪裡，再判斷離開時間
       if (current.speedInput) animator.speed = stateSpeed(sm, def, current);
       advance();
-      for (const t of def.transitions) {
+      for (const [index, t] of def.transitions.entries()) {
         if (t.from !== '*' && t.from !== sm.state) continue;
         const triggers = t.conditions?.filter((c) => isTriggerInput(def, sm, c.input)).map((c) => c.input) ?? [];
         if (t.trigger) triggers.push(t.trigger);
@@ -384,7 +391,7 @@ export function updateStateMachines(world: World, delta = 0): void {
         if (t.conditions && !t.conditions.every((c) => testCondition(def, sm, c))) continue;
         if (t.when && !t.when(sm.params)) continue;
         for (const name of triggers) sm.triggers.delete(name);
-        enter(t.to, t.fade);
+        enter(t.to, t.fade, index);
         break;
       }
     }

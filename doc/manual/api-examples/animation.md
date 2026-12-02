@@ -474,12 +474,12 @@ console.log('速度小於等於 0.1：', slow);
 ```
 
 ## AnimationStateChanged
-動畫狀態換了的事件（`world.events`）：哪個實體、從哪個狀態（剛開始是 null）、到哪個狀態。用來在進入、離開某個狀態時做事（播音效、開關攻擊判定）。
+動畫狀態換了的事件（`world.events`）：哪個實體、從哪個狀態（剛開始是 null）、到哪個狀態、因為定義裡第幾個轉換（剛開始是 null）。用來在進入、離開某個狀態時做事（播音效、開關攻擊判定）。
 
 ```ts
 const e = world.spawn(Transform, Animator);
-world.events.on(AnimationStateChanged, ({ entity, from, to }) => {
-  if (entity === e) console.log(`${from ?? '（開始）'} → ${to}`);
+world.events.on(AnimationStateChanged, ({ entity, from, to, transition }) => {
+  if (entity === e) console.log(`${from ?? '（開始）'} → ${to}`, transition === null ? '' : `（第 ${transition + 1} 個轉換）`);
 });
 const sm = world.add(e, AnimationStateMachine, {
   definition: {

@@ -1,0 +1,367 @@
+/**
+ * 動畫編輯器的資料處理（不碰畫面）：新檔案、檢查問題、條件與轉換的摘要文字、改名與刪除時更新所有引用。
+ * 檔案格式見 src/animation/smFile.ts；規則和引擎的 checkAnimationStateMachine 一致（另外加上提醒）。
+ */
+import {
+  ANIMATION_CONDITION_OPS,
+  type AnimationConditionDef,
+  type AnimationInputDef,
+  type AnimationTransitionDef,
+} from '../../animation/StateMachine';
+import { ANIMSM_FILE_FORMAT, ANIMSM_FILE_VERSION, type AnimSMFile, checkAnimSMName } from '../../animation/smFile';
+
+/** 任何狀態（轉換的 from） */
+export const ANY = '*';
+
+/** 節點的大小（畫布與自動排列共用） */
+export const NODE_W = 168;
+export const NODE_H = 58;
+
+/** 新的檔案：一個待機狀態 */
+export function newFile(clip = 'Idle'): AnimSMFile {
+  return {
+    format: ANIMSM_FILE_FORMAT,
+    version: ANIMSM_FILE_VERSION,
+    initial: 'idle',
+    inputs: {},
+    states: { idle: { clip } },
+    transitions: [],
+    editor: { positions: { [ANY]: [0, 160], idle: [240, 0] } },
+  };
+}
+
+/** 檢查出的問題：error 會讓遊戲載入失敗，warn 只是提醒 */
+export interface Issue {
+  level: 'error' | 'warn';
+  message: string;
+  /** 問題在哪個狀態 */
+  state?: string;
+  /** 問題在第幾個轉換 */
+  transition?: number;
+  /** 問題在哪個輸入 */
+  input?: string;
+}
+
+/** 轉換有沒有任何會讓它等待的條件（沒有的話一進來就轉換） */
+export function hasGate(t: AnimationTransitionDef): boolean {
+  return !!(
+    t.conditions?.length ||
+    t.trigger ||
+    t.onFinish ||
+    t.when ||
+    (t.exitTime !== undefined && t.exitTime !== null)
+  );
+}
+
+/**
+ * 檢查整個檔案
+ * @param file 動畫狀態機檔案
+ * @param clips 預覽模型裡的片段名稱（還沒載入模型時是 null：不檢查片段）
+ */
+export function checkFile(file: AnimSMFile, clips: readonly string[] | null): Issue[] {
+  const out: Issue[] = [];
+  const err = (message: string, at: Omit<Issue, 'level' | 'message'> = {}) =>
+    out.push({ level: 'error', message, ...at });
+  const warn = (message: string, at: Omit<Issue, 'level' | 'message'> = {}) =>
+    out.push({ level: 'warn', message, ...at });
+  const names = Object.keys(file.states);
+  if (!names.length) err('還沒有任何狀態');
+  else if (!file.states[file.initial]) err(`一開始的狀態「${file.initial}」不存在`);
+
+  for (const [name, input] of Object.entries(file.inputs)) {
+    const bad = checkAnimSMName(name);
+    if (bad) err(`輸入「${name}」：${bad}`, { input: name });
+    if (input.type === 'bool' && input.default !== undefined && typeof input.default !== 'boolean')
+      err(`輸入「${name}」的預設值要是 true 或 false`, { input: name });
+    if (input.type === 'number' && input.default !== undefined && typeof input.default !== 'number')
+      err(`輸入「${name}」的預設值要是數字`, { input: name });
+  }
+
+  for (const [name, s] of Object.entries(file.states)) {
+    const bad = checkAnimSMName(name);
+    if (bad) err(`狀態「${name}」：${bad}`, { state: name });
+    if (!s.clip) err('還沒選片段', { state: name });
+    else if (clips && !clips.includes(s.clip)) warn(`預覽的模型裡沒有片段「${s.clip}」`, { state: name });
+    if (s.speedInput && file.inputs[s.speedInput]?.type !== 'number')
+      err(`速度輸入「${s.speedInput}」不是數字（number）輸入`, { state: name });
+  }
+
+  const used = new Set<string>();
+  file.transitions.forEach((t, i) => {
+    const at = { transition: i };
+    if (t.from !== ANY && !file.states[t.from]) err(`來源狀態「${t.from}」不存在`, at);
+    if (!file.states[t.to]) err(`目標狀態「${t.to}」不存在`, at);
+    if (t.exitTime !== undefined && t.exitTime !== null && !(t.exitTime >= 0)) err('離開時間要是 0 以上', at);
+    if (t.fade !== undefined && !(t.fade >= 0)) err('淡入淡出秒數要是 0 以上', at);
+    for (const c of t.conditions ?? []) {
+      used.add(c.input);
+      const input = file.inputs[c.input];
+      if (!input) {
+        err(`條件用了不存在的輸入「${c.input}」`, at);
+        continue;
+      }
+      if (c.op !== undefined && !ANIMATION_CONDITION_OPS.includes(c.op)) err(`條件「${c.input}」的比較方式不對`, at);
+      if (input.type === 'bool' && c.value !== undefined && typeof c.value !== 'boolean')
+        err(`條件「${c.input}」要和 true 或 false 比較`, at);
+      if (input.type === 'number' && c.value !== undefined && typeof c.value !== 'number')
+        err(`條件「${c.input}」要和數字比較`, at);
+    }
+    if (t.trigger) used.add(t.trigger);
+    if (!hasGate(t)) {
+      if (t.from === ANY && t.allowSelf) err('沒有任何條件又允許重新進入自己：每一幀都會重新開始', at);
+      else if (t.from === ANY) warn('沒有任何條件：所有狀態都會馬上轉到這裡', at);
+      else warn('沒有任何條件：一進入就馬上轉換', at);
+    }
+  });
+  for (const s of Object.values(file.states)) if (s.speedInput) used.add(s.speedInput);
+
+  // 同一個來源，排在「沒有條件的轉換」後面的永遠不會發生（任何狀態的轉換會先被檢查到時也是）
+  file.transitions.forEach((t, i) => {
+    const earlier = file.transitions
+      .slice(0, i)
+      .findIndex((p) => !hasGate(p) && (p.from === t.from || (p.from === ANY && (p.to !== t.from || p.allowSelf))));
+    if (earlier >= 0 && t.from !== ANY)
+      warn(`前面的第 ${earlier + 1} 個轉換沒有條件，這個轉換永遠不會發生`, { transition: i });
+  });
+
+  // 走不到的狀態、出不去的狀態
+  if (file.states[file.initial]) {
+    const reach = new Set([file.initial]);
+    const anyTargets = file.transitions.filter((t) => t.from === ANY).map((t) => t.to);
+    for (const to of anyTargets) if (file.states[to]) reach.add(to);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const t of file.transitions)
+        if (reach.has(t.from) && file.states[t.to] && !reach.has(t.to)) {
+          reach.add(t.to);
+          grew = true;
+        }
+    }
+    const hasAnyExit = file.transitions.some((t) => t.from === ANY);
+    for (const name of names) {
+      if (!reach.has(name)) warn('從一開始的狀態走不到這裡', { state: name });
+      else if (!hasAnyExit && !file.transitions.some((t) => t.from === name) && names.length > 1)
+        warn('沒有離開這個狀態的轉換（進來之後就一直停在這裡）', { state: name });
+    }
+  }
+  for (const name of Object.keys(file.inputs)) if (!used.has(name)) warn('沒有任何轉換用到這個輸入', { input: name });
+  return out;
+}
+
+const fmt = (n: number) => String(Math.round(n * 1000) / 1000);
+
+/**
+ * 條件的摘要：speed > 0.1、grounded、!grounded、⚡attack
+ * @param c 條件
+ * @param inputs 檔案的輸入
+ */
+export function conditionText(c: AnimationConditionDef, inputs: Record<string, AnimationInputDef>): string {
+  const input = inputs[c.input];
+  if (input?.type === 'trigger') return `⚡${c.input}`;
+  if (input?.type === 'bool' || typeof c.value === 'boolean' || (!input && c.value === undefined)) {
+    const want = (c.value ?? true) === true;
+    const positive = (c.op ?? '==') === '==' ? want : !want;
+    return positive ? c.input : `!${c.input}`;
+  }
+  return `${c.input} ${c.op ?? '=='} ${fmt(Number(c.value ?? 0))}`;
+}
+
+/**
+ * 轉換的摘要（畫在箭頭上）：所有條件，加上離開時間、播完
+ * @param t 轉換
+ * @param inputs 檔案的輸入
+ */
+export function transitionText(t: AnimationTransitionDef, inputs: Record<string, AnimationInputDef>): string {
+  const parts = (t.conditions ?? []).map((c) => conditionText(c, inputs));
+  if (t.trigger) parts.push(`⚡${t.trigger}`);
+  if (t.exitTime !== undefined && t.exitTime !== null) parts.push(`播到 ${Math.round(t.exitTime * 100)}%`);
+  if (t.onFinish) parts.push('播完');
+  return parts.join(' 且 ') || '（馬上）';
+}
+
+/** 不重複的名稱：base、base2、base3… */
+export function uniqueName(base: string, taken: Iterable<string>): string {
+  const set = new Set(taken);
+  if (!set.has(base)) return base;
+  let i = 2;
+  while (set.has(`${base}${i}`)) i++;
+  return `${base}${i}`;
+}
+
+/** 物件的鍵改名，順序不變 */
+function renameKey<T>(obj: Record<string, T>, from: string, to: string): Record<string, T> {
+  const out: Record<string, T> = {};
+  for (const [k, v] of Object.entries(obj)) out[k === from ? to : k] = v;
+  return out;
+}
+
+/**
+ * 狀態改名：轉換、一開始的狀態、節點位置都跟著改。回傳錯誤訊息（成功時 null）
+ * @param file 動畫狀態機檔案（直接修改）
+ * @param from 原本的名稱
+ * @param to 新的名稱
+ */
+export function renameState(file: AnimSMFile, from: string, to: string): string | null {
+  if (from === to) return null;
+  const bad = checkAnimSMName(to);
+  if (bad) return bad;
+  if (file.states[to]) return `已經有狀態「${to}」`;
+  file.states = renameKey(file.states, from, to);
+  if (file.initial === from) file.initial = to;
+  for (const t of file.transitions) {
+    if (t.from === from) t.from = to;
+    if (t.to === from) t.to = to;
+  }
+  const pos = file.editor?.positions;
+  if (pos?.[from]) file.editor!.positions = renameKey(pos, from, to);
+  return null;
+}
+
+/**
+ * 刪除狀態：連到它的轉換也刪掉；刪掉的是一開始的狀態時，改成剩下的第一個
+ * @param file 動畫狀態機檔案（直接修改）
+ * @param name 狀態名稱
+ */
+export function deleteState(file: AnimSMFile, name: string): void {
+  delete file.states[name];
+  file.transitions = file.transitions.filter((t) => t.from !== name && t.to !== name);
+  if (file.initial === name) file.initial = Object.keys(file.states)[0] ?? '';
+  if (file.editor?.positions) delete file.editor.positions[name];
+}
+
+/**
+ * 輸入改名：條件、速度輸入跟著改。回傳錯誤訊息（成功時 null）
+ * @param file 動畫狀態機檔案（直接修改）
+ * @param from 原本的名稱
+ * @param to 新的名稱
+ */
+export function renameInput(file: AnimSMFile, from: string, to: string): string | null {
+  if (from === to) return null;
+  const bad = checkAnimSMName(to);
+  if (bad) return bad;
+  if (file.inputs[to]) return `已經有輸入「${to}」`;
+  file.inputs = renameKey(file.inputs, from, to);
+  for (const t of file.transitions) {
+    for (const c of t.conditions ?? []) if (c.input === from) c.input = to;
+    if (t.trigger === from) t.trigger = to;
+  }
+  for (const s of Object.values(file.states)) if (s.speedInput === from) s.speedInput = to;
+  return null;
+}
+
+/**
+ * 刪除輸入：用到它的條件刪掉、速度輸入清掉
+ * @param file 動畫狀態機檔案（直接修改）
+ * @param name 輸入名稱
+ */
+export function deleteInput(file: AnimSMFile, name: string): void {
+  delete file.inputs[name];
+  for (const t of file.transitions) {
+    if (t.conditions) {
+      t.conditions = t.conditions.filter((c) => c.input !== name);
+      if (!t.conditions.length) delete t.conditions;
+    }
+    if (t.trigger === name) delete t.trigger;
+  }
+  for (const s of Object.values(file.states)) if (s.speedInput === name) delete s.speedInput;
+}
+
+/**
+ * 換輸入的型別：預設值、用到它的條件改成新型別合理的寫法
+ * @param file 動畫狀態機檔案（直接修改）
+ * @param name 輸入名稱
+ * @param type 新的型別
+ */
+export function setInputType(file: AnimSMFile, name: string, type: AnimationInputDef['type']): void {
+  const input = file.inputs[name];
+  if (!input || input.type === type) return;
+  file.inputs[name] = type === 'trigger' ? { type } : { type, default: type === 'bool' ? false : 0 };
+  for (const t of file.transitions)
+    for (const c of t.conditions ?? [])
+      if (c.input === name) {
+        delete c.op;
+        delete c.value;
+        if (type === 'number') {
+          c.op = '>';
+          c.value = 0;
+        }
+      }
+  if (type !== 'number') for (const s of Object.values(file.states)) if (s.speedInput === name) delete s.speedInput;
+}
+
+/** 輸入在哪裡用到（屬性面板顯示）：轉換的索引、速度輸入的狀態 */
+export function inputUsage(file: AnimSMFile, name: string): { transitions: number[]; states: string[] } {
+  return {
+    transitions: file.transitions
+      .map((t, i) => (t.conditions?.some((c) => c.input === name) || t.trigger === name ? i : -1))
+      .filter((i) => i >= 0),
+    states: Object.entries(file.states)
+      .filter(([, s]) => s.speedInput === name)
+      .map(([k]) => k),
+  };
+}
+
+/**
+ * 節點位置：檔案裡有就用，沒有的依序排成格子（不和已經有位置的重疊）
+ * @param file 動畫狀態機檔案
+ */
+export function nodePositions(file: AnimSMFile): Map<string, [number, number]> {
+  const saved = file.editor?.positions ?? {};
+  const out = new Map<string, [number, number]>();
+  const taken: [number, number][] = [];
+  const free = (x: number, y: number) =>
+    !taken.some(([px, py]) => Math.abs(px - x) < NODE_W + 20 && Math.abs(py - y) < NODE_H + 30);
+  for (const name of [ANY, ...Object.keys(file.states)]) {
+    const p = saved[name];
+    if (p) {
+      out.set(name, [p[0], p[1]]);
+      taken.push([p[0], p[1]]);
+    }
+  }
+  let slot = 0;
+  for (const name of [ANY, ...Object.keys(file.states)]) {
+    if (out.has(name)) continue;
+    let x: number;
+    let y: number;
+    do {
+      x = (slot % 4) * (NODE_W + 80);
+      y = Math.floor(slot / 4) * (NODE_H + 90);
+      slot++;
+    } while (!free(x, y));
+    out.set(name, [x, y]);
+    taken.push([x, y]);
+  }
+  return out;
+}
+
+/**
+ * 「在遊戲裡使用」的範例程式（依這個檔案的輸入名稱產生）
+ * @param file 動畫狀態機檔案
+ * @param path 檔案的網址（anims/soldier.animsm.json）
+ * @param model 預覽的模型
+ */
+export function usageCode(file: AnimSMFile, path: string, model: string): string {
+  const lines = [
+    '// 場景檔（3D 場景編輯器加上「動畫狀態機」元件也可以）：',
+    `// <Model url="${model || 'models/角色.glb'}"/><Animator/><AnimationStateMachine src="${path}"/>`,
+    '',
+    "import { AnimationStateChanged, AnimationStateMachine, play } from '@engine/animation';",
+    '',
+    'const sm = world.get(角色, AnimationStateMachine)!;',
+  ];
+  for (const [name, input] of Object.entries(file.inputs)) {
+    if (input.type === 'number') lines.push(`play.setInput(sm, '${name}', 3); // 數字`);
+    else if (input.type === 'bool') lines.push(`play.setInput(sm, '${name}', true); // 開關`);
+    else lines.push(`play.fireTrigger(sm, '${name}'); // 觸發一次`);
+  }
+  const first = Object.keys(file.states).find((s) => s !== file.initial) ?? file.initial;
+  lines.push(
+    '',
+    '// 進入、離開狀態時做事（播音效、開關攻擊判定…）',
+    'world.events.on(AnimationStateChanged, ({ entity, from, to }) => {',
+    `  if (entity === 角色 && to === '${first}') console.log('從', from, '進入 ${first}');`,
+    '});',
+  );
+  return lines.join('\n');
+}

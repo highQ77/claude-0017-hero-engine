@@ -46,7 +46,7 @@ export const ANIMSM_FILE_VERSION = 1;
 export interface AnimSMEditorData {
   /** 預覽用的模型（相對網站根目錄，例如 models/Soldier.glb） */
   model?: string;
-  /** 狀態節點在圖上的位置：狀態名稱 → [x, y] */
+  /** 狀態節點在圖上的位置：狀態名稱 → [x, y]（'*' 是「任何狀態」節點） */
   positions?: Record<string, [number, number]>;
 }
 
@@ -165,7 +165,8 @@ function parseEditor(raw: unknown, states: Record<string, unknown>): AnimSMEdito
   if (isObject(raw.positions)) {
     const positions: Record<string, [number, number]> = {};
     for (const [k, p] of Object.entries(raw.positions))
-      if (k in states && Array.isArray(p) && p.length === 2 && p.every(isNum)) positions[k] = [p[0], p[1]];
+      if ((k in states || k === '*') && Array.isArray(p) && p.length === 2 && p.every(isNum))
+        positions[k] = [p[0], p[1]];
     if (Object.keys(positions).length) out.positions = positions;
   }
   return Object.keys(out).length ? out : undefined;
@@ -232,12 +233,31 @@ export function parseAnimSMFile(input: unknown, options: ParseAnimSMOptions = {}
   return file;
 }
 
+/** 一行放得下時寫成一行的最大長度（含縮排） */
+const LINE_WIDTH = 110;
+
+/** JSON 文字：放得下一行的物件與陣列寫成一行（{ "clip": "Idle" }、[0, 0]），其餘兩格縮排 */
+function compactJson(value: unknown, indent: string): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  const isArray = Array.isArray(value);
+  const items = isArray
+    ? (value as unknown[]).map((v) => compactJson(v ?? null, `${indent}  `))
+    : Object.entries(value as Record<string, unknown>)
+        .filter(([, v]) => v !== undefined && typeof v !== 'function')
+        .map(([k, v]) => `${JSON.stringify(k)}: ${compactJson(v, `${indent}  `)}`);
+  const [open, close] = isArray ? ['[', ']'] : ['{', '}'];
+  if (!items.length) return `${open}${close}`;
+  const inline = isArray ? `[${items.join(', ')}]` : `{ ${items.join(', ')} }`;
+  if (!inline.includes('\n') && indent.length + inline.length <= LINE_WIDTH && indent.length > 0) return inline;
+  return `${open}\n${items.map((i) => `${indent}  ${i}`).join(',\n')}\n${indent}${close}`;
+}
+
 /**
- * 動畫狀態機檔案 → 文字（兩格縮排、結尾換行；存檔用）
+ * 動畫狀態機檔案 → 文字（兩格縮排，短的物件、陣列寫成一行；結尾換行；存檔用）
  * @param file 動畫狀態機檔案
  */
 export function stringifyAnimSMFile(file: AnimSMFile): string {
-  return `${JSON.stringify(file, null, 2)}\n`;
+  return `${compactJson(JSON.parse(JSON.stringify(file)), '')}\n`;
 }
 
 /** 網址的寫法統一（'./anims/a.animsm.json' 和 'anims/a.animsm.json' 是同一個） */

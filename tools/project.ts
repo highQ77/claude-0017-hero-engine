@@ -46,6 +46,7 @@ const EDITORS = [
   'se-editor',
   'p-editor',
   'bt-editor',
+  'anim-editor',
   'obone-viewer',
   'build-editor',
   'portal',

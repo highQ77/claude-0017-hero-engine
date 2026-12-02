@@ -38,13 +38,22 @@ describe('動畫狀態機檔案：格式', () => {
     expect(parseAnimSMFile(text)).toEqual(f);
   });
 
+  test('短的物件、陣列寫成一行（手改、看 git diff 比較清楚）', () => {
+    const text = stringifyAnimSMFile(soldier());
+    expect(text.startsWith('{\n  "format": "hero-animsm",\n')).toBe(true);
+    expect(text).toContain('\n    "run": { "clip": "run", "speed": 0.5, "speedInput": "speed" }\n');
+    expect(text).toContain('"positions": { "idle": [0, 0], "walk": [200, 0] } }\n');
+    expect(text.split('\n').every((l) => l.length <= 110)).toBe(true);
+    expect(JSON.parse(text)).toEqual(JSON.parse(JSON.stringify(soldier())));
+  });
+
   test('多餘的欄位拿掉、空的欄位不寫；editor 只留存在的狀態的位置', () => {
     const f = parseAnimSMFile({
       format: 'hero-animsm',
       initial: 'a',
       states: { a: { clip: 'A', junk: 1 } },
       transitions: [{ from: 'a', to: 'a', conditions: [], trigger: '', onFinish: false, exitTime: null, extra: true }],
-      editor: { model: '', positions: { a: [1, 2], gone: [3, 4], bad: 'x' } },
+      editor: { model: '', positions: { a: [1, 2], gone: [3, 4], bad: 'x', '*': [5, 6] } },
       other: 1,
     });
     expect(f).toEqual({
@@ -54,7 +63,7 @@ describe('動畫狀態機檔案：格式', () => {
       inputs: {},
       states: { a: { clip: 'A' } },
       transitions: [{ from: 'a', to: 'a' }],
-      editor: { positions: { a: [1, 2] } },
+      editor: { positions: { a: [1, 2], '*': [5, 6] } },
     });
   });
 

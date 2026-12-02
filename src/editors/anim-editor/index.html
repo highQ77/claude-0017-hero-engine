@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Hero Engine 動畫編輯器</title>
+    <!-- editor-theme -->
+    <style>
+      /* 共用的色票、按鈕、輸入框、面板標題…在 shared/theme.css（開發伺服器放在上面）；這裡只放動畫編輯器自己的 */
+
+      header { display: flex; flex-direction: column; padding: 7px 14px; }
+      header .doc-name { flex-shrink: 1; min-width: 80px; }
+      #fileSelect { min-width: 160px; }
+      #modelSelect { min-width: 180px; max-width: 280px; }
+      #playBtn { min-width: 84px; }
+      #issueCount { cursor: pointer; }
+      #issueCount.error { color: var(--error); }
+      #issueCount.warn { color: var(--warn); }
+      #liveState { font: 12px var(--mono); color: var(--accent-hi); }
+
+      main { display: grid; grid-template-columns: 248px minmax(0, 1fr) 340px; min-height: 0; }
+
+      /* ───────── 左：輸入、狀態變化紀錄 ───────── */
+      .left { display: flex; flex-direction: column; min-height: 0; }
+      #inputs { flex: 1; min-height: 80px; overflow: auto; padding: 6px 10px 10px; }
+      .in-row { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel2); padding: 6px 8px; margin-bottom: 6px; cursor: pointer; }
+      .in-row:hover { border-color: var(--line-hi); }
+      .in-row.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-a40); }
+      .in-row.issue-warn .in-name::after { content: " ⚠"; color: var(--warn); }
+      .in-row.issue-error .in-name::after { content: " ✖"; color: var(--error); }
+      .in-top { display: flex; align-items: center; gap: 6px; }
+      .in-name { flex: 1; min-width: 0; font: 600 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .in-type { font-size: 10.5px; color: var(--muted); padding: 0 6px; border-radius: 999px; border: 1px solid var(--line); }
+      .in-ctl { display: flex; align-items: center; gap: 6px; margin-top: 5px; }
+      .in-ctl input[type="range"] { flex: 1; min-width: 0; }
+      .in-ctl input[type="number"] { width: 62px; padding: 2px 4px; font: 11.5px var(--mono); }
+      .in-ctl button { height: 24px; padding: 0 10px; font-size: 12px; }
+      .in-ctl .val { font: 11.5px var(--mono); color: var(--accent-hi); }
+      .in-ctl button.fired { background: var(--accent); color: #111; }
+      .in-add { display: flex; gap: 5px; padding: 8px 10px; border-top: 1px solid var(--line); }
+      .in-add input { flex: 1; min-width: 0; font-family: var(--mono); }
+      .in-add select { width: 78px; }
+      .in-empty { color: var(--muted); font-size: 11.5px; padding: 6px 2px; }
+      #log { height: 34%; min-height: 90px; overflow: auto; padding: 4px 10px 10px; font: 11.5px var(--mono); }
+      .log-row { display: grid; grid-template-columns: 46px 1fr; gap: 6px; padding: 3px 4px; border-radius: 4px; cursor: pointer; color: var(--text2); }
+      .log-row:hover { background: var(--raise); }
+      .log-row .t { color: var(--muted); text-align: right; }
+      .log-row .why { grid-column: 2; color: var(--muted); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .log-row:first-child { color: var(--accent-hi); }
+
+      /* ───────── 中：節點圖與預覽 ───────── */
+      #center { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
+      #graph { position: relative; flex: 1; min-height: 140px; overflow: hidden; cursor: grab;
+        background-image: radial-gradient(circle, rgba(255, 255, 255, 0.05) 1px, transparent 1px); background-size: 20px 20px; }
+      #graph:active { cursor: grabbing; }
+      .graph-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+      .graph-edges { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; }
+      .graph-edges .edge { fill: none; stroke: #7d8a70; stroke-width: 2; pointer-events: none; }
+      .graph-edges .edge.selected { stroke: var(--accent); stroke-width: 3; }
+      .graph-edges .edge.issue-error { stroke: var(--error); }
+      .graph-edges .edge.issue-warn:not(.selected) { stroke: #b98634; }
+      .graph-edges .edge.fired { stroke: #ffd166; stroke-width: 3.5; }
+      .graph-edges .edge-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
+      .graph-edges .temp-edge { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 6 4; pointer-events: none; }
+      .arrow-head { fill: #7d8a70; }
+      .arrow-head.sel { fill: var(--accent); }
+      .arrow-head.live { fill: #ffd166; }
+      .arrow-head.bad { fill: var(--error); }
+      .edge-label { position: absolute; transform: translate(-50%, -50%); max-width: 170px; padding: 1px 7px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line-hi);
+        font: 10.5px var(--mono); color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; z-index: 3; }
+      .edge-label:hover { border-color: var(--muted); color: var(--text); }
+      .edge-label.selected { border-color: var(--accent); color: var(--accent-hi); }
+      .edge-label.issue-error { border-color: var(--error); color: #ffb3b3; }
+      .edge-label.fired { animation: fired 0.9s ease-out; }
+      @keyframes fired { from { background: #ffd166; color: #111; } }
+
+      .sm-node { position: absolute; box-sizing: border-box; padding: 7px 12px 6px; border-radius: 10px; background: var(--panel2); border: 1px solid var(--line-hi);
+        box-shadow: var(--shadow-sm); cursor: pointer; user-select: none; z-index: 2; transition: box-shadow 0.15s, border-color 0.15s; }
+      .sm-node:hover { border-color: var(--muted); }
+      .sm-node.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-a40), var(--shadow-md); }
+      .sm-node.live { border-color: #ffd166; box-shadow: 0 0 0 2px #ffd166, 0 0 18px rgba(255, 209, 102, 0.35); }
+      .sm-node.drop-target { box-shadow: 0 0 0 3px var(--accent) inset; }
+      .sm-node.issue-error { border-color: var(--error); }
+      .sm-node.issue-warn:not(.selected):not(.live) { border-color: #b98634; }
+      .sm-node.any { background: rgba(142, 202, 230, 0.08); border-style: dashed; border-color: #5d7f8f; }
+      .sm-node.any .sm-name { color: #8ecae6; }
+      .sm-head { display: flex; align-items: center; gap: 6px; font-weight: 650; font-size: 13px; line-height: 20px; }
+      .sm-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .sm-start { font-size: 10px; font-weight: 700; padding: 0 6px; border-radius: 999px; background: var(--accent); color: #111; }
+      .sm-issue.error { color: var(--error); }
+      .sm-issue.warn { color: var(--warn); }
+      .sm-sub { display: flex; gap: 8px; font: 11px var(--mono); color: var(--text2); white-space: nowrap; overflow: hidden; }
+      .sm-sub .clip { overflow: hidden; text-overflow: ellipsis; }
+      .sm-sub .flags { color: var(--muted); }
+      .sm-node.any .sm-sub { font: 10.5px var(--font); color: var(--muted); white-space: normal; line-height: 1.3; }
+      .sm-progress { position: absolute; left: 10px; bottom: 4px; height: 2px; width: 0; max-width: calc(100% - 20px); background: #ffd166; border-radius: 1px; }
+      .sm-port { position: absolute; right: -7px; top: 50%; width: 12px; height: 12px; margin-top: -6px; border-radius: 50%; background: var(--panel); border: 2px solid var(--muted); cursor: crosshair; }
+      .sm-port:hover, .sm-node:hover .sm-port { border-color: var(--accent); background: var(--accent-a40); }
+
+      .graph-tools { position: absolute; right: 10px; top: 10px; display: flex; gap: 6px; z-index: 5; }
+      .graph-tools button { height: 26px; padding: 0 9px; font-size: 12px; }
+      .graph-hint { position: absolute; left: 12px; bottom: 8px; color: var(--muted); font-size: 11px; pointer-events: none; z-index: 5; }
+
+      #splitter { height: 7px; flex: none; cursor: row-resize; background: var(--panel); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+      #splitter:hover { background: var(--raise); }
+      #viewWrap { position: relative; height: var(--view-h, 44%); min-height: 120px; flex: none; }
+      #view { position: absolute; inset: 0; }
+      #view canvas { display: block; }
+      .overlay { position: absolute; left: 12px; bottom: 10px; color: var(--muted); font-size: 11.5px; pointer-events: none; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6); }
+      .view-msg { position: absolute; left: 12px; top: 10px; right: 12px; padding: 7px 10px; border-radius: var(--radius); font-size: 12px; }
+      .view-msg.error { background: rgba(60, 20, 20, 0.88); border: 1px solid var(--error); color: #ffd0d0; }
+      .view-msg.info { background: rgba(20, 24, 18, 0.85); border: 1px solid var(--line-hi); color: var(--text2); }
+      .view-tools { position: absolute; right: 10px; top: 10px; display: flex; gap: 6px; }
+      .view-tools button { height: 26px; padding: 0 9px; font-size: 12px; }
+
+      /* ───────── 右：屬性 ───────── */
+      #props { flex: 1; min-height: 0; overflow: auto; padding: 4px 14px 18px; }
+      .p-head { display: flex; align-items: center; gap: 8px; padding: 12px 0 4px; }
+      .p-head .t { font-weight: 700; font-size: 14px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .p-head .chip { font-size: 11px; padding: 1px 8px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--line); color: var(--muted); }
+      .p-desc { color: var(--text2); font-size: 12px; margin: 2px 0 8px; }
+      .p-issues { margin: 6px 0; padding: 0; list-style: none; }
+      .p-issues li { font-size: 12px; padding: 4px 8px; border-radius: var(--radius-sm); margin-bottom: 4px; }
+      .p-issues li.error { background: rgba(255, 107, 107, 0.12); color: #ffb3b3; }
+      .p-issues li.warn { background: rgba(255, 179, 71, 0.12); color: #ffd8a0; }
+      .p-section { padding: 10px 0 4px; border-top: 1px solid var(--line); margin-top: 6px; }
+      .p-title { font-size: 11.5px; color: var(--muted); font-weight: 650; letter-spacing: 0.06em; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
+      .p-title .spacer { flex: 1; }
+      .p-title button { height: 22px; padding: 0 8px; font-size: 11px; }
+      .p-row { display: grid; grid-template-columns: 92px 1fr; align-items: center; gap: 8px; margin-bottom: 6px; min-height: 28px; }
+      .p-row > label { color: var(--text2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .p-row > label[title] { text-decoration: underline dotted var(--line-hi); text-underline-offset: 3px; cursor: help; }
+      .p-field { display: flex; gap: 5px; align-items: center; min-width: 0; }
+      .p-field > input[type="text"], .p-field > input[type="number"], .p-field > select { flex: 1; min-width: 0; padding-top: 3px; padding-bottom: 3px; }
+      .p-field .unit { color: var(--muted); font-size: 11px; white-space: nowrap; }
+      .p-check { display: flex; align-items: center; gap: 6px; color: var(--text2); font-size: 12px; cursor: pointer; }
+      .p-hint { color: var(--muted); font-size: 11px; margin: -2px 0 8px 100px; }
+      .p-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+      .p-actions button { font-size: 12px; height: 28px; }
+      .p-empty { color: var(--muted); padding: 10px 0; font-size: 12.5px; }
+      .p-empty ul { padding-left: 18px; margin: 6px 0; }
+      .p-empty li { margin: 4px 0; }
+      .cond { display: grid; grid-template-columns: minmax(0, 1.2fr) 66px minmax(0, 1fr) 26px; gap: 4px; align-items: center; margin-bottom: 5px; }
+      .cond select, .cond input { min-width: 0; padding: 3px 4px; font-size: 12px; }
+      .cond .only { grid-column: 2 / 4; color: var(--muted); font-size: 11.5px; }
+      .cond button { height: 26px; padding: 0; }
+      .t-list { display: flex; flex-direction: column; gap: 4px; }
+      .t-item { display: grid; grid-template-columns: 22px 1fr auto; gap: 6px; align-items: center; padding: 4px 6px; border-radius: var(--radius-sm); background: var(--panel2);
+        border: 1px solid var(--line); font: 11.5px var(--mono); cursor: pointer; }
+      .t-item:hover { border-color: var(--line-hi); }
+      .t-item .n { color: var(--muted); text-align: right; }
+      .t-item .s { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .t-item .ord { display: flex; gap: 2px; }
+      .t-item .ord button { height: 20px; width: 22px; padding: 0; font-size: 10px; }
+      .usage { margin-top: 10px; padding: 8px 10px; border-radius: var(--radius); background: var(--panel2); border: 1px solid var(--line); font-size: 11.5px; color: var(--text2); }
+      .usage pre { font: 10.5px/1.5 var(--mono); color: var(--accent-hi); margin: 6px 0 0; white-space: pre-wrap; word-break: break-all; }
+
+      #toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 16px); opacity: 0; z-index: 60; pointer-events: none;
+        padding: 8px 16px; border-radius: var(--radius); background: var(--raise-hi); border: 1px solid var(--line-hi); box-shadow: var(--shadow-md);
+        transition: 0.2s var(--ease); max-width: min(640px, 90vw); text-align: center; }
+      #toast.show { opacity: 1; transform: translate(-50%, 0); }
+      #toast.error { border-color: var(--error); color: #ffd0d0; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="bar-row">
+        <div class="brand"><span class="logo">AN</span><h1>動畫編輯器</h1></div>
+        <nav class="editor-nav" aria-label="編輯器">
+          <a href="/portal.html" target="hero-portal" title="專案入口頁：切換、新增、刪除專案（另一個分頁）">專案</a>
+          <a href="/ui-editor.html" target="hero-ui-editor" title="UI 編輯器（另一個分頁）">UI</a>
+          <a href="/s3d-editor.html" target="hero-s3d-editor" title="3D 場景編輯器（另一個分頁）">3D 場景</a>
+          <a href="/shader-editor.html" target="hero-shader-editor" title="著色器編輯器（另一個分頁）">著色器</a>
+          <a href="/se-editor.html" target="hero-se-editor" title="音效編輯器（另一個分頁）">音效</a>
+          <a href="/p-editor.html" target="hero-p-editor" title="粒子編輯器（另一個分頁）">粒子</a>
+          <a href="/bt-editor.html" target="hero-bt-editor" title="行為樹編輯器：AI 的行為（另一個分頁）">AI</a>
+          <a href="/anim-editor.html" aria-current="page">動畫</a>
+          <a href="/obone-viewer.html" target="hero-obone-viewer" title="OpenBone 預覽器：骨骼動畫（.obonb）放在 UI2D、UI3D 裡的樣子（另一個分頁）">骨骼</a>
+          <a href="/build-editor.html" target="hero-build-editor" title="建置與發布設定：App 名稱、版本號、圖示、啟動畫面、各平台設定，也可以打包（另一個分頁）">發布</a>
+        </nav>
+        <div class="divider"></div>
+        <select id="fileSelect" title="開啟專案 public/anims 裡的動畫狀態機檔案（.animsm.json）"></select>
+        <button id="newBtn" title="新增動畫狀態機檔案">新增</button>
+        <button id="deleteBtn" class="danger" title="刪除這個檔案">刪除</button>
+        <span id="docName" class="doc-name"></span>
+        <span class="spacer"></span>
+        <button id="copyBtn" class="ghost" title="複製在遊戲裡使用這個狀態機的程式碼">複製程式碼</button>
+        <button id="saveBtn" class="primary" title="儲存到 public/anims/名稱.animsm.json（⌘/Ctrl+S）">儲存</button>
+      </div>
+      <div class="bar-row">
+        <button id="undoBtn" title="復原（⌘/Ctrl+Z）">↶ 復原</button>
+        <button id="redoBtn" title="重做（⌘/Ctrl+Shift+Z）">↷ 重做</button>
+        <div class="divider"></div>
+        <button id="addStateBtn" title="新增狀態（也可以在圖上空白處雙擊）">＋ 狀態</button>
+        <div class="divider"></div>
+        <select id="modelSelect" title="預覽用的模型（專案 public 裡的 .glb、.gltf；存在檔案裡，遊戲不讀）"></select>
+        <button id="playBtn" class="primary" title="播放／暫停預覽（空白鍵）">⏸ 暫停</button>
+        <button id="stepBtn" title="暫停並前進一格（.）">⏭ 單步</button>
+        <button id="restartBtn" title="從頭開始：輸入回到預設值、回到一開始的狀態（R）">⟲ 從頭</button>
+        <select id="speedSelect" title="預覽速度">
+          <option value="0.1">0.1×</option>
+          <option value="0.25">0.25×</option>
+          <option value="0.5">0.5×</option>
+          <option value="1" selected>1×</option>
+          <option value="2">2×</option>
+        </select>
+        <span class="bar-label" id="liveState"></span>
+        <span class="spacer"></span>
+        <span class="bar-label" id="issueCount" title="點一下選取第一個有問題的地方"></span>
+      </div>
+    </header>
+
+    <main>
+      <aside class="left">
+        <div class="panel-head"><span class="title">輸入</span><span class="spacer"></span></div>
+        <div id="inputs"></div>
+        <div class="in-add">
+          <input id="newInputName" type="text" placeholder="新輸入的名稱" spellcheck="false" />
+          <select id="newInputType" title="型別">
+            <option value="number">數字</option>
+            <option value="bool">開關</option>
+            <option value="trigger">觸發</option>
+          </select>
+          <button id="addInputBtn" title="新增輸入">＋</button>
+        </div>
+        <div class="panel-head"><span class="title">狀態變化</span><span class="spacer"></span><button id="clearLogBtn" class="ghost" title="清除紀錄">清除</button></div>
+        <div id="log"></div>
+      </aside>
+
+      <section id="center">
+        <div id="graph">
+          <div class="graph-tools">
+            <button id="fitBtn" title="縮放到看得到全部（F）">⤢ 全部</button>
+          </div>
+          <div class="graph-hint">雙擊空白處新增狀態 · 從方塊右邊的圓點拖到另一個狀態新增轉換 · Delete 刪除選取的東西</div>
+        </div>
+        <div id="splitter" title="拖曳調整預覽的高度"></div>
+        <div id="viewWrap">
+          <div id="view"></div>
+          <div class="view-tools"><button id="frameBtn" title="鏡頭對準模型">⌖ 對準</button></div>
+          <div class="overlay">左鍵轉動、滾輪縮放、右鍵平移</div>
+          <div class="view-msg" id="viewMsg" hidden></div>
+        </div>
+      </section>
+
+      <aside class="right">
+        <div class="panel-head"><span class="title" id="propsTitle">屬性</span></div>
+        <div id="props"></div>
+      </aside>
+    </main>
+    <div id="toast"></div>
+
+    <script type="module" src="./editor.ts"></script>
+  </body>
+</html>
