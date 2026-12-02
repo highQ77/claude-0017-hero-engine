@@ -34,6 +34,7 @@ import { COMMENT_TAG, parseXml, XmlError, type XmlNode } from './xml';
 import { cachedUIXml, fetchUIXml, loadUIXml } from './xmlSources';
 import { registerUIComponent, uiComponents } from './registry';
 import { createLogger } from '../core/Logger';
+import { rasterizeSvg } from './svgRaster';
 
 const log = createLogger('ui2d');
 
@@ -196,27 +197,6 @@ const loadedImages = new Map<string, CanvasImageSource>();
 /** 網址是不是 SVG 向量圖 */
 function isSvg(url: string): boolean {
   return /\.svg(?:[?#]|$)/i.test(url) || url.startsWith('data:image/svg+xml');
-}
-
-/** SVG 預先畫成點陣圖的大小上限（像素；介面裡的圖示通常不超過 64×64、2 倍像素比） */
-const SVG_RASTER_MAX = 256;
-
-/**
- * SVG 預先畫成點陣圖：每次重畫介面都畫向量圖很慢（Safari 尤其明顯），畫一次之後只是貼圖。
- * 以 2 倍、最大 256 像素的大小畫，縮小時仍清楚
- */
-function rasterizeSvg(img: HTMLImageElement): CanvasImageSource {
-  const w = img.naturalWidth || 128;
-  const h = img.naturalHeight || 128;
-  const k = Math.min(SVG_RASTER_MAX / Math.max(w, h), 2);
-  if (typeof document === 'undefined' || k <= 0) return img;
-  const c = document.createElement('canvas');
-  c.width = Math.max(1, Math.round(w * k));
-  c.height = Math.max(1, Math.round(h * k));
-  const ctx = c.getContext('2d');
-  if (!ctx) return img;
-  ctx.drawImage(img, 0, 0, c.width, c.height);
-  return c;
 }
 
 function browserImageLoader(): ImageLoader {

@@ -15,6 +15,7 @@ import { fontString } from './text';
 import { bool, isVisibleColor, num, roundRectPath, type Context2D } from './draw';
 import { UIToggle } from './widgets';
 import { createLogger } from '../core/Logger';
+import { sharpSvg, svgSize } from './svgRaster';
 
 const log = createLogger('ui2d');
 
@@ -458,24 +459,26 @@ export class UIPainter {
     h: number,
     radius: number,
   ): void {
-    const img = this.images(el.ctx.resolveUrl(src, el));
+    let img = this.images(el.ctx.resolveUrl(src, el));
     if (!img || w <= 0 || h <= 0) return;
     const size = imageSize(img);
     if (!size.width || !size.height) return;
     const a = el.attrs;
+    const k = deviceScale(ctx);
     ctx.save();
     roundRectPath(ctx, x, y, w, h, radius);
     ctx.clip();
     if (a.bgOpacity !== undefined) ctx.globalAlpha *= Math.min(1, Math.max(0, num(a.bgOpacity, 1)));
     if (a.bgFilter && 'filter' in ctx) ctx.filter = a.bgFilter;
     if (a.bgSlice) {
+      img = sharpSvg(img, k * nineSliceScale(a.bgSlice, a.bgSliceWidth));
       drawNineSlice(ctx, img, size, a.bgSlice, a.bgSliceWidth, x, y, w, h);
     } else {
       const fit = a.bgFit ?? 'cover';
       if (fit === 'fill') {
-        ctx.drawImage(img, x, y, w, h);
+        ctx.drawImage(sharpSvg(img, k * Math.max(w / size.width, h / size.height)), x, y, w, h);
       } else if (fit === 'tile') {
-        const pattern = createTilePattern(ctx, img, size);
+        const pattern = createTilePattern(ctx, sharpSvg(img, k), size);
         if (pattern) {
           const [px, py] = bgOffset(a.bgPosition, w, h, size.width, size.height);
           ctx.translate(x + px, y + py);
@@ -492,7 +495,7 @@ export class UIPainter {
         const dw = size.width * scale;
         const dh = size.height * scale;
         const [ox, oy] = bgOffset(a.bgPosition, w, h, dw, dh);
-        ctx.drawImage(img, x + ox, y + oy, dw, dh);
+        ctx.drawImage(sharpSvg(img, k * scale), x + ox, y + oy, dw, dh);
       }
     }
     ctx.restore();
@@ -558,10 +561,13 @@ export class UIPainter {
 
   private paintImage(ctx: Context2D, el: UIImage, x: number, y: number, w: number, h: number): void {
     const src = el.src;
-    const img = src ? this.images(src) : undefined;
+    let img = src ? this.images(src) : undefined;
     const n = el.natural;
     if (!img || !n || n.width === 0 || n.height === 0 || w <= 0 || h <= 0) return;
     const fit = el.attrs.fit ?? 'contain';
+    const sx = w / n.width;
+    const sy = h / n.height;
+    img = sharpSvg(img, deviceScale(ctx) * (fit === 'contain' ? Math.min(sx, sy) : Math.max(sx, sy)));
     if (el.attrs.tint && 'filter' in ctx) ctx.filter = el.attrs.tint; // 例如 grayscale(1)
     if (fit === 'fill') {
       ctx.drawImage(img, x, y, w, h);
@@ -909,7 +915,13 @@ function intersectsInk(el: UIElement, x: number, y: number, w: number, h: number
   return x - mx < r.x + r.width && x + w + mx > r.x && y - m < r.y + r.height && y + h + m > r.y;
 }
 
+/** 圖片的大小（SVG 點陣圖回傳 SVG 原本的大小） */
 function imageSize(img: CanvasImageSource): { width: number; height: number } {
+  return svgSize(img) ?? pixelSize(img);
+}
+
+/** 圖片實際的像素大小（drawImage 的來源座標以這個為準） */
+function pixelSize(img: CanvasImageSource): { width: number; height: number } {
   const i = img as {
     naturalWidth?: number;
     naturalHeight?: number;
@@ -963,6 +975,27 @@ function createTilePattern(
   return pattern;
 }
 
+/** 目前的繪圖倍率（1 個 CSS 像素佔幾個裝置像素） */
+function deviceScale(ctx: Context2D): number {
+  const t = typeof ctx.getTransform === 'function' ? ctx.getTransform() : null;
+  return t ? Math.hypot(t.a, t.b) || 1 : 1;
+}
+
+/** 九宮格四角放大的倍率（畫面寬度 ÷ 切割寬度，取最大） */
+function nineSliceScale(slice: string, sliceWidth: string | undefined): number {
+  if (!sliceWidth) return 1;
+  const parse = (v: string) => {
+    const [t, r = t, b = t, l = r] = v
+      .trim()
+      .split(/\s+/)
+      .map((p) => Math.max(0, parseFloat(p) || 0));
+    return [t, r, b, l];
+  };
+  const s = parse(slice);
+  const d = parse(sliceWidth);
+  return Math.max(1, ...s.map((v, i) => (v > 0 ? d[i] / v : 1)));
+}
+
 /** bgPosition 關鍵字 → 圖片左上角相對於元件的位移 */
 function bgOffset(position: string | undefined, w: number, h: number, dw: number, dh: number): [number, number] {
   const words = (position ?? 'center').toLowerCase().split(/\s+/);
@@ -1008,6 +1041,10 @@ export function drawNineSlice(
   // 元件比邊框還小時等比縮小邊框
   const k = Math.min(1, w / Math.max(1, dl + dr), h / Math.max(1, dt + db));
   [dt, dr, db, dl] = [dt * k, dr * k, db * k, dl * k];
+  // 來源座標換成圖片實際的像素（SVG 點陣圖比 SVG 本身大）
+  const px = pixelSize(img);
+  const fx = px.width && size.width ? px.width / size.width : 1;
+  const fy = px.height && size.height ? px.height / size.height : 1;
   const sw = size.width;
   const sh = size.height;
   const scx = Math.max(0, sw - sl - sr);
@@ -1027,7 +1064,7 @@ export function drawNineSlice(
   for (const [sy, shh, dy, dhh] of rows) {
     for (const [sx, sww, dx, dww] of cols) {
       if (sww <= 0 || shh <= 0 || dww <= 0 || dhh <= 0) continue;
-      ctx.drawImage(img, sx, sy, sww, shh, dx, dy, dww, dhh);
+      ctx.drawImage(img, sx * fx, sy * fy, sww * fx, shh * fy, dx, dy, dww, dhh);
     }
   }
 }
