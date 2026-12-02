@@ -4,9 +4,20 @@
  *
  * - 定義有錯誤時繼續用上一次正確的內容（不中斷預覽）
  * - 暫停：時間縮放 0（畫面照常更新，可以轉動鏡頭）；單步：前進一個固定步長
+ * - 事件模式（setClip）：不跑狀態機，只循環播一個片段；seek 停在某一格
+ * - 動畫事件：編輯中的事件放在 Animator.clipEvents，兩個模式都會觸發；有音效時播放（AudioPlugin）
  */
 import * as THREE from 'three';
-import { AnimationPlugin, AnimationStateChanged, AnimationStateMachine, Animator, play } from '../../animation';
+import {
+  AnimationClipEvent,
+  AnimationPlugin,
+  AnimationStateChanged,
+  AnimationStateMachine,
+  Animator,
+  type AnimationClipEvents,
+  play,
+} from '../../animation';
+import { AudioKey, AudioPlugin } from '../../audio';
 import { checkAnimationStateMachine, type AnimationStateMachineDef } from '../../animation/StateMachine';
 import { AssetPlugin, Model } from '../../assets';
 import { Engine } from '../../core';
@@ -22,9 +33,25 @@ export interface PreviewChange {
   transition: number | null;
 }
 
+/** 動畫事件觸發了 */
+export interface PreviewEvent {
+  /** 預覽的時間 */
+  at: number;
+  clip: string;
+  name: string;
+  /** 事件標在片段的第幾秒 */
+  time: number;
+  string: string;
+}
+
 /** 每幀的執行狀態 */
 export interface PreviewFrame {
   state: string | null;
+  /** 目前的片段 */
+  clip: string | null;
+  /** 目前片段的時間、長度（秒） */
+  time: number;
+  duration: number;
   /** 目前片段播到的比例（循環時取小數部分） */
   progress: number;
   /** 輸入的目前值 */
@@ -44,8 +71,13 @@ export class AnimPreview {
   private _speed = 1;
   private elapsed = 0;
   private framedUrl = '';
-  /** 模型載入好了（片段名稱）；載入失敗時 error 有值 */
-  onModel: ((clips: string[] | null, error: string | null) => void) | null = null;
+  private readonly animation = new AnimationPlugin();
+  /** 事件模式：只播這個片段（null：照狀態機） */
+  private clipMode: string | null = null;
+  /** 模型載入好了（片段名稱與長度）；載入失敗時 error 有值 */
+  onModel: ((clips: { name: string; duration: number }[] | null, error: string | null) => void) | null = null;
+  /** 動畫事件觸發了 */
+  onEvent: ((event: PreviewEvent) => void) | null = null;
   /** 狀態換了 */
   onChange: ((change: PreviewChange) => void) | null = null;
   /** 每幀 */
@@ -60,7 +92,8 @@ export class AnimPreview {
       .use(new ScenePlugin())
       .use(new RenderPlugin({ container, background: 0x171a16, shadows: true }))
       .use(new AssetPlugin())
-      .use(new AnimationPlugin());
+      .use(this.animation)
+      .use(new AudioPlugin()); // 動畫事件的音效
     this.world = ecs.world;
     const w = this.world;
     spawn.defaultLights(w, { shadows: true });
@@ -88,6 +121,9 @@ export class AnimPreview {
     );
     w.events.on(AnimationStateChanged, ({ entity, from, to, transition }) => {
       if (entity === this.entity) this.onChange?.({ time: this.elapsed, from, to, transition });
+    });
+    w.events.on(AnimationClipEvent, ({ entity, clip, name, time, string }) => {
+      if (entity === this.entity) this.onEvent?.({ at: this.elapsed, clip, name, time, string });
     });
     ecs.addSystem({
       name: 'anim-preview',
@@ -132,11 +168,71 @@ export class AnimPreview {
     this.onError?.(null);
     // 複製一份：編輯器之後修改檔案不會直接改到執行中的定義
     this.def = structuredClone(def);
-    this.sm.definition = this.def;
+    if (this.clipMode === null) this.sm.definition = this.def;
+  }
+
+  /**
+   * 換成編輯中的動畫事件（兩個模式都會觸發）
+   * @param clips 片段名稱 → 事件
+   */
+  setEvents(clips: AnimationClipEvents): void {
+    this.animator.clipEvents = structuredClone(clips);
+  }
+
+  /**
+   * 事件模式：不跑狀態機，只循環播這個片段（null：回到狀態機，從頭開始）
+   * @param clip 片段名稱
+   */
+  setClip(clip: string | null): void {
+    if (clip === this.clipMode) return;
+    this.clipMode = clip;
+    const a = this.animator;
+    if (clip === null) {
+      a.fade = Animator.create().fade; // 狀態機沒有指定淡入時用預設值
+      this.sm.definition = this.def;
+      this.restart();
+      return;
+    }
+    const sm = this.sm;
+    sm.definition = null;
+    sm.state = null;
+    a.play = clip;
+    a.loop = true;
+    a.speed = 1;
+    a.fade = 0;
+    a.token++;
+  }
+
+  /**
+   * 事件模式：停在片段的這個時間（暫停預覽）
+   * @param time 秒
+   */
+  seek(time: number): void {
+    const clipName = this.clipMode;
+    if (clipName === null) return;
+    if (this.playing) this.pause();
+    const clip = this.world.get(this.entity, Model)?.animations.find((c) => c.name === clipName);
+    const action = clip ? this.animation.animators.mixerOf(this.entity)?.existingAction(clip) : null;
+    if (action) action.time = Math.min(time, clip!.duration);
+  }
+
+  /**
+   * 試聽音效
+   * @param url 音效網址（相對 public）
+   * @param volume 音量
+   */
+  playSound(url: string, volume = 1): void {
+    this.world.getResource(AudioKey)?.play(url, { volume });
   }
 
   /** 從頭開始：輸入回到預設值、從一開始的狀態開始 */
   restart(): void {
+    if (this.clipMode !== null) {
+      // 事件模式：片段從頭播
+      this.elapsed = 0;
+      this.animator.token++;
+      return;
+    }
     const sm = this.sm;
     sm.params = {};
     sm.triggers.clear();
@@ -228,7 +324,7 @@ export class AnimPreview {
       if (model.status === 'ready') {
         this.frameModel();
         this.onModel?.(
-          model.animations.map((c) => c.name),
+          model.animations.map((c) => ({ name: c.name, duration: c.duration })),
           null,
         );
       } else this.onModel?.(null, model.error?.message ?? '載入失敗');
@@ -236,6 +332,14 @@ export class AnimPreview {
     const sm = this.sm;
     const a = this.animator;
     const progress = a.duration > 0 && a.current ? (a.time / a.duration) % 1 : 0;
-    this.onFrame?.({ state: sm.state, progress, params: sm.params, speed: a.speed });
+    this.onFrame?.({
+      state: sm.state,
+      clip: a.current,
+      time: a.time,
+      duration: a.duration,
+      progress,
+      params: sm.params,
+      speed: a.speed,
+    });
   }
 }

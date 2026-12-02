@@ -15,6 +15,8 @@ export type Selection =
   | { kind: 'state'; name: string }
   | { kind: 'transition'; index: number }
   | { kind: 'input'; name: string }
+  /** 事件模式：片段的第幾個事件 */
+  | { kind: 'event'; clip: string; index: number }
   | null;
 
 export interface GraphEvents {

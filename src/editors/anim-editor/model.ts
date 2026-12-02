@@ -40,6 +40,10 @@ export interface Issue {
   transition?: number;
   /** 問題在哪個輸入 */
   input?: string;
+  /** 問題在哪個片段（事件模式） */
+  clip?: string;
+  /** 問題在片段的第幾個事件（事件模式） */
+  event?: number;
 }
 
 /** 轉換有沒有任何會讓它等待的條件（沒有的話一進來就轉換） */

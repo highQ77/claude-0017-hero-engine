@@ -8,7 +8,16 @@
 import { h } from './fields';
 import { FOLDER, listAssets, listFiles } from './files';
 
-export type AssetKind = 'prefab' | 'model' | 'texture' | 'audio' | 'shader' | 'particle' | 'behavior' | 'anim';
+export type AssetKind =
+  | 'prefab'
+  | 'model'
+  | 'texture'
+  | 'audio'
+  | 'shader'
+  | 'particle'
+  | 'behavior'
+  | 'anim'
+  | 'animev';
 
 /** 拖曳時放在 dataTransfer 裡的資料型別 */
 export const ASSET_MIME = 'application/x-s3d-asset';
@@ -26,6 +35,7 @@ const SHADER = /\.shader\.json$/i;
 const PARTICLE = /\.particle\.json$/i;
 const BEHAVIOR = /\.bt\.json$/i;
 const ANIM = /\.animsm\.json$/i;
+const ANIMEV = /\.animev\.json$/i;
 const GROUPS: [AssetKind, string, string][] = [
   ['prefab', '預製物件', '📦'],
   ['model', '模型', '▲'],
@@ -35,6 +45,7 @@ const GROUPS: [AssetKind, string, string][] = [
   ['particle', '粒子特效', '✦'],
   ['behavior', '行為樹（AI）', '🧠'],
   ['anim', '動畫狀態機', '🏃'],
+  ['animev', '動畫事件', '⏱'],
 ];
 
 export class AssetPanel {
@@ -60,6 +71,7 @@ export class AssetPanel {
         ...assets.filter((a) => PARTICLE.test(a.path)).map((a): AssetRef => ({ kind: 'particle', path: a.path })),
         ...assets.filter((a) => BEHAVIOR.test(a.path)).map((a): AssetRef => ({ kind: 'behavior', path: a.path })),
         ...assets.filter((a) => ANIM.test(a.path)).map((a): AssetRef => ({ kind: 'anim', path: a.path })),
+        ...assets.filter((a) => ANIMEV.test(a.path)).map((a): AssetRef => ({ kind: 'animev', path: a.path })),
       ];
     } catch (error) {
       this.el.innerHTML = '';
@@ -101,7 +113,9 @@ export class AssetPanel {
                     ? `${item.path}\n拖到物件上：讓它用這棵行為樹（加上 AI 大腦、轉向移動、找路）；拖到空白處：新增一個角色；雙擊用行為樹編輯器打開`
                     : kind === 'anim'
                       ? `${item.path}\n拖到有模型的物件上：讓它用這個動畫狀態機（沒有動畫元件時一起加上）；雙擊用動畫編輯器打開`
-                      : `${item.path}\n拖到畫面上放置；雙擊預覽`;
+                      : kind === 'animev'
+                        ? `${item.path}\n拖到有模型的物件上：播到標記的時間點時發出動畫事件（沒有動畫元件時一起加上）；雙擊用動畫編輯器打開`
+                        : `${item.path}\n拖到畫面上放置；雙擊預覽`;
         if (kind === 'texture') {
           const img = h('img', 'asset-thumb');
           img.src = item.path;

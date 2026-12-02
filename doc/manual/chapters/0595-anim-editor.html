@@ -1,9 +1,9 @@
 <!-- group: 核心 -->
 <h1>動畫編輯器</h1>
-<p class="lead">動畫編輯器是開發時使用的網頁工具，用來決定角色<b>什麼時候、怎麼播</b>哪個動作：待機、走路、跑步、攻擊之間怎麼切換，切換時混合多久。動作本身（骨架、關鍵影格）在 Blender 這類 3D 軟體做好、匯出成 glb；這裡不編輯關鍵影格。做好的狀態機存成 <code>public/anims/名稱.animsm.json</code>，場景檔寫 <code>&lt;AnimationStateMachine src="…"/&gt;</code> 就會載入。它只在 <code>node hero dev</code> 時提供。</p>
+<p class="lead">動畫編輯器是開發時使用的網頁工具，用來決定角色<b>什麼時候、怎麼播</b>哪個動作：待機、走路、跑步、攻擊之間怎麼切換，切換時混合多久；也可以在片段上標<b>事件</b>（播到某一格時通知遊戲、播腳步聲）。動作本身（骨架、關鍵影格）在 Blender 這類 3D 軟體做好、匯出成 glb；這裡不編輯關鍵影格。做好的狀態機存成 <code>public/anims/名稱.animsm.json</code>，場景檔寫 <code>&lt;AnimationStateMachine src="…"/&gt;</code> 就會載入；事件存成同一個名稱的 <code>名稱.animev.json</code>。它只在 <code>node hero dev</code> 時提供。</p>
 
 <h2>開啟</h2>
-<p>執行 <code>node hero dev</code> 後打開 <code>/anim-editor.html</code>，或按任何一個編輯器頁首切換列的「動畫」。網址加上 <code>?file=名稱</code> 直接開啟那個檔案，<code>?model=models/角色.glb</code> 指定預覽的模型（不改檔案）。<a href="#/scene-editor">3D 場景編輯器</a>屬性面板的「在動畫編輯器打開」會把這兩個都帶過來。</p>
+<p>執行 <code>node hero dev</code> 後打開 <code>/anim-editor.html</code>，或按任何一個編輯器頁首切換列的「動畫」。網址加上 <code>?file=名稱</code> 直接開啟那個檔案，<code>?model=models/角色.glb</code> 指定預覽的模型（不改檔案），<code>?mode=events</code> 直接進事件模式。<a href="#/scene-editor">3D 場景編輯器</a>屬性面板的「在動畫編輯器打開」會把這兩個都帶過來。</p>
 
 <h2>概念</h2>
 <ul>
@@ -89,6 +89,23 @@ world.events.on(AnimationStateChanged, ({ entity, from, to }) => {
 });
 </script>
 <p>開發時在動畫編輯器存檔，執行中的遊戲（和 3D 場景編輯器）會自動換上新的內容：目前的狀態還在就保留，新的輸入用預設值。3D 場景編輯器的屬性面板會即時顯示目前的狀態與輸入的值。</p>
+
+<h2>事件模式</h2>
+<p>工具列的「狀態機／事件」切換模式。同一個名稱的兩個檔案一起開、一起存：<code>soldier.animsm.json</code>（狀態機）、<code>soldier.animev.json</code>（事件）；只存有修改的那個，還沒有事件時不會產生事件檔案。復原／重做兩個模式共用。</p>
+<ul>
+  <li><b>左邊上面：片段</b>。預覽模型裡的動畫片段、長度、已經標了幾個事件；檔案裡有、模型裡沒有的片段也會列出（提醒）。點一下切換，預覽改成只循環播這個片段。</li>
+  <li><b>左邊下面：觸發的事件</b>。預覽時每個觸發的事件記一筆（時間、片段、名稱、文字、標在第幾秒）。</li>
+  <li><b>中間上面：時間軸</b>。片段的長度攤開成尺規，每秒 30 格；紅線是播放位置。
+    <ul>
+      <li>點、拖曳尺規或空白處：播放位置移到那裡，預覽停在那一格（看姿勢決定腳哪一格著地）；<kbd>←</kbd>／<kbd>→</kbd> 前後一格。</li>
+      <li>雙擊空白處，或按 <kbd>E</kbd>、「＋ 事件」：在那裡（播放位置）加一個事件，名稱沿用上一個。</li>
+      <li>拖曳菱形標記改時間（對齊格；按住 <kbd>Alt</kbd> 不對齊）；點一下選取；<kbd>Delete</kbd> 刪除、<kbd>⌘D</kbd> 複製一份。預覽播到事件時標記會閃一下。</li>
+    </ul>
+  </li>
+  <li><b>右邊：事件</b>。名稱、時間（秒，旁邊顯示第幾格；「用播放位置」把時間設成紅線的位置）、附帶的整數、小數、文字（都可以不填）、音效（public 裡的音檔）與音量，「▶ 試聽」。預覽時有音效的事件也會播。</li>
+  <li><b>檢查</b>：事件沒有名稱（錯誤）；時間超過片段長度（不會觸發）、預覽的模型裡沒有這個片段、找不到音效（提醒）。</li>
+</ul>
+<p>在遊戲裡：3D 場景編輯器把素材面板的「動畫事件」拖到有模型的物件上（設定「動畫」元件的「事件」），或場景檔寫 <code>&lt;Animator events="anims/soldier.animev.json"/&gt;</code>，再用 <code>world.events.on(AnimationClipEvent, …)</code> 接收（見<a href="#/animation">動畫</a>）。事件模式的「複製程式碼」會依檔案裡的事件名稱產生範例。開發時存檔後，執行中的遊戲會自動換上新的事件。</p>
 
 <h2>從 Blender 匯出</h2>
 <ul>

@@ -1,10 +1,15 @@
 /**
- * 動畫編輯器：決定角色「什麼時候、怎麼播」哪個動作（動作本身在 Blender 做），
- * 存成 public/anims/<名稱>.animsm.json，遊戲用 <AnimationStateMachine src="…"/> 載入（src/animation/smFile.ts）。
+ * 動畫編輯器：決定角色「什麼時候、怎麼播」哪個動作（動作本身在 Blender 做）。一個名稱兩個檔案：
+ * - 狀態機模式：public/anims/<名稱>.animsm.json，遊戲用 <AnimationStateMachine src="…"/> 載入（src/animation/smFile.ts）
+ * - 事件模式：public/anims/<名稱>.animev.json，遊戲用 <Animator events="…"/> 載入（src/animation/eventsFile.ts）
  *
+ * 狀態機模式：
  * - 左：輸入（數字、開關、觸發）與預覽時的即時控制、狀態變化紀錄
  * - 中上：狀態圖（方塊是狀態、箭頭是轉換）；中下：用引擎本身執行的 3D 預覽
  * - 右：選取的狀態、轉換、輸入的屬性；沒有選取時是整個檔案的設定與在遊戲裡使用的程式
+ * 事件模式：
+ * - 左：模型裡的片段與事件紀錄；中上：選取片段的時間軸（播放位置、事件標記）；預覽只循環播這個片段
+ * - 右：選取事件的資料（名稱、時間、整數、小數、文字、音效）
  */
 import {
   ANIMATION_CONDITION_OPS,
@@ -13,18 +18,39 @@ import {
   type AnimationInputType,
   type AnimationTransitionDef,
 } from '../../animation/StateMachine';
+import { type AnimEventsFile, type AnimationEventDef, stringifyAnimEventsFile } from '../../animation/eventsFile';
 import { type AnimSMFile, checkAnimSMName, stringifyAnimSMFile } from '../../animation/smFile';
 import { dialogOpen, showAlert, showConfirm, showPrompt } from '../shared/dialog';
 import { h } from '../shared/dom';
 import { storage } from '../shared/storage';
 import {
-  type AnimSMFileInfo,
+  type ClipInfo,
+  FPS,
+  addEvent,
+  checkEvents,
+  eventLabel,
+  eventsOf,
+  eventsUsageCode,
+  fmtTime,
+  newEventsFile,
+  pruneEmpty,
+  snapTime,
+  sortEvents,
+} from './events';
+import {
+  deleteAnimEventsFile,
   deleteAnimSMFile,
+  eventsFileOf,
   fileNameOf,
+  listAnimEventsFiles,
   listAnimSMFiles,
   listModels,
+  listSounds,
+  readAnimEventsFile,
   readAnimSMFile,
+  smFileOf,
   smNameOf,
+  writeAnimEventsFile,
   writeAnimSMFile,
 } from './files';
 import { GraphView, type Selection } from './graph';
@@ -45,10 +71,12 @@ import {
   usageCode,
 } from './model';
 import { AnimPreview } from './preview';
+import { TimelineView } from './timeline';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const LAST_FILE_KEY = 'hero-anim-editor/last-file';
 const VIEW_KEY = 'hero-anim-editor/view';
+const MODE_KEY = 'hero-anim-editor/mode';
 
 const TYPE_LABEL: Record<AnimationInputType, string> = { number: '數字', bool: '開關', trigger: '觸發' };
 const OP_LABEL: Record<AnimationConditionOp, string> = {
@@ -62,22 +90,57 @@ const OP_LABEL: Record<AnimationConditionOp, string> = {
 
 // ───────── 狀態 ─────────
 
+/** 狀態機 */
 let file: AnimSMFile = newFile();
-let fileName: string | null = null;
+/** 動畫事件 */
+let events: AnimEventsFile = newEventsFile();
+/** 名稱（soldier → soldier.animsm.json、soldier.animev.json）；還沒存是 null */
+let docName: string | null = null;
+/** 兩個檔案在磁碟上有沒有（沒有的那個，內容有改才存） */
+let smOnDisk = false;
+let evOnDisk = false;
 let savedText = stringifyAnimSMFile(file);
-let files: AnimSMFileInfo[] = [];
+let savedEvText = stringifyAnimEventsFile(events);
+/** public/anims 裡有的名稱（兩種檔案） */
+let smNames: string[] = [];
+let evNames: string[] = [];
 let models: string[] = [];
+/** 專案裡的音效（還沒讀到是 null） */
+let sounds: string[] | null = null;
 let selection: Selection = null;
 let issues: Issue[] = [];
-/** 預覽模型裡的片段（還沒載入是 null） */
+/** 預覽模型裡的片段名稱、長度（還沒載入是 null） */
+let clipInfos: ClipInfo[] | null = null;
 let clips: string[] | null = null;
 /** 上次顯示在左邊控制上的輸入值（變了才更新） */
 let lastParams = '';
+/** 狀態機模式或事件模式 */
+let mode: 'sm' | 'events' = storage.get(MODE_KEY) === 'events' ? 'events' : 'sm';
+/** 事件模式選取的片段 */
+let clipSel: string | null = null;
 
 const undoStack: string[] = [];
 const redoStack: string[] = [];
-const snapshot = () => JSON.stringify({ file, selection });
-const isDirty = () => stringifyAnimSMFile(file) !== savedText;
+const snapshot = () => JSON.stringify({ file, events, selection, clipSel });
+/** 不含 editor（預覽的模型、節點位置）的內容 */
+const coreText = (f: object) => JSON.stringify({ ...f, editor: undefined });
+/** 狀態機要不要存（還沒有檔案時：只改了預覽的模型、位置不算） */
+const smNeedsSave = () =>
+  smOnDisk
+    ? stringifyAnimSMFile(file) !== savedText
+    : coreText(JSON.parse(stringifyAnimSMFile(file))) !== coreText(JSON.parse(savedText));
+/** 事件要不要存（還沒有檔案時：有事件才存） */
+const evNeedsSave = () =>
+  evOnDisk ? stringifyAnimEventsFile(evToSave()) !== savedEvText : Object.values(events.clips).some((l) => l.length);
+const isDirty = () => smNeedsSave() || evNeedsSave();
+/** 要存的事件檔案（拿掉空的片段、預覽的模型跟狀態機一樣） */
+function evToSave(): AnimEventsFile {
+  const out = structuredClone(events);
+  pruneEmpty(out);
+  if (file.editor?.model) out.editor = { model: file.editor.model };
+  else delete out.editor;
+  return out;
+}
 
 const graph = new GraphView($('graph'), {
   select: (sel) => select(sel),
@@ -89,6 +152,16 @@ const graph = new GraphView($('graph'), {
 
 const preview = new AnimPreview($('view'));
 
+const timeline = new TimelineView($('timeline'), {
+  select: (index) => select(index === null || !clipSel ? null : { kind: 'event', clip: clipSel, index }),
+  seek: (time) => {
+    preview.seek(time);
+    updatePlayBtn();
+  },
+  moveEvent: (index, time) => moveEvent(index, time),
+  addEvent: (time) => addEventAt(time),
+});
+
 /**
  * 修改：先記錄復原，再執行 fn，之後重畫。fn 回傳文字代表失敗（顯示訊息、還原，不記錄）
  */
@@ -96,7 +169,7 @@ function change(fn: () => string | null | void, options: { keepProps?: boolean }
   const before = snapshot();
   const error = fn();
   if (typeof error === 'string') {
-    file = (JSON.parse(before) as { file: AnimSMFile }).file;
+    ({ file, events } = JSON.parse(before) as { file: AnimSMFile; events: AnimEventsFile });
     toast(error, true);
     refresh();
     return false;
@@ -111,9 +184,11 @@ function change(fn: () => string | null | void, options: { keepProps?: boolean }
 }
 
 function restore(text: string): void {
-  const s = JSON.parse(text) as { file: AnimSMFile; selection: Selection };
+  const s = JSON.parse(text) as { file: AnimSMFile; events: AnimEventsFile; selection: Selection; clipSel: string };
   file = s.file;
+  events = s.events;
   selection = s.selection;
+  if (mode === 'events' && s.clipSel && s.clipSel !== clipSel) selectClip(s.clipSel, selection);
   refresh();
 }
 function undo(): void {
@@ -134,24 +209,36 @@ function validSelection(sel: Selection): Selection {
   if (!sel) return null;
   if (sel.kind === 'state') return file.states[sel.name] ? sel : null;
   if (sel.kind === 'transition') return file.transitions[sel.index] ? sel : null;
+  if (sel.kind === 'event') return events.clips[sel.clip]?.[sel.index] ? sel : null;
   return file.inputs[sel.name] ? sel : null;
 }
 
 /** 整份重畫（keepProps：不重畫屬性面板，例如正在輸入時） */
 function refresh(keepProps = false): void {
   selection = validSelection(selection);
-  issues = checkFile(file, clips);
-  graph.render(file, selection, issues);
+  issues = mode === 'sm' ? checkFile(file, clips) : checkEvents(events, clipInfos, sounds);
+  renderMain();
   preview.setDefinition(file);
-  renderInputs();
+  preview.setEvents(events.clips);
   if (!keepProps) renderProps();
   refreshUI();
 }
 
+/** 依模式畫左邊與中間（狀態圖或時間軸） */
+function renderMain(): void {
+  if (mode === 'sm') {
+    graph.render(file, selection, issues);
+    renderInputs();
+  } else {
+    renderClipList();
+    renderTimeline();
+  }
+}
+
 function select(sel: Selection): void {
   selection = validSelection(sel);
-  graph.render(file, selection, issues);
-  renderInputs();
+  if (selection?.kind === 'event' && selection.clip !== clipSel) return selectClip(selection.clip, selection);
+  renderMain();
   renderProps();
 }
 
@@ -237,6 +324,8 @@ async function deleteSelected(): Promise<void> {
     change(() => deleteState(file, sel.name));
   } else if (sel.kind === 'transition') {
     change(() => void file.transitions.splice(sel.index, 1));
+  } else if (sel.kind === 'event') {
+    change(() => void events.clips[sel.clip]?.splice(sel.index, 1));
   } else {
     const use = inputUsage(file, sel.name);
     const n = use.transitions.length + use.states.length;
@@ -273,6 +362,17 @@ function duplicateSelected(): void {
       })
     )
       select({ kind: 'state', name });
+  } else if (sel?.kind === 'event') {
+    const list = eventsOf(events, sel.clip);
+    const copy = { ...list[sel.index], time: snapTime(list[sel.index].time + 2 / FPS) };
+    let index = -1;
+    if (
+      change(() => {
+        list.push(copy);
+        index = sortEvents(list, copy);
+      })
+    )
+      select({ kind: 'event', clip: sel.clip, index });
   } else if (sel?.kind === 'transition') {
     let index = -1;
     if (
@@ -405,7 +505,10 @@ const props = $('props');
 function renderProps(): void {
   props.replaceChildren();
   const sel = selection;
-  if (sel?.kind === 'state') renderStateProps(sel.name);
+  if (mode === 'events') {
+    if (sel?.kind === 'event') renderEventProps(sel.clip, sel.index);
+    else renderClipProps();
+  } else if (sel?.kind === 'state') renderStateProps(sel.name);
   else if (sel?.kind === 'transition') renderTransitionProps(sel.index);
   else if (sel?.kind === 'input') renderInputProps(sel.name);
   else renderFileProps();
@@ -419,7 +522,7 @@ function head(title: string, chip: string): HTMLDivElement {
 
 function renderFileProps(): void {
   $('propsTitle').textContent = '檔案';
-  props.append(head(fileName ? smNameOf(fileName) : '未命名', '動畫狀態機'));
+  props.append(head(docName ?? '未命名', '動畫狀態機'));
   props.append(
     h(
       'div',
@@ -460,7 +563,7 @@ function renderFileProps(): void {
 
   const use = section('在遊戲裡使用', button('複製', copyCode, 'ghost'));
   const box = h('div', 'usage');
-  box.append(h('pre', '', usageCode(file, `anims/${fileName ?? '名稱.animsm.json'}`, file.editor?.model ?? '')));
+  box.append(h('pre', '', codeText()));
   use.append(box);
   props.append(use);
 }
@@ -872,6 +975,362 @@ function renameInputTo(from: string, to: string): void {
   if (change(() => renameInput(file, from, to.trim()))) select({ kind: 'input', name: to.trim() });
 }
 
+// ───────── 事件模式 ─────────
+
+/** 事件模式的預覽播放位置（片段的秒數） */
+let playTime = 0;
+
+/** 片段的長度：模型裡有就用模型的，沒有時用最後一個事件之後一點 */
+function clipDuration(clip: string): number {
+  const info = clipInfos?.find((c) => c.name === clip);
+  if (info) return info.duration;
+  const list = events.clips[clip] ?? [];
+  return Math.max(1, ...list.map((e) => e.time + 0.25));
+}
+
+/** 事件模式的所有片段：模型裡的，加上檔案裡有事件、模型裡沒有的 */
+function clipNames(): string[] {
+  const names = clipInfos?.map((c) => c.name) ?? [];
+  for (const [clip, list] of Object.entries(events.clips)) if (list.length && !names.includes(clip)) names.push(clip);
+  return names;
+}
+
+/**
+ * 換到事件模式的某個片段（預覽改成循環播這個片段）
+ * @param clip 片段名稱
+ * @param sel 換過去之後選取的東西
+ */
+function selectClip(clip: string | null, sel: Selection = null): void {
+  clipSel = clip;
+  selection = validSelection(sel);
+  playTime = 0;
+  if (mode === 'events') {
+    preview.setClip(clip);
+    eventLog.replaceChildren();
+  }
+  renderMain();
+  renderProps();
+}
+
+function renderTimeline(): void {
+  const clip = clipSel;
+  const index = selection?.kind === 'event' && selection.clip === clip ? selection.index : null;
+  timeline.render(
+    clip,
+    clip ? clipDuration(clip) : 0,
+    clip ? (events.clips[clip] ?? []) : [],
+    index,
+    issues.filter((i) => i.clip === clip),
+  );
+}
+
+const clipListEl = $('clipList');
+function renderClipList(): void {
+  clipListEl.replaceChildren();
+  const names = clipNames();
+  if (!names.length) {
+    clipListEl.append(
+      h('div', 'p-empty', clipInfos ? '這個模型沒有動畫片段' : '在預覽上方選一個模型，這裡會列出它的動畫片段'),
+    );
+    return;
+  }
+  for (const name of names) {
+    const info = clipInfos?.find((c) => c.name === name);
+    const n = events.clips[name]?.length ?? 0;
+    const level = issues.some((i) => i.clip === name && i.level === 'error')
+      ? 'error'
+      : issues.some((i) => i.clip === name)
+        ? 'warn'
+        : '';
+    const item = h('div', `clip-item${name === clipSel ? ' selected' : ''}${level ? ` issue-${level}` : ''}`);
+    item.append(
+      h('span', 'name', name),
+      h('span', 'meta', info ? `${fmtTime(info.duration)}s` : '模型裡沒有'),
+      h('span', `count${n ? '' : ' zero'}`, String(n)),
+    );
+    item.title = `${name}${info ? `　${fmtTime(info.duration)} 秒` : '（預覽的模型裡沒有這個片段）'}　${n} 個事件`;
+    item.addEventListener('click', () => selectClip(name));
+    clipListEl.append(item);
+  }
+}
+
+/** 在這個時間加一個事件（選取的片段） */
+function addEventAt(time: number): void {
+  const clip = clipSel;
+  if (!clip) return toast('先在左邊選一個片段');
+  let index = -1;
+  if (change(() => void (index = addEvent(events, clip, Math.min(snapTime(time), clipDuration(clip))))))
+    select({ kind: 'event', clip, index });
+}
+
+/** 事件拖到新的時間 */
+function moveEvent(index: number, time: number): void {
+  const clip = clipSel;
+  if (!clip) return;
+  const list = eventsOf(events, clip);
+  const ev = list[index];
+  if (!ev) return;
+  let next = index;
+  change(() => {
+    ev.time = Math.round(time * 1000) / 1000;
+    next = sortEvents(list, ev);
+  });
+  select({ kind: 'event', clip, index: next });
+}
+
+/** 可以清空的數字欄位（空白：拿掉這個欄位） */
+function optNumberInput(
+  value: number | undefined,
+  onChange: (v: number | undefined) => void,
+  opts: { step?: number; min?: number; max?: number; placeholder?: string; integer?: boolean } = {},
+): HTMLInputElement {
+  const el = h('input');
+  el.type = 'number';
+  el.value = value === undefined ? '' : String(value);
+  el.step = String(opts.step ?? 0.1);
+  el.placeholder = opts.placeholder ?? '（沒有）';
+  if (opts.min !== undefined) el.min = String(opts.min);
+  if (opts.max !== undefined) el.max = String(opts.max);
+  el.addEventListener('change', () => {
+    if (el.value.trim() === '') return onChange(undefined);
+    let v = Number(el.value);
+    if (!Number.isFinite(v)) {
+      el.value = value === undefined ? '' : String(value);
+      return;
+    }
+    if (opts.integer) v = Math.round(v);
+    if (opts.min !== undefined) v = Math.max(opts.min, v);
+    if (opts.max !== undefined) v = Math.min(opts.max, v);
+    onChange(v);
+  });
+  return el;
+}
+
+/** 改事件的一個欄位（undefined、空字串：拿掉） */
+function setEventField<K extends keyof AnimationEventDef>(
+  clip: string,
+  index: number,
+  key: K,
+  value: AnimationEventDef[K] | undefined,
+): void {
+  change(() => {
+    const ev = events.clips[clip]?.[index];
+    if (!ev) return;
+    if (value === undefined || value === '') delete ev[key];
+    else ev[key] = value;
+  });
+}
+
+const soundList = h('datalist');
+soundList.id = 'soundList';
+document.body.append(soundList);
+function renderSoundList(): void {
+  soundList.replaceChildren(
+    ...(sounds ?? []).map((s) => {
+      const o = h('option');
+      o.value = s;
+      return o;
+    }),
+  );
+}
+
+function renderEventProps(clip: string, index: number): void {
+  const list = events.clips[clip] ?? [];
+  const ev = list[index];
+  $('propsTitle').textContent = '事件';
+  props.append(head(ev.name || '（沒有名稱）', `${clip} · 第 ${index + 1} 個`));
+  const own = issueList(issues.filter((i) => i.clip === clip && i.event === index));
+  if (own) props.append(own);
+
+  const nameEl = textInput(ev.name, (v) => setEventField(clip, index, 'name', v.trim()));
+  nameEl.placeholder = '例如 step、hit';
+  props.append(row('名稱', '遊戲收到 AnimationClipEvent 時用 name 判斷是哪個事件', nameEl));
+
+  const frame = h('span', 'unit', `第 ${Math.round(ev.time * FPS)} 格`);
+  const timeEl = numberInput(
+    ev.time,
+    (v) => {
+      const t = Math.min(Math.max(0, v), clipDuration(clip));
+      let next = index;
+      change(() => {
+        const e = events.clips[clip][index];
+        e.time = Math.round(t * 1000) / 1000;
+        next = sortEvents(events.clips[clip], e);
+      });
+      select({ kind: 'event', clip, index: next });
+      preview.seek(t);
+      updatePlayBtn();
+    },
+    { min: 0, max: clipDuration(clip), step: Math.round((1 / FPS) * 10000) / 10000 },
+  );
+  props.append(
+    row(
+      '時間（秒）',
+      `片段播到這裡時觸發（0 是開頭）；時間軸上拖曳會對齊每秒 ${FPS} 格`,
+      timeEl,
+      frame,
+      button(
+        '用播放位置',
+        () => {
+          const t = snapTime(playTime);
+          let next = index;
+          change(() => {
+            const e = events.clips[clip][index];
+            e.time = Math.min(t, clipDuration(clip));
+            next = sortEvents(events.clips[clip], e);
+          });
+          select({ kind: 'event', clip, index: next });
+        },
+        'ghost',
+        '把時間設成時間軸上紅線的位置',
+      ),
+    ),
+  );
+
+  const data = section('附帶的資料');
+  data.append(
+    h('div', 'p-desc', '都可以不填。遊戲收到的事件裡：int、float 沒填是 0，string 沒填是空字串。'),
+    row(
+      '整數 int',
+      '例如傷害、第幾隻腳',
+      optNumberInput(ev.int, (v) => setEventField(clip, index, 'int', v), { step: 1, integer: true }),
+    ),
+    row(
+      '小數 float',
+      '例如力道',
+      optNumberInput(ev.float, (v) => setEventField(clip, index, 'float', v)),
+    ),
+    row(
+      '文字 string',
+      '例如 left、right、特效的名稱',
+      textInput(ev.string ?? '', (v) => setEventField(clip, index, 'string', v)),
+    ),
+  );
+  props.append(data);
+
+  const snd = section('音效');
+  const soundEl = textInput(ev.sound ?? '', (v) => setEventField(clip, index, 'sound', v.trim()));
+  soundEl.setAttribute('list', 'soundList');
+  soundEl.placeholder = sounds?.length ? '選或輸入 public 裡的音效' : '（public 裡沒有 .mp3／.ogg／.wav）';
+  snd.append(
+    h('div', 'p-desc', '遊戲裝了 AudioPlugin 時，觸發的同時在角色的位置播放。預覽時也會播。'),
+    row('音效', '相對 public 的路徑，例如 sounds/step.wav', soundEl),
+    row(
+      '音量',
+      '0～1（預設 1）',
+      optNumberInput(ev.volume, (v) => setEventField(clip, index, 'volume', v), {
+        min: 0,
+        max: 1,
+        step: 0.05,
+        placeholder: '1',
+      }),
+      button(
+        '▶ 試聽',
+        () => {
+          if (!ev.sound) return toast('還沒選音效');
+          preview.playSound(ev.sound, ev.volume ?? 1);
+        },
+        'ghost',
+      ),
+    ),
+  );
+  props.append(snd);
+
+  const tools = h('div', 'p-actions');
+  tools.append(
+    button('複製一份', duplicateSelected, '', '⌘D'),
+    button('刪除', () => void deleteSelected(), 'danger', 'Delete'),
+  );
+  props.append(tools);
+}
+
+function renderClipProps(): void {
+  const clip = clipSel;
+  $('propsTitle').textContent = clip ? '片段' : '事件';
+  props.append(head(clip ?? docName ?? '未命名', clip ? '片段的事件' : '動畫事件'));
+  props.append(
+    h(
+      'div',
+      'p-desc',
+      '事件標在片段的某個時間點，播到那裡時通知遊戲（腳步聲、攻擊打中的那一格、特效）。動作本身在 Blender 做，這裡只標時間。',
+    ),
+  );
+  if (clip) {
+    const list = events.clips[clip] ?? [];
+    const own = issueList(issues.filter((i) => i.clip === clip && i.event === undefined));
+    if (own) props.append(own);
+    const s = section(
+      '事件',
+      button('＋ 在播放位置', () => addEventAt(playTime), 'ghost', 'E'),
+    );
+    if (!list.length) s.append(h('div', 'p-empty', '還沒有事件：在時間軸上雙擊，或按「＋ 在播放位置」。'));
+    const ul = h('div', 't-list');
+    list.forEach((ev, i) => {
+      const it = h('div', 't-item ev-item');
+      it.append(h('span', 'n', `${fmtTime(ev.time)}s`), h('span', 's', eventLabel(ev)));
+      it.addEventListener('click', () => {
+        select({ kind: 'event', clip, index: i });
+        preview.seek(ev.time);
+        updatePlayBtn();
+      });
+      ul.append(it);
+    });
+    s.append(ul);
+    props.append(s);
+  }
+
+  const help = section('操作');
+  const ul = h('div', 'p-empty');
+  ul.innerHTML =
+    '<ul><li>點、拖曳時間軸：移動播放位置（預覽停在那一格）；←／→：前後一格</li>' +
+    '<li>雙擊時間軸空白處、E：加事件（對齊每秒 30 格，按住 Alt 不對齊）</li>' +
+    '<li>拖曳標記：改時間；Delete：刪除；⌘D：複製一份</li><li>空白鍵：播放／暫停</li></ul>';
+  help.append(ul);
+  props.append(help);
+
+  const use = section('在遊戲裡使用', button('複製', copyCode, 'ghost'));
+  const box = h('div', 'usage');
+  box.append(h('pre', '', codeText()));
+  use.append(box);
+  props.append(use);
+}
+
+/** 事件觸發紀錄 */
+const eventLog = $('eventLog');
+function addEventLog(at: number, clip: string, name: string, time: number, str: string): void {
+  const line = h('div', 'log-row');
+  line.append(
+    h('span', 't', at.toFixed(2)),
+    h('span', '', `${clip} · ${name}${str ? `（${str}）` : ''} @${fmtTime(time)}`),
+  );
+  eventLog.prepend(line);
+  while (eventLog.childElementCount > 60) eventLog.lastElementChild?.remove();
+}
+
+/** 換模式（狀態機／事件） */
+function setMode(next: 'sm' | 'events'): void {
+  if (next === mode) return;
+  mode = next;
+  storage.set(MODE_KEY, mode);
+  document.body.dataset.mode = mode;
+  for (const b of document.querySelectorAll<HTMLButtonElement>('#modeSwitch button'))
+    b.classList.toggle('active', b.dataset.mode === mode);
+  selection = null;
+  if (mode === 'events') {
+    if (!clipSel || !clipNames().includes(clipSel)) clipSel = clipNames()[0] ?? null;
+    preview.setClip(clipSel);
+  } else {
+    preview.setClip(null);
+    logEl.replaceChildren();
+    lastParams = '';
+  }
+  eventLog.replaceChildren();
+  refresh();
+  if (mode === 'sm') graph.fit();
+}
+for (const b of document.querySelectorAll<HTMLButtonElement>('#modeSwitch button'))
+  b.addEventListener('click', () => setMode(b.dataset.mode as 'sm' | 'events'));
+
 // ───────── 左：輸入與即時控制 ─────────
 
 const inputsEl = $('inputs');
@@ -1015,21 +1474,29 @@ const viewMsg = $('viewMsg');
 let modelError: string | null = null;
 let defError: string | null = null;
 function showViewMsg(): void {
-  const msg = defError
-    ? `定義有錯誤，預覽用上一次正確的內容：${defError}`
-    : modelError
-      ? `模型載入失敗：${modelError}`
-      : !file.editor?.model
-        ? '在上面選一個預覽用的模型（專案 public 裡的 .glb）'
-        : null;
+  const msg =
+    defError && mode === 'sm'
+      ? `定義有錯誤，預覽用上一次正確的內容：${defError}`
+      : modelError
+        ? `模型載入失敗：${modelError}`
+        : !file.editor?.model
+          ? '在上面選一個預覽用的模型（專案 public 裡的 .glb）'
+          : null;
   viewMsg.hidden = !msg;
   viewMsg.textContent = msg ?? '';
-  viewMsg.className = `view-msg ${defError || modelError ? 'error' : 'info'}`;
+  viewMsg.className = `view-msg ${(defError && mode === 'sm') || modelError ? 'error' : 'info'}`;
 }
 
 preview.onModel = (list, error) => {
-  clips = list;
+  clipInfos = list;
+  clips = list?.map((c) => c.name) ?? null;
   modelError = error;
+  // 事件模式：還沒選片段（或模型裡沒有）時選第一個
+  if (mode === 'events' && (!clipSel || !clipNames().includes(clipSel))) {
+    clipSel = clipNames()[0] ?? null;
+    selection = null;
+  }
+  if (mode === 'events') preview.setClip(clipSel);
   showViewMsg();
   refresh(true);
   renderProps();
@@ -1041,13 +1508,30 @@ preview.onError = (message) => {
 let fired: number | null = null;
 let firedTimer = 0;
 preview.onChange = ({ time, from, to, transition }) => {
+  if (mode !== 'sm') return;
   addLog(time, from, to, transition);
   fired = transition;
   clearTimeout(firedTimer);
   firedTimer = window.setTimeout(() => (fired = null), 900);
 };
+preview.onEvent = ({ at, clip, name, time, string }) => {
+  addEventLog(at, clip, name, time, string);
+  if (mode === 'events' && clip === clipSel) {
+    const list = events.clips[clip] ?? [];
+    const i = list.findIndex((e) => e.name === name && Math.abs(e.time - time) < 1e-6);
+    if (i >= 0) timeline.flash(i);
+  }
+};
 const liveState = $('liveState');
-preview.onFrame = ({ state, progress, params, speed }) => {
+preview.onFrame = ({ state, clip, time, duration, progress, params, speed }) => {
+  if (mode === 'events') {
+    if (clip && clip === clipSel) {
+      playTime = time;
+      timeline.setTime(time);
+    }
+    liveState.textContent = clip ? `● ${clip}  ${fmtTime(time)} / ${fmtTime(duration)}s` : '';
+    return;
+  }
   graph.setLive(state, fired, progress);
   liveState.textContent = state ? `● ${state}  ×${speed.toFixed(2)}` : '';
   const key = JSON.stringify(params);
@@ -1074,10 +1558,14 @@ function renderModelSelect(): void {
 }
 function applyModel(): void {
   const url = file.editor?.model ?? '';
-  if (!url) clips = null;
+  if (!url) {
+    clips = null;
+    clipInfos = null;
+  }
   modelError = null;
   preview.setModel(url);
   logEl.replaceChildren();
+  eventLog.replaceChildren();
   showViewMsg();
 }
 modelSelect.addEventListener('change', () => {
@@ -1102,9 +1590,18 @@ function step(): void {
   preview.step();
   updatePlayBtn();
 }
+/** 事件模式：播放位置前後移一格 */
+function stepFrame(dir: -1 | 1): void {
+  if (!clipSel) return;
+  const d = clipDuration(clipSel);
+  const t = Math.min(d, Math.max(0, snapTime(playTime) + dir / FPS));
+  preview.seek(t);
+  updatePlayBtn();
+}
 function restartPreview(): void {
   preview.restart();
   logEl.replaceChildren();
+  eventLog.replaceChildren();
   lastParams = '';
 }
 playBtn.addEventListener('click', togglePlay);
@@ -1117,6 +1614,8 @@ $<HTMLSelectElement>('speedSelect').addEventListener('change', (e) => {
 $('frameBtn').addEventListener('click', () => preview.frameModel());
 $('fitBtn').addEventListener('click', () => graph.fit());
 $('addStateBtn').addEventListener('click', () => addState());
+$('addEventBtn').addEventListener('click', () => addEventAt(playTime));
+$('clearEvLogBtn').addEventListener('click', () => eventLog.replaceChildren());
 
 // 預覽高度
 const viewWrap = $('viewWrap');
@@ -1152,47 +1651,77 @@ function saveView(): void {
 }
 
 // ───────── 檔案 ─────────
+// 一個名稱兩個檔案：soldier.animsm.json（狀態機）、soldier.animev.json（事件），一起開、一起存
+
+/** 使用者輸入的名稱 → 名稱（不合法時 null） */
+const nameOf = (input: string) => {
+  const f = fileNameOf(input.replace(/\.animev\.json$/, ''));
+  return f ? smNameOf(f) : null;
+};
+const evNameOf = (file: string) => file.replace(/\.animev\.json$/, '');
+/** 所有名稱（兩種檔案合起來） */
+const allNames = () => [...new Set([...smNames, ...evNames])].sort();
 
 const fileSelect = $<HTMLSelectElement>('fileSelect');
 function renderFileSelect(): void {
   fileSelect.replaceChildren();
-  const head = h('option', '', files.length ? '開啟…' : '（public/anims 還沒有檔案）');
+  const names = allNames();
+  const head = h('option', '', names.length ? '開啟…' : '（public/anims 還沒有檔案）');
   head.value = '';
   fileSelect.append(head);
-  for (const f of files) {
-    const o = h('option', '', smNameOf(f.name));
-    o.value = f.name;
+  for (const n of names) {
+    const kinds = [smNames.includes(n) ? '狀態機' : '', evNames.includes(n) ? '事件' : ''].filter(Boolean).join('＋');
+    const o = h('option', '', `${n}（${kinds}）`);
+    o.value = n;
     fileSelect.append(o);
   }
-  fileSelect.value = fileName && files.some((f) => f.name === fileName) ? fileName : '';
+  fileSelect.value = docName && names.includes(docName) ? docName : '';
 }
 
 async function refreshFiles(): Promise<void> {
   try {
-    files = await listAnimSMFiles();
+    const [sm, ev] = await Promise.all([listAnimSMFiles(), listAnimEventsFiles()]);
+    smNames = sm.map((f) => smNameOf(f.name));
+    evNames = ev.map((f) => evNameOf(f.name));
   } catch (error) {
     toast(`讀不到檔案清單：${(error as Error).message}`, true);
-    files = [];
+    smNames = [];
+    evNames = [];
   }
   renderFileSelect();
 }
 
-async function refreshModels(): Promise<void> {
+async function refreshAssets(): Promise<void> {
   try {
-    models = await listModels();
+    [models, sounds] = await Promise.all([listModels(), listSounds()]);
   } catch {
     models = [];
+    sounds = null;
   }
   renderModelSelect();
+  renderSoundList();
 }
 
-function loadDoc(next: AnimSMFile, name: string | null): void {
-  file = next;
-  fileName = name;
+/**
+ * 換成新的內容
+ * @param sm 狀態機（null：這個名稱還沒有狀態機檔案）
+ * @param ev 事件（null：還沒有事件檔案）
+ * @param name 名稱
+ */
+function loadDoc(sm: AnimSMFile | null, ev: AnimEventsFile | null, name: string | null): void {
+  smOnDisk = sm !== null;
+  evOnDisk = ev !== null;
+  file = sm ?? newFile();
+  events = ev ?? newEventsFile();
+  // 只有事件檔案時：預覽的模型用事件檔案存的
+  if (!sm && ev?.editor?.model) file.editor = { ...file.editor, model: ev.editor.model };
+  docName = name;
   savedText = stringifyAnimSMFile(file);
+  savedEvText = stringifyAnimEventsFile(evToSave());
   undoStack.length = 0;
   redoStack.length = 0;
   selection = null;
+  if (clipSel && !clipNames().includes(clipSel)) clipSel = null;
   graph.resetView();
   renderFileSelect();
   renderModelSelect();
@@ -1200,7 +1729,7 @@ function loadDoc(next: AnimSMFile, name: string | null): void {
   applyModel();
   refresh();
   const url = new URL(location.href);
-  if (name) url.searchParams.set('file', smNameOf(name));
+  if (name) url.searchParams.set('file', name);
   else url.searchParams.delete('file');
   url.searchParams.delete('model');
   history.replaceState(null, '', url);
@@ -1208,7 +1737,11 @@ function loadDoc(next: AnimSMFile, name: string | null): void {
 
 async function openFile(name: string): Promise<void> {
   try {
-    loadDoc(await readAnimSMFile(name), name);
+    const [sm, ev] = await Promise.all([
+      smNames.includes(name) ? readAnimSMFile(smFileOf(name)) : null,
+      evNames.includes(name) ? readAnimEventsFile(eventsFileOf(name)) : null,
+    ]);
+    loadDoc(sm, ev, name);
     storage.set(LAST_FILE_KEY, name);
   } catch (error) {
     toast(`打不開 ${name}：${(error as Error).message}`, true);
@@ -1221,38 +1754,55 @@ async function confirmDiscard(): Promise<boolean> {
 }
 
 async function save(): Promise<void> {
-  let name = fileName;
+  let name = docName;
   if (!name) {
-    const input = await showPrompt('檔案名稱（存在 public/anims/名稱.animsm.json）', '', {
+    const input = await showPrompt('名稱（存在 public/anims/名稱.animsm.json、名稱.animev.json）', '', {
       placeholder: '例如 soldier',
-      validate: (v) => (fileNameOf(v) ? null : '只能用英數字、-、_'),
+      validate: (v) => (nameOf(v) ? null : '只能用英數字、-、_'),
     });
     if (input === null) return;
-    name = fileNameOf(input)!;
-    if (
-      files.some((f) => f.name === name) &&
-      !(await showConfirm(`已經有 ${name}，要覆蓋嗎？`, { danger: true, ok: '覆蓋' }))
-    )
+    name = nameOf(input)!;
+    if (allNames().includes(name) && !(await showConfirm(`已經有 ${name}，要覆蓋嗎？`, { danger: true, ok: '覆蓋' })))
       return;
   }
-  const errors = issues.filter((i) => i.level === 'error');
+  // 有修改的才存；都沒有修改時存目前模式的那個
+  const smDirty = smNeedsSave();
+  const evDirty = evNeedsSave();
+  const writeSm = smDirty || (!evDirty && mode === 'sm');
+  const writeEv = evDirty || (!smDirty && mode === 'events');
+  const errors = [
+    ...(writeSm ? checkFile(file, clips) : []),
+    ...(writeEv ? checkEvents(events, clipInfos, sounds) : []),
+  ].filter((i) => i.level === 'error');
   if (
     errors.length &&
     !(await showConfirm(`還有 ${errors.length} 個錯誤（遊戲載入時會失敗），仍然要儲存嗎？`, { ok: '仍然儲存' }))
   )
     return;
   try {
-    await writeAnimSMFile(name, file);
-    fileName = name;
-    savedText = stringifyAnimSMFile(file);
+    const saved: string[] = [];
+    if (writeSm) {
+      await writeAnimSMFile(smFileOf(name), file);
+      smOnDisk = true;
+      savedText = stringifyAnimSMFile(file);
+      saved.push(smFileOf(name));
+    }
+    if (writeEv) {
+      const ev = evToSave();
+      await writeAnimEventsFile(eventsFileOf(name), ev);
+      evOnDisk = true;
+      savedEvText = stringifyAnimEventsFile(ev);
+      saved.push(eventsFileOf(name));
+    }
+    docName = name;
     storage.set(LAST_FILE_KEY, name);
     await refreshFiles();
     refreshUI();
     if (selection === null) renderProps();
     const url = new URL(location.href);
-    url.searchParams.set('file', smNameOf(name));
+    url.searchParams.set('file', name);
     history.replaceState(null, '', url);
-    toast(`已儲存 public/anims/${name}（執行中的遊戲會自動套用）`);
+    toast(`已儲存 public/anims/${saved.join('、')}（執行中的遊戲會自動套用）`);
   } catch (error) {
     toast(`儲存失敗：${(error as Error).message}`, true);
   }
@@ -1260,35 +1810,40 @@ async function save(): Promise<void> {
 
 async function createFile(): Promise<void> {
   if (!(await confirmDiscard())) return;
-  const input = await showPrompt('新動畫狀態機的名稱（存在 public/anims/名稱.animsm.json）', '', {
+  const input = await showPrompt('新的名稱（存在 public/anims/名稱.animsm.json、名稱.animev.json）', '', {
     placeholder: '例如 soldier',
-    validate: (v) =>
-      !fileNameOf(v) ? '只能用英數字、-、_' : files.some((f) => f.name === fileNameOf(v)) ? '已經有這個名稱了' : null,
+    validate: (v) => (!nameOf(v) ? '只能用英數字、-、_' : allNames().includes(nameOf(v)!) ? '已經有這個名稱了' : null),
   });
   if (input === null) return;
-  const name = fileNameOf(input)!;
+  const name = nameOf(input)!;
   const next = newFile(clips?.find((c) => /idle/i.test(c)) ?? clips?.[0] ?? 'Idle');
   // 沿用目前預覽的模型
   if (file.editor?.model) next.editor!.model = file.editor.model;
-  loadDoc(next, null);
-  fileName = name;
+  loadDoc(next, null, null);
+  smOnDisk = false;
+  docName = name;
   await save();
 }
 
 async function deleteFile(): Promise<void> {
-  if (!fileName) return toast('這份還沒存成檔案');
+  if (!docName || (!smOnDisk && !evOnDisk)) return toast('這份還沒存成檔案');
+  const list = [smOnDisk ? smFileOf(docName) : '', evOnDisk ? eventsFileOf(docName) : ''].filter(Boolean);
   if (
-    !(await showConfirm(`刪除 public/anims/${fileName}？用到它的場景與程式會載入失敗。`, { danger: true, ok: '刪除' }))
+    !(await showConfirm(`刪除 public/anims/${list.join('、')}？用到它的場景與程式會載入失敗。`, {
+      danger: true,
+      ok: '刪除',
+    }))
   )
     return;
   try {
-    await deleteAnimSMFile(fileName);
+    if (smOnDisk) await deleteAnimSMFile(smFileOf(docName));
+    if (evOnDisk) await deleteAnimEventsFile(eventsFileOf(docName));
     storage.remove(LAST_FILE_KEY);
     await refreshFiles();
     const model = file.editor?.model;
     const next = newFile();
     if (model) next.editor!.model = model;
-    loadDoc(next, null);
+    loadDoc(next, null, null);
     toast('已刪除');
   } catch (error) {
     toast(`刪除失敗：${(error as Error).message}`, true);
@@ -1296,7 +1851,10 @@ async function deleteFile(): Promise<void> {
 }
 
 function codeText(): string {
-  return usageCode(file, `anims/${fileName ?? '名稱.animsm.json'}`, file.editor?.model ?? '');
+  const name = docName ?? '名稱';
+  return mode === 'sm'
+    ? usageCode(file, `anims/${smFileOf(name)}`, file.editor?.model ?? '')
+    : eventsUsageCode(events, `anims/${eventsFileOf(name)}`);
 }
 async function copyCode(): Promise<void> {
   try {
@@ -1321,11 +1879,13 @@ function toast(message: string, error = false): void {
 
 function refreshUI(): void {
   const doc = $('docName');
-  doc.textContent = fileName ? `anims/${fileName}` : '（未儲存）';
+  const cur = docName ? (mode === 'sm' ? smFileOf(docName) : eventsFileOf(docName)) : null;
+  doc.textContent = cur ? `anims/${cur}` : '（未儲存）';
+  doc.title = docName ? `public/anims/${smFileOf(docName)}、${eventsFileOf(docName)}（一起存）` : '';
   doc.classList.toggle('dirty', isDirty());
   $<HTMLButtonElement>('undoBtn').disabled = !undoStack.length;
   $<HTMLButtonElement>('redoBtn').disabled = !redoStack.length;
-  $<HTMLButtonElement>('deleteBtn').disabled = !fileName;
+  $<HTMLButtonElement>('deleteBtn').disabled = !docName || (!smOnDisk && !evOnDisk);
   const errors = issues.filter((i) => i.level === 'error').length;
   const warns = issues.length - errors;
   const ic = $('issueCount');
@@ -1335,7 +1895,7 @@ function refreshUI(): void {
       ? `⚠ ${warns} 個提醒`
       : '✓ 沒有問題';
   ic.className = `bar-label ${errors ? 'error' : warns ? 'warn' : ''}`;
-  document.title = `${isDirty() ? '● ' : ''}${fileName ? smNameOf(fileName) : '未命名'} - 動畫編輯器`;
+  document.title = `${isDirty() ? '● ' : ''}${docName ?? '未命名'} - 動畫編輯器`;
 }
 
 $('newBtn').addEventListener('click', createFile);
@@ -1346,14 +1906,16 @@ $('redoBtn').addEventListener('click', redo);
 $('copyBtn').addEventListener('click', copyCode);
 fileSelect.addEventListener('change', async () => {
   const name = fileSelect.value;
-  if (!name || name === fileName) return;
+  if (!name || name === docName) return;
   if (!(await confirmDiscard())) return renderFileSelect();
   await openFile(name);
 });
 $('issueCount').addEventListener('click', () => {
   const first = issues.find((i) => i.level === 'error') ?? issues[0];
   if (!first) return;
-  if (first.state) select({ kind: 'state', name: first.state });
+  if (first.clip !== undefined)
+    select(first.event !== undefined ? { kind: 'event', clip: first.clip, index: first.event } : null);
+  else if (first.state) select({ kind: 'state', name: first.state });
   else if (first.transition !== undefined) select({ kind: 'transition', index: first.transition });
   else if (first.input) select({ kind: 'input', name: first.input });
   else select(null);
@@ -1387,10 +1949,15 @@ window.addEventListener('keydown', (e) => {
     togglePlay();
   } else if (e.key === '.') step();
   else if (e.key === 'r' || e.key === 'R') restartPreview();
-  else if (e.key === 'f' || e.key === 'F') graph.fit();
+  else if (e.key === 'Escape') select(null);
+  else if (mode === 'events') {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      stepFrame(e.key === 'ArrowLeft' ? -1 : 1);
+    } else if (e.key === 'e' || e.key === 'E') addEventAt(playTime);
+  } else if (e.key === 'f' || e.key === 'F') graph.fit();
   else if (e.key === 'Enter' && selection?.kind === 'state') void promptRenameState(selection.name);
   else if (e.key === 'Enter' && selection?.kind === 'input') void promptRenameInput(selection.name);
-  else if (e.key === 'Escape') select(null);
 });
 window.addEventListener('beforeunload', (e) => {
   if (isDirty()) e.preventDefault();
@@ -1398,14 +1965,20 @@ window.addEventListener('beforeunload', (e) => {
 
 // ───────── 開始 ─────────
 
+document.body.dataset.mode = mode;
+for (const b of document.querySelectorAll<HTMLButtonElement>('#modeSwitch button'))
+  b.classList.toggle('active', b.dataset.mode === mode);
 refresh();
 updatePlayBtn();
-await Promise.all([refreshFiles(), refreshModels()]);
+await Promise.all([refreshFiles(), refreshAssets()]);
 {
   const params = new URLSearchParams(location.search);
+  const wantMode = params.get('mode');
+  if (wantMode === 'events' || wantMode === 'sm') setMode(wantMode);
   const fromUrl = params.get('file');
-  const want = fromUrl ? fileNameOf(fromUrl) : storage.get(LAST_FILE_KEY);
-  if (want && files.some((f) => f.name === want)) await openFile(want);
+  const last = storage.get(LAST_FILE_KEY);
+  const want = fromUrl ? nameOf(fromUrl) : last ? nameOf(last) : null;
+  if (want && allNames().includes(want)) await openFile(want);
   else {
     if (fromUrl) toast(`找不到 public/anims/${fromUrl}.animsm.json`, true);
     // 沒有檔案時：用網址的 model 或第一個模型預覽
@@ -1420,7 +1993,7 @@ await Promise.all([refreshFiles(), refreshModels()]);
   }
   // 從 3D 場景編輯器打開時可以指定預覽的模型（不改檔案裡存的）
   const model = params.get('model');
-  if (model && fileName && file.editor?.model !== model) {
+  if (model && docName && file.editor?.model !== model) {
     file.editor ??= {};
     file.editor.model = model;
     renderModelSelect();
@@ -1433,14 +2006,21 @@ showViewMsg();
 // 外部改了檔案（例如在別的分頁存檔）：沒有修改時自動重新載入
 if (import.meta.hot) {
   import.meta.hot.on('hero:file-changed', async (data: { path: string }) => {
-    if (data.path.endsWith('.animsm.json')) await refreshFiles();
-    else if (/\.(glb|gltf)$/i.test(data.path)) await refreshModels();
-    if (!fileName || data.path !== `anims/${fileName}`) return;
+    if (/\.anim(sm|ev)\.json$/.test(data.path)) await refreshFiles();
+    else if (/\.(glb|gltf|mp3|ogg|wav|m4a)$/i.test(data.path)) await refreshAssets();
+    if (!docName) return;
     try {
-      const next = await readAnimSMFile(fileName);
-      if (stringifyAnimSMFile(next) === savedText) return;
-      if (isDirty()) return toast(`anims/${fileName} 在別的地方被修改了（目前的修改還沒存，沒有重新載入）`, true);
-      loadDoc(next, fileName);
+      if (data.path === `anims/${smFileOf(docName)}` && smNames.includes(docName)) {
+        const next = await readAnimSMFile(smFileOf(docName));
+        if (stringifyAnimSMFile(next) === savedText) return;
+        if (isDirty()) return toast(`${data.path} 在別的地方被修改了（目前的修改還沒存，沒有重新載入）`, true);
+        loadDoc(next, evOnDisk ? JSON.parse(savedEvText) : null, docName);
+      } else if (data.path === `anims/${eventsFileOf(docName)}` && evNames.includes(docName)) {
+        const next = await readAnimEventsFile(eventsFileOf(docName));
+        if (stringifyAnimEventsFile(next) === savedEvText) return;
+        if (isDirty()) return toast(`${data.path} 在別的地方被修改了（目前的修改還沒存，沒有重新載入）`, true);
+        loadDoc(smOnDisk ? JSON.parse(savedText) : null, next, docName);
+      }
     } catch {
       /* 讀不到：略過 */
     }

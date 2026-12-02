@@ -155,6 +155,52 @@
       .usage { margin-top: 10px; padding: 8px 10px; border-radius: var(--radius); background: var(--panel2); border: 1px solid var(--line); font-size: 11.5px; color: var(--text2); }
       .usage pre { font: 10.5px/1.5 var(--mono); color: var(--accent-hi); margin: 6px 0 0; white-space: pre-wrap; word-break: break-all; }
 
+      /* ───────── 模式：狀態機／事件 ───────── */
+      body[data-mode="events"] .sm-only, body:not([data-mode="events"]) .ev-only { display: none !important; }
+      .seg { display: inline-flex; border: 1px solid var(--line-hi); border-radius: var(--radius); overflow: hidden; }
+      .seg button { border: 0; border-radius: 0; background: transparent; height: 28px; padding: 0 12px; }
+      .seg button + button { border-left: 1px solid var(--line-hi); }
+      .seg button.active { background: var(--accent); color: #111; font-weight: 650; }
+      .panel-head .hint { font-size: 10.5px; color: var(--muted); }
+      #clipList { flex: 1; min-height: 80px; overflow: auto; padding: 6px 10px 10px; }
+      .clip-item { display: grid; grid-template-columns: minmax(0, 1fr) auto 26px; gap: 6px; align-items: center; padding: 5px 8px; margin-bottom: 4px; cursor: pointer;
+        border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel2); }
+      .clip-item:hover { border-color: var(--line-hi); }
+      .clip-item.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-a40); }
+      .clip-item .name { font: 600 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .clip-item .meta { font: 10.5px var(--mono); color: var(--muted); }
+      .clip-item .count { font: 11px var(--mono); text-align: center; border-radius: 999px; background: var(--accent-a40); color: var(--accent-hi); }
+      .clip-item .count.zero { background: none; color: var(--muted); }
+      .clip-item.issue-warn .name::after { content: " ⚠"; color: var(--warn); }
+      .clip-item.issue-error .name::after { content: " ✖"; color: var(--error); }
+      #eventLog { height: 34%; min-height: 90px; overflow: auto; padding: 4px 10px 10px; font: 11.5px var(--mono); }
+      .ev-item { grid-template-columns: 52px 1fr; }
+
+      /* ───────── 時間軸 ───────── */
+      #timeline { flex: 1; min-height: 140px; overflow: auto; display: flex; flex-direction: column; user-select: none; }
+      .tl-info { padding: 8px 14px; font: 12px var(--mono); color: var(--text2); border-bottom: 1px solid var(--line); }
+      .tl-body { position: relative; flex: 1; }
+      .tl-ruler { position: relative; height: 30px; border-bottom: 1px solid var(--line-hi); background: var(--panel); cursor: ew-resize; }
+      .tl-tick { position: absolute; bottom: 0; width: 1px; height: 6px; background: var(--line-hi); }
+      .tl-tick.major { height: 12px; background: var(--muted); }
+      .tl-tick.major::after { content: attr(data-label); position: absolute; bottom: 13px; left: 0; transform: translateX(-50%); font: 10px var(--mono); color: var(--muted); white-space: nowrap; }
+      .tl-end { position: absolute; top: 0; bottom: -2000px; width: 0; border-left: 1px dashed var(--muted); pointer-events: none; opacity: 0.6; }
+      .tl-track { position: relative; min-height: 90px; cursor: crosshair;
+        background-image: linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px); background-size: 100% 26px; }
+      .tl-playhead { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px solid #ff5d5d; pointer-events: none; z-index: 4; }
+      .tl-playhead::before { content: attr(data-label); position: absolute; top: 2px; left: 4px; padding: 0 5px; border-radius: 4px; background: #ff5d5d; color: #111;
+        font: 600 10px var(--mono); white-space: nowrap; }
+      .tl-marker { position: absolute; display: flex; align-items: center; gap: 5px; height: 22px; transform: translateX(-6px); cursor: ew-resize; z-index: 2; white-space: nowrap; }
+      .tl-marker .dot { width: 12px; height: 12px; border-radius: 3px; transform: rotate(45deg); background: var(--accent); border: 1px solid #111; flex-shrink: 0; }
+      .tl-marker .lbl { font: 11px var(--mono); color: var(--text); padding: 1px 6px; border-radius: 4px; background: var(--panel); border: 1px solid var(--line); max-width: 104px; overflow: hidden; text-overflow: ellipsis; }
+      .tl-marker:hover .lbl { border-color: var(--line-hi); }
+      .tl-marker.selected .dot { background: #ffd166; box-shadow: 0 0 0 2px rgba(255, 209, 102, 0.4); }
+      .tl-marker.selected .lbl { border-color: #ffd166; }
+      .tl-marker.issue-warn .dot { background: var(--warn); }
+      .tl-marker.issue-error .dot { background: var(--error); }
+      .tl-marker.fired .dot { animation: tl-fire 0.6s var(--ease); }
+      @keyframes tl-fire { 0% { box-shadow: 0 0 0 0 rgba(255, 209, 102, 0.9); transform: rotate(45deg) scale(1.6); } 100% { box-shadow: 0 0 0 10px rgba(255, 209, 102, 0); transform: rotate(45deg) scale(1); } }
+
       #toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 16px); opacity: 0; z-index: 60; pointer-events: none;
         padding: 8px 16px; border-radius: var(--radius); background: var(--raise-hi); border: 1px solid var(--line-hi); box-shadow: var(--shadow-md);
         transition: 0.2s var(--ease); max-width: min(640px, 90vw); text-align: center; }
@@ -191,7 +237,12 @@
         <button id="undoBtn" title="復原（⌘/Ctrl+Z）">↶ 復原</button>
         <button id="redoBtn" title="重做（⌘/Ctrl+Shift+Z）">↷ 重做</button>
         <div class="divider"></div>
-        <button id="addStateBtn" title="新增狀態（也可以在圖上空白處雙擊）">＋ 狀態</button>
+        <div class="seg" id="modeSwitch" role="tablist" aria-label="模式">
+          <button data-mode="sm" title="狀態機：什麼時候播哪個片段（名稱.animsm.json）">狀態機</button>
+          <button data-mode="events" title="事件：片段播到某個時間點時通知遊戲、播音效（名稱.animev.json）">事件</button>
+        </div>
+        <button id="addStateBtn" class="sm-only" title="新增狀態（也可以在圖上空白處雙擊）">＋ 狀態</button>
+        <button id="addEventBtn" class="ev-only" title="在播放位置加一個事件（E；也可以在時間軸上雙擊）">＋ 事件</button>
         <div class="divider"></div>
         <select id="modelSelect" title="預覽用的模型（專案 public 裡的 .glb、.gltf；存在檔案裡，遊戲不讀）"></select>
         <button id="playBtn" class="primary" title="播放／暫停預覽（空白鍵）">⏸ 暫停</button>
@@ -212,9 +263,9 @@
 
     <main>
       <aside class="left">
-        <div class="panel-head"><span class="title">輸入</span><span class="spacer"></span></div>
-        <div id="inputs"></div>
-        <div class="in-add">
+        <div class="panel-head sm-only"><span class="title">輸入</span><span class="spacer"></span></div>
+        <div id="inputs" class="sm-only"></div>
+        <div class="in-add sm-only">
           <input id="newInputName" type="text" placeholder="新輸入的名稱" spellcheck="false" />
           <select id="newInputType" title="型別">
             <option value="number">數字</option>
@@ -223,12 +274,17 @@
           </select>
           <button id="addInputBtn" title="新增輸入">＋</button>
         </div>
-        <div class="panel-head"><span class="title">狀態變化</span><span class="spacer"></span><button id="clearLogBtn" class="ghost" title="清除紀錄">清除</button></div>
-        <div id="log"></div>
+        <div class="panel-head sm-only"><span class="title">狀態變化</span><span class="spacer"></span><button id="clearLogBtn" class="ghost" title="清除紀錄">清除</button></div>
+        <div id="log" class="sm-only"></div>
+        <div class="panel-head ev-only"><span class="title">片段</span><span class="spacer"></span><span class="hint">事件數</span></div>
+        <div id="clipList" class="ev-only"></div>
+        <div class="panel-head ev-only"><span class="title">觸發的事件</span><span class="spacer"></span><button id="clearEvLogBtn" class="ghost" title="清除紀錄">清除</button></div>
+        <div id="eventLog" class="ev-only"></div>
       </aside>
 
       <section id="center">
-        <div id="graph">
+        <div id="timeline" class="ev-only"></div>
+        <div id="graph" class="sm-only">
           <div class="graph-tools">
             <button id="fitBtn" title="縮放到看得到全部（F）">⤢ 全部</button>
           </div>

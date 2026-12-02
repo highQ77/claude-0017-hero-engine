@@ -31,7 +31,7 @@ export type FieldKind =
   | 'duration';
 
 /** 文字欄位的建議清單：模型網址、音效網址、模型裡的動畫片段、粒子特效檔、行為樹檔案 */
-export type SuggestKind = 'models' | 'sounds' | 'clips' | 'particles' | 'behaviors' | 'anims';
+export type SuggestKind = 'models' | 'sounds' | 'clips' | 'particles' | 'behaviors' | 'anims' | 'animevs';
 
 export interface FieldDef {
   key: string;
@@ -203,6 +203,14 @@ export const SCHEMAS: readonly ComponentSchema[] = [
       { key: 'speed', label: '速度', kind: 'number', step: 0.05 },
       { key: 'fade', label: '淡入淡出', kind: 'number', step: 0.05, min: 0, hint: '切換片段時的秒數' },
       { key: 'paused', label: '暫停', kind: 'bool' },
+      {
+        key: 'events',
+        label: '事件',
+        kind: 'text',
+        suggest: 'animevs',
+        placeholder: 'anims/soldier.animev.json',
+        hint: '動畫編輯器「事件」模式存的檔案（相對 public/）：片段播到標記的時間點時發出 AnimationClipEvent、播音效',
+      },
     ],
   },
   {

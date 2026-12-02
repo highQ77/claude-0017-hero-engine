@@ -96,6 +96,24 @@ engine.start();
 <h2>模型動畫</h2>
 <p>載入的 glTF 模型若有動畫，加上 <code>Animator</code> 元件後用 <code>play.animation(world.require(實體, Animator), '動畫名稱', { loop: true })</code> 播放。</p>
 <p>動作很多時用 <code>AnimationStateMachine</code>（動畫狀態機）：定義狀態（播哪個片段）與轉換（什麼條件下換到另一個狀態，例如 <code>speed &gt; 2.5</code> 時走路 → 跑步），遊戲程式只要用 <code>play.setInput(狀態機, '輸入', 值)</code>、<code>play.fireTrigger(狀態機, '觸發')</code> 設定輸入。狀態機最方便的做法是用<a href="#/anim-editor">動畫編輯器</a>邊看邊做，存成 <code>public/anims/名稱.animsm.json</code>，場景檔寫 <code>&lt;AnimationStateMachine src="anims/名稱.animsm.json"/&gt;</code>（程式裡用 <code>loadAnimationStateMachine</code> 讀也可以）。也可以直接在程式裡寫定義；舊的寫法（<code>when</code> 函式條件、<code>trigger</code>、<code>onFinish</code>、<code>play.trigger</code>）照樣可以用。換狀態時會發出 <code>AnimationStateChanged</code> 事件。</p>
+<h3>動畫事件</h3>
+<p>片段播到某個時間點時通知遊戲：腳步聲、攻擊打中的那一格、揮刀的特效。glTF 沒有動畫事件，所以用<a href="#/anim-editor">動畫編輯器</a>的「事件」模式標，存成 <code>public/anims/名稱.animev.json</code>，場景檔寫 <code>&lt;Animator events="anims/名稱.animev.json"/&gt;</code>；也可以在程式裡直接給 <code>Animator.with({ clipEvents: { Walk: [{ time: 0.1, name: 'step' }] } })</code>。</p>
+<ul>
+  <li>播到標記的時間時發出 <code>AnimationClipEvent</code>（<code>entity</code>、<code>clip</code>、<code>name</code>、<code>time</code>、<code>int</code>、<code>float</code>、<code>string</code>、<code>sound</code>）。</li>
+  <li>只有<b>目前的片段</b>會觸發：交叉淡化時淡出中的片段不觸發，不會兩個片段的腳步聲一起響。</li>
+  <li>循環的片段每一圈都觸發（一幀跨好幾圈時依序觸發）；跟著播放速度，倒著播也會觸發；暫停時不觸發。不循環的片段播到結尾為止，結尾的事件觸發一次。</li>
+  <li>事件有 <code>sound</code> 時，遊戲裝了 <code>AudioPlugin</code> 就會在角色的位置播放（<code>volume</code> 是音量）。</li>
+</ul>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="收到動畫事件">
+import { AnimationClipEvent } from '@engine/animation';
+import { world } from './engine';
+
+world.events.on(AnimationClipEvent, ({ entity, clip, name, string, int }) => {
+  if (name === 'step') console.log(entity, clip, '腳步', string); // left / right
+  if (name === 'hit') console.log('攻擊打中，傷害', int);
+});
+</script>
+
 <p>沒有模型檔時，也可以自己組物件、用資料寫動畫片段：<code>create.mesh</code> 的 <code>name</code> 是軌道裡的物件名稱，<code>create.clip</code> 的鍵是「名稱.屬性」（position、scale、rotation、visible、材質的數字或顏色）。</p>
 <script type="text/plain" class="example" data-lang="ts" data-title="create.clip：自己做的動畫片段" data-height="300">
 import { create, play, Animator } from '@engine';

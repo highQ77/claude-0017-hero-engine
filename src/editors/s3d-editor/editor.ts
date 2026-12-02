@@ -181,7 +181,7 @@ async function saveAssetText(asset: AssetRef, text: string): Promise<void> {
 const assets = new AssetPanel($('assets'), (asset) =>
   asset.kind === 'behavior'
     ? openBehavior(asset.path)
-    : asset.kind === 'anim'
+    : asset.kind === 'anim' || asset.kind === 'animev'
       ? openAnimEditor(asset.path)
       : assetPreview.open(asset),
 );
@@ -193,15 +193,16 @@ function openBehavior(url: string): void {
   window.open(`/bt-editor.html?file=${encodeURIComponent(m[1])}`, 'hero-bt-editor');
 }
 /**
- * 用動畫編輯器打開動畫狀態機檔案（anims/soldier.animsm.json）；給了實體時把它的模型帶過去當預覽
+ * 用動畫編輯器打開動畫狀態機檔案（anims/soldier.animsm.json）或動畫事件檔案（.animev.json：事件模式）；給了實體時把它的模型帶過去當預覽
  * （空字串：打開編輯器新增一個）
  */
 function openAnimEditor(url: string, id?: string): void {
   const params = new URLSearchParams();
   if (url.trim()) {
-    const m = /^\/?anims\/([^/]+)\.animsm\.json$/.exec(url.trim());
-    if (!m) return showStatus('動畫編輯器只能打開 public/anims/ 裡的 .animsm.json', 'warn');
+    const m = /^\/?anims\/([^/]+)\.anim(sm|ev)\.json$/.exec(url.trim());
+    if (!m) return showStatus('動畫編輯器只能打開 public/anims/ 裡的 .animsm.json、.animev.json', 'warn');
     params.set('file', m[1]);
+    params.set('mode', m[2] === 'ev' ? 'events' : 'sm');
   }
   const model = id !== undefined ? (entityView(id)?.components?.Model as { url?: string } | undefined)?.url : undefined;
   if (model) params.set('model', model.replace(/^\.?\//, ''));
@@ -247,6 +248,7 @@ const inspector = new Inspector($('props'), doc, {
     if (kind === 'particles') return assets.paths('particle');
     if (kind === 'behaviors') return assets.paths('behavior');
     if (kind === 'anims') return assets.paths('anim');
+    if (kind === 'animevs') return assets.paths('animev');
     const e = viewport.sync.entityOf(id);
     return (e !== undefined ? viewport.world.get(e, Model)?.animations : undefined)?.map((c) => c.name) ?? [];
   },
@@ -340,7 +342,7 @@ function behaviorFile(src: string): Promise<BTFile | null> {
 if (import.meta.hot)
   import.meta.hot.on('hero:file-changed', (data: { path: string }) => {
     // 動畫狀態機：引擎自己會重新載入用到它的物件；這裡只更新素材清單（新增、刪除檔案）
-    if (data.path.endsWith('.animsm.json')) return void assets.refresh();
+    if (/\.anim(sm|ev)\.json$/.test(data.path)) return void assets.refresh();
     if (!data.path.endsWith('.bt.json')) return;
     behaviorFiles.delete(data.path);
     assets.refresh();
@@ -707,6 +709,16 @@ function placeAsset(asset: AssetRef, at: { point: number[]; id: string | null } 
         src: asset.path,
       });
     });
+    select(hit);
+  } else if (asset.kind === 'animev') {
+    // 拖到有模型的物件上：動畫元件用這個事件檔案（沒有動畫元件時加上）
+    const hit = at ? at.id : primary();
+    const has = hit ? entityView(hit)?.components : undefined;
+    if (!hit || !has) return showStatus('把動畫事件拖到有模型（Model）的物件上', 'warn');
+    if (!has.Model) return showStatus('這個物件沒有模型（Model）：動畫事件標在模型的動畫片段上', 'warn');
+    doc.commit('加上動畫事件', (d) =>
+      writeComponent(d, hit, 'Animator', { ...((has.Animator as object) ?? {}), events: asset.path }),
+    );
     select(hit);
   } else if (asset.kind === 'shader') {
     const hit = at ? at.id : primary();

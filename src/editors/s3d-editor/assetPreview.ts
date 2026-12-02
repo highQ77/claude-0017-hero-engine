@@ -42,6 +42,7 @@ const PLACE_LABEL: Record<AssetRef['kind'], string> = {
   particle: '放進場景',
   behavior: '加到選取的物件',
   anim: '加到選取的物件',
+  animev: '加到選取的物件',
 };
 
 const KIND_LABEL: Record<AssetRef['kind'], string> = {
@@ -53,6 +54,7 @@ const KIND_LABEL: Record<AssetRef['kind'], string> = {
   particle: '粒子特效',
   behavior: '行為樹',
   anim: '動畫狀態機',
+  animev: '動畫事件',
 };
 
 /** 音檔 → 音效編輯器的參數檔（sounds/coin.wav → sounds/coin.sfx.json） */
