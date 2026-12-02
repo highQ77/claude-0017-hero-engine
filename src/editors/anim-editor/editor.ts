@@ -2200,6 +2200,15 @@ $<HTMLSelectElement>('speedSelect').addEventListener('change', (e) => {
   saveView();
 });
 $('frameBtn').addEventListener('click', () => preview.frameModel());
+// 根骨骼位移（只影響預覽；遊戲裡在 Animator 的 rootMotion 設定）
+const ROOT_MOTION_KEY = 'hero-anim-editor/root-motion';
+function setRootMotion(on: boolean): void {
+  preview.setRootMotion(on);
+  $('rootMotionBtn').classList.toggle('on', on);
+  localStorage.setItem(ROOT_MOTION_KEY, on ? '1' : '0');
+}
+$('rootMotionBtn').addEventListener('click', () => setRootMotion(!$('rootMotionBtn').classList.contains('on')));
+setRootMotion(localStorage.getItem(ROOT_MOTION_KEY) === '1');
 $('fitBtn').addEventListener('click', () => graph.fit());
 $('addStateBtn').addEventListener('click', () => addState());
 $('addEventBtn').addEventListener('click', () => addEventAt(playTime));

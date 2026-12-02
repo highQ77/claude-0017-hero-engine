@@ -16,7 +16,13 @@ export { loadAnimationStateMachine } from './smFile';
 export type { AnimSMFile } from './smFile';
 export { loadAnimationEvents } from './eventsFile';
 export type { AnimEventsFile, AnimationEventDef, AnimationClipEvents } from './eventsFile';
-export type { AnimatorData, AnimatorLayerData, AnimationLayerMode, PlayAnimationOptions } from './Animator';
+export type {
+  AnimatorData,
+  AnimatorLayerData,
+  AnimationLayerMode,
+  AnimationRootMotion,
+  PlayAnimationOptions,
+} from './Animator';
 // 設定輸入、觸發器用 play.setInput／play.getInput／play.fireTrigger（play.trigger）
 export {
   AnimationStateMachine,

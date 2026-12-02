@@ -482,6 +482,18 @@ layer.weight = 1; // 每幀可以改
 console.log(layer.current, layer.finished);
 ```
 
+## AnimationRootMotion
+根骨骼位移的處理方式（`Animator.rootMotion`）：`'off'` 不處理、`'apply'` 片段裡根骨骼的水平位移與轉向移動實體的 Transform、`'delta'` 只寫到 `rootDelta`、`rootYaw`（給角色控制器或物理用）。
+
+```ts
+const animator = Animator.create();
+const mode: AnimationRootMotion = 'delta';
+animator.rootMotion = mode;
+// 每幀：rootDelta 是這一幀該移動的量（加到 Transform.position），rootYaw 是轉向（弧度）
+const velocity = animator.rootDelta.clone().divideScalar(1 / 60);
+console.log(velocity.length(), animator.rootYaw);
+```
+
 ## AnimationStateMachineData
 狀態機元件的資料：狀態機檔案（`src`，自動載入成定義）或直接給的定義、輸入（參數）的目前值、目前與上一個狀態、進入目前狀態後片段播放的時間（`time`）。
 

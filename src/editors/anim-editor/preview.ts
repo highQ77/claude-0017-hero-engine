@@ -83,6 +83,8 @@ export interface PreviewFrame {
   layers: PreviewLayerFrame[];
 }
 
+const UP = new THREE.Vector3(0, 1, 0);
+
 export class AnimPreview {
   readonly engine = new Engine({ pauseOnHidden: false });
   private readonly world: World;
@@ -94,6 +96,10 @@ export class AnimPreview {
   private _speed = 1;
   private elapsed = 0;
   private framedUrl = '';
+  /** 地面、格線（根骨骼位移時跟著動） */
+  private readonly floor: Entity[];
+  /** 根骨骼位移：角色走到哪裡（地面往反方向動，角色留在畫面中間） */
+  private readonly walked = { x: 0, z: 0, yaw: 0 };
   private readonly animation = new AnimationPlugin();
   /** 事件模式：只播這個片段（null：照狀態機） */
   private clipMode: string | null = null;
@@ -120,14 +126,15 @@ export class AnimPreview {
     this.world = ecs.world;
     const w = this.world;
     spawn.defaultLights(w, { shadows: true });
-    spawn.mesh(w, {
+    const ground = spawn.mesh(w, {
       geometry: { box: [12, 0.1, 12] },
       material: '#262c22',
       position: [0, -0.05, 0],
       receiveShadow: true,
       name: '地面',
     });
-    spawn.grid(w, { size: 12, divisions: 12, color: '#343c2f', position: [0, 0.01, 0] });
+    const grid = spawn.grid(w, { size: 12, divisions: 12, color: '#343c2f', position: [0, 0.01, 0] });
+    this.floor = [ground, grid];
     this.camera = spawn.camera(w, { position: [2.6, 1.8, 3.6], target: [0, 0.9, 0], fov: 40 });
     w.add(this.camera, OrbitControl, {
       target: new THREE.Vector3(0, 0.9, 0),
@@ -251,7 +258,35 @@ export class AnimPreview {
   }
 
   /** 從頭開始：輸入回到預設值、從一開始的狀態開始 */
+  /**
+   * 根骨骼位移：開的時候片段裡的移動、轉向讓角色在地面上走（地面跟著動、角色留在中間）；關的時候在原地
+   * @param on 是否開啟
+   */
+  setRootMotion(on: boolean): void {
+    this.animator.rootMotion = on ? 'delta' : 'off';
+    this.resetFloor();
+  }
+
+  private resetFloor(): void {
+    this.walked.x = this.walked.z = this.walked.yaw = 0;
+    this.moveFloor();
+  }
+
+  /** 地面 = 角色走過的位置的反向（格線每 1 公尺重複，所以位置取 1 的餘數） */
+  private moveFloor(): void {
+    const { x, z, yaw } = this.walked;
+    const frac = (v: number) => v - Math.floor(v);
+    const off = new THREE.Vector3(-frac(x), 0, -frac(z)).applyAxisAngle(UP, -yaw);
+    this.floor.forEach((f, i) => {
+      const tr = this.world.get(f, Transform);
+      if (!tr) return;
+      tr.position.set(off.x, i === 0 ? -0.05 : 0.01, off.z);
+      tr.rotation.setFromAxisAngle(UP, -yaw);
+    });
+  }
+
   restart(): void {
+    this.resetFloor();
     if (this.clipMode !== null) {
       // 事件模式：片段從頭播
       this.elapsed = 0;
@@ -375,6 +410,15 @@ export class AnimPreview {
       this.engine.time.timeScale = 0;
     }
     this.elapsed += delta;
+    const anim = this.animator;
+    if (anim.rootMotion !== 'off' && (anim.rootDelta.lengthSq() > 0 || anim.rootYaw !== 0)) {
+      // rootDelta 是角色自己的方向（實體沒有轉）→ 換到地面上走的方向
+      const d = anim.rootDelta.clone().applyAxisAngle(UP, this.walked.yaw);
+      this.walked.x += d.x;
+      this.walked.z += d.z;
+      this.walked.yaw += anim.rootYaw;
+      this.moveFloor();
+    }
     const model = this.world.get(this.entity, Model)!;
     if (this.modelUrl && this.framedUrl !== this.modelUrl && (model.status === 'ready' || model.status === 'error')) {
       this.framedUrl = this.modelUrl;

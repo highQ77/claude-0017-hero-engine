@@ -5,6 +5,8 @@ import { Model } from '../assets/Model';
 import { createLogger } from '../core/Logger';
 import { defineEvent } from '../ecs/Events';
 import type { AnimationClipEvents, AnimationEventDef } from './eventsFile';
+import { Transform } from '../scene/Transform';
+import { findRootBone, pinRootBone, type RootBone, type RootStep, rootStep } from './rootMotion';
 
 const log = createLogger('animation');
 
@@ -22,8 +24,10 @@ const log = createLogger('animation');
  * 圖層：layers 是疊在上面的動作（例如上半身攻擊、下半身繼續跑）。每層有自己的片段、權重、
  * 覆蓋（override）或疊加（additive），以及遮罩（只影響哪些骨骼）。
  *
- * 注意：根物件本身的位置由 Transform 決定，片段裡對根物件位移的動畫不會生效；
- * 要移動整個實體請用 Tween 改 Transform。
+ * 根骨骼位移（rootMotion）：片段裡根骨骼（通常是 Hips）的水平位移與轉向套用到實體的 Transform
+ * （'apply'），或只寫到 rootDelta、rootYaw 給角色控制器用（'delta'）；根骨骼本身留在原地。
+ *
+ * 注意：根物件本身的位置由 Transform 決定，片段裡對根物件位移的動畫不會生效。
  */
 export interface AnimatorData {
   /** 自訂片段；null 代表使用 Model 的動畫 */
@@ -48,6 +52,10 @@ export interface AnimatorData {
   clipEvents: AnimationClipEvents | null;
   /** 疊在上面的圖層（依順序套用，後面的蓋過前面的）；用 animatorLayer() 建立 */
   layers: AnimatorLayerData[];
+  /** 根骨骼位移：'off' 不處理（預設）、'apply' 移動實體的 Transform、'delta' 只寫到 rootDelta、rootYaw */
+  rootMotion: AnimationRootMotion;
+  /** 根骨骼的名稱（'' 是自動：模型裡的第一根骨骼，通常是 Hips） */
+  rootBone: string;
 
   // ── 以下由系統填寫 ──
   /** 目前播放中的片段（混合時是 play 的名稱） */
@@ -60,7 +68,14 @@ export interface AnimatorData {
   clip: string | null;
   /** 不循環的片段是否已播完 */
   finished: boolean;
+  /** 根骨骼這一幀的水平位移（實體的父座標，也就是加到 Transform.position 的量；rootMotion 是 'off' 時是 0） */
+  rootDelta: THREE.Vector3;
+  /** 根骨骼這一幀繞 y 軸的轉向（弧度；乘到 Transform.rotation 上） */
+  rootYaw: number;
 }
+
+/** 根骨骼位移的處理方式：不處理、移動實體、只回報 */
+export type AnimationRootMotion = 'off' | 'apply' | 'delta';
 
 /** 圖層怎麼和下面的圖層合起來：覆蓋（依權重取代）或疊加（加在下面的動作上，例如呼吸、受傷抖動） */
 export type AnimationLayerMode = 'override' | 'additive';
@@ -139,11 +154,15 @@ export const Animator = defineComponent<AnimatorData>('Animator', () => ({
   events: '',
   clipEvents: null,
   layers: [],
+  rootMotion: 'off',
+  rootBone: '',
   current: null,
   time: 0,
   duration: 0,
   clip: null,
   finished: false,
+  rootDelta: new THREE.Vector3(),
+  rootYaw: 0,
 }));
 
 /** 播放模型動畫的設定 */
@@ -248,7 +267,22 @@ interface Tracked {
   base: Channel;
   layers: Channel[];
   warned: Set<string>;
+  /** 建立時每個節點的姿勢（根骨骼位移的原本姿勢） */
+  rest: Map<THREE.Object3D, { pos: THREE.Vector3; quat: THREE.Quaternion }>;
+  /** 根骨骼（rootMotion 不是 'off' 時才找；找不到是 null） */
+  rootBone: RootBone | null | undefined;
+  /** 找根骨骼時用的名稱 */
+  rootKey: string;
+  /** 上一幀有沒有處理根骨骼位移（關掉的那一幀讓基本動作重新寫回骨骼） */
+  rootWas: boolean;
 }
+
+/** 這一幀播放中的 action 與它們更新前的時間（根骨骼位移用） */
+type ActionSnap = { action: THREE.AnimationAction; from: number; advance: number };
+type ActiveActions = { _actions: THREE.AnimationAction[]; _nActiveActions: number };
+const _step: RootStep = { move: new THREE.Vector3(), yaw: 0 };
+const _yawQ = new THREE.Quaternion();
+const _up = new THREE.Vector3(0, 1, 0);
 
 /**
  * three 的 mixer 內部（PropertyMixer）：
@@ -323,8 +357,25 @@ export class AnimatorController {
         this.tracked.set(e, t);
       }
 
-      if (a.layers.length || t.layers.length) forceWrite(t.base.mixer);
-      this.updateChannel(e, a, t, t.base, a, 1, root, delta, a.paused, 0);
+      const rm = a.rootMotion === 'apply' || a.rootMotion === 'delta' ? this.rootOf(t, a) : null;
+      if (a.layers.length || t.layers.length || rm || t.rootWas) forceWrite(t.base.mixer);
+      t.rootWas = rm !== null;
+      let snap: ActionSnap[] = [];
+      this.updateChannel(e, a, t, t.base, a, 1, root, delta, a.paused, 0, (mixer) => {
+        if (!rm) return;
+        // 更新前的時間與這一幀前進的秒數
+        const m = mixer as unknown as ActiveActions;
+        snap = m._actions.slice(0, m._nActiveActions).map((action) => ({
+          action,
+          from: action.time,
+          advance: action.enabled && !action.paused ? action.timeScale * mixer.timeScale * delta : 0,
+        }));
+      });
+      if (rm) rootStep(root, rm, snap, _step);
+      else {
+        _step.move.set(0, 0, 0);
+        _step.yaw = 0;
+      }
 
       // 圖層：數量、遮罩、模式改了就重建那一層
       while (t.layers.length > a.layers.length) this.disposeChannel(t, t.layers.pop()!);
@@ -340,7 +391,40 @@ export class AnimatorController {
         for (const b of (ch.mixer as unknown as MixerInternals)._bindings) b.saveOriginalState();
         this.updateChannel(e, a, t, ch, layer, Math.min(1, Math.max(0, layer.weight)), root, delta, a.paused, i + 1);
       });
+
+      // 根骨骼位移：骨骼固定在原地，位移交給實體
+      if (rm) pinRootBone(root, rm);
+      this.applyRoot(e, a, _step);
     });
+  }
+
+  /** 找根骨骼（名稱改了就重新找；找不到時記錄一次警告） */
+  private rootOf(t: Tracked, a: AnimatorData): RootBone | null {
+    if (t.rootBone !== undefined && t.rootKey === a.rootBone) return t.rootBone;
+    t.rootKey = a.rootBone;
+    t.rootBone = findRootBone(t.root, a.rootBone);
+    if (t.rootBone) {
+      // 原本的姿勢用建立時記下的（現在的骨骼可能已經在動）
+      const rest = t.rest.get(t.rootBone.bone);
+      if (rest) {
+        t.rootBone.restPos.copy(rest.pos);
+        t.rootBone.restQuat.copy(rest.quat);
+      }
+    } else
+      log.warn(a.rootBone ? `Animator：找不到根骨骼「${a.rootBone}」` : 'Animator：模型裡沒有骨骼，不能用根骨骼位移');
+    return t.rootBone;
+  }
+
+  /** 寫 rootDelta、rootYaw；'apply' 時移動實體 */
+  private applyRoot(e: Entity, a: AnimatorData, step: RootStep): void {
+    const tr = this.world.get(e, Transform);
+    const d = a.rootDelta;
+    d.copy(step.move);
+    if (tr) d.multiply(tr.scale).applyQuaternion(tr.rotation);
+    a.rootYaw = step.yaw;
+    if (a.rootMotion !== 'apply' || !tr) return;
+    tr.position.add(d);
+    if (step.yaw !== 0) tr.rotation.multiply(_yawQ.setFromAxisAngle(_up, step.yaw));
   }
 
   /** 停止並移除所有模型動畫 */
@@ -361,6 +445,7 @@ export class AnimatorController {
     delta: number,
     paused: boolean,
     layer: number,
+    beforeUpdate?: (mixer: THREE.AnimationMixer) => void,
   ): void {
     if (src.play !== ch.name || src.token !== ch.token) this.transition(t, ch, src);
     if (ch.blendActions) this.applyBlend(t, ch, src, weight);
@@ -375,6 +460,7 @@ export class AnimatorController {
     const running = action !== null && ch.finishedAction !== action && action.enabled && !action.paused;
     // 用 action.timeScale：getEffectiveTimeScale 要等 mixer 更新後才算（剛重新播放時還是 0）；引擎不用 warp
     const scale = running ? action.timeScale * ch.mixer.timeScale : 0;
+    beforeUpdate?.(ch.mixer);
     ch.mixer.update(delta);
     if (action && scale !== 0 && delta > 0) {
       this.fireEvents(e, a, ch, action, root, from, delta * scale, layer);
@@ -530,7 +616,19 @@ export class AnimatorController {
   }
 
   private create(root: THREE.Object3D, clips: readonly THREE.AnimationClip[]): Tracked {
-    return { root, clips, base: this.createChannel(root, null), layers: [], warned: new Set() };
+    const rest: Tracked['rest'] = new Map();
+    root.traverse((o) => rest.set(o, { pos: o.position.clone(), quat: o.quaternion.clone() }));
+    return {
+      root,
+      clips,
+      base: this.createChannel(root, null),
+      layers: [],
+      warned: new Set(),
+      rest,
+      rootBone: undefined,
+      rootKey: '',
+      rootWas: false,
+    };
   }
 
   /**

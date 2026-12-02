@@ -162,6 +162,23 @@ play.fireTrigger(world.get(soldier, AnimationStateMachine)!, 'attack');
 </script>
 <p>不用狀態機時直接給 Animator 加圖層：<code>animator.layers.push(animatorLayer({ play: 'Wave', mask: ['RightArm'] }))</code>，之後用 <code>play.animation(animator.layers[0], '片段')</code> 換片段、改 <code>weight</code>。</p>
 
+<h3>根骨骼位移</h3>
+<p>有些片段本身會移動角色（往前走一步、翻滾、攻擊時往前衝）。<code>Animator</code> 的 <code>rootMotion</code> 設成 <code>'apply'</code> 時，片段裡根骨骼（預設是模型的第一根骨骼，通常是 Hips；可以用 <code>rootBone</code> 指定）的水平位移與轉向會移動實體的 <code>Transform</code>，根骨骼本身留在原地；循環時接續往前，交叉淡化、混合時依權重。上下的起伏留在骨骼上。設成 <code>'delta'</code> 時不移動實體，只把這一幀的位移寫到 <code>rootDelta</code>（父座標，直接加到 <code>Transform.position</code> 的量）、轉向寫到 <code>rootYaw</code>（弧度），交給角色控制器或物理處理。場景檔寫 <code>&lt;Animator rootMotion="apply"/&gt;</code>，3D 場景編輯器的動畫元件也可以設定。</p>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="把根骨骼位移交給角色控制器">
+import { Animator } from '@engine/animation';
+import type { Entity } from '@engine/ecs';
+import { world } from './engine';
+
+declare const hero: Entity;
+declare function moveCharacter(e: Entity, dx: number, dz: number): void;
+
+const animator = world.require(hero, Animator);
+animator.rootMotion = 'delta';
+// 每幀（動畫系統之後）：片段走了多少，角色控制器就移動多少（會被牆擋住）
+moveCharacter(hero, animator.rootDelta.x, animator.rootDelta.z);
+</script>
+<p>從 Mixamo 下載動畫時不要勾「In Place」，片段裡才會有根骨骼的位移。<a href="#/anim-editor">動畫編輯器</a>的預覽按「⇢ 移動」可以看角色在地面上走的樣子。</p>
+
 <h3>動畫事件</h3>
 <p>片段播到某個時間點時通知遊戲：腳步聲、攻擊打中的那一格、揮刀的特效。glTF 沒有動畫事件，所以用<a href="#/anim-editor">動畫編輯器</a>的「事件」模式標，存成 <code>public/anims/名稱.animev.json</code>，場景檔寫 <code>&lt;Animator events="anims/名稱.animev.json"/&gt;</code>；也可以在程式裡直接給 <code>Animator.with({ clipEvents: { Walk: [{ time: 0.1, name: 'step' }] } })</code>。</p>
 <ul>

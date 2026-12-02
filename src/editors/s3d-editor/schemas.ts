@@ -211,6 +211,24 @@ export const SCHEMAS: readonly ComponentSchema[] = [
         placeholder: 'anims/soldier.animev.json',
         hint: '動畫編輯器「事件」模式存的檔案（相對 public/）：片段播到標記的時間點時發出 AnimationClipEvent、播音效',
       },
+      {
+        key: 'rootMotion',
+        label: '根骨骼位移',
+        kind: 'select',
+        options: [
+          ['off', '不處理'],
+          ['apply', '移動物件'],
+          ['delta', '只回報（rootDelta）'],
+        ],
+        hint: '片段裡根骨骼（Hips）的水平位移與轉向：移動物件的 Transform，或只寫到 rootDelta、rootYaw 給角色控制器；骨骼留在原地',
+      },
+      {
+        key: 'rootBone',
+        label: '根骨骼',
+        kind: 'text',
+        placeholder: '（自動：第一根骨骼）',
+        when: kindOf('rootMotion', 'apply', 'delta'),
+      },
     ],
   },
   {
