@@ -2,16 +2,17 @@
 
 開發時用的工具，每個編輯器一個資料夾（不屬於遊戲執行期的引擎，打包遊戲時不會包含）：
 
-| 資料夾           | 編輯器                                                                                     | 頁面                                                       |
-| ---------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
-| `ui-editor/`     | 2D 介面（XML）編輯器                                                                       | `ui-editor/index.html`，開發時在 `/ui-editor.html`         |
-| `s3d-editor/`    | 3D 場景編輯器（場景檔 `public/scenes/*.xml`）                                              | `s3d-editor/index.html`，開發時在 `/s3d-editor.html`       |
-| `shader-editor/` | 著色器編輯器（節點式，節點圖檔 `public/shaders/*.shader.json`）                            | `shader-editor/index.html`，開發時在 `/shader-editor.html` |
-| `se-editor/`     | 音效編輯器（Tone.js 合成，存成 `public/sounds/*.sfx.json` 與 `.wav`）                      | `se-editor/index.html`，開發時在 `/se-editor.html`         |
-| `p-editor/`      | 粒子編輯器（特效檔 `public/particles/*.particle.json`，遊戲用 `loadParticleEffect` 載入）  | `p-editor/index.html`，開發時在 `/p-editor.html`           |
-| `bt-editor/`     | 行為樹編輯器（AI，`public/ai/*.bt.json`，遊戲用 `loadBehaviorTree` 或 `<Brain src>` 載入） | `bt-editor/index.html`，開發時在 `/bt-editor.html`         |
-| `obone-viewer/`  | OpenBone 骨骼動畫預覽器（`.obonb`／`.obon`；UI2D 上層／UI2D／UI2D 下層、3D 場景裡的 UI3D、3D 場景下層五個畫面）           | `obone-viewer/index.html`，開發時在 `/obone-viewer.html`   |
-| `portal/`        | 入口頁：列出專案，點一下切換；也能新增、刪除專案（同 `node hero select／create／remove`）  | `portal/index.html`，開發時在 `/portal.html`               |
+| 資料夾           | 編輯器                                                                                                               | 頁面                                                       |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `ui-editor/`     | 2D 介面（XML）編輯器                                                                                                 | `ui-editor/index.html`，開發時在 `/ui-editor.html`         |
+| `s3d-editor/`    | 3D 場景編輯器（場景檔 `public/scenes/*.xml`）                                                                        | `s3d-editor/index.html`，開發時在 `/s3d-editor.html`       |
+| `shader-editor/` | 著色器編輯器（節點式，節點圖檔 `public/shaders/*.shader.json`）                                                      | `shader-editor/index.html`，開發時在 `/shader-editor.html` |
+| `se-editor/`     | 音效編輯器（Tone.js 合成，存成 `public/sounds/*.sfx.json` 與 `.wav`）                                                | `se-editor/index.html`，開發時在 `/se-editor.html`         |
+| `p-editor/`      | 粒子編輯器（特效檔 `public/particles/*.particle.json`，遊戲用 `loadParticleEffect` 載入）                            | `p-editor/index.html`，開發時在 `/p-editor.html`           |
+| `bt-editor/`     | 行為樹編輯器（AI，`public/ai/*.bt.json`，遊戲用 `loadBehaviorTree` 或 `<Brain src>` 載入）                           | `bt-editor/index.html`，開發時在 `/bt-editor.html`         |
+| `obone-viewer/`  | OpenBone 骨骼動畫預覽器（`.obonb`／`.obon`；UI2D 上層／UI2D／UI2D 下層、3D 場景裡的 UI3D、3D 場景下層五個畫面）      | `obone-viewer/index.html`，開發時在 `/obone-viewer.html`   |
+| `build-editor/`  | 建置與發布設定（`projects/<專案>/build.json`：App 名稱、版本號、識別碼、圖示、啟動畫面、各平台設定；簽章；直接打包） | `build-editor/index.html`，開發時在 `/build-editor.html`   |
+| `portal/`        | 入口頁：列出專案，點一下切換；也能新增、刪除專案（同 `node hero select／create／remove`）                            | `portal/index.html`，開發時在 `/portal.html`               |
 
 3D 場景編輯器工具列的 📁 選單可以切換專案（`tools/project.ts` 的 `/__projects`：開發伺服器換成那個專案後重新啟動，只影響這次執行）。入口頁 `portal/` 用同一個 API 並加上 `save: true`，同時寫進 `.selected-project`（等同 `node hero select`）；專案說明（專案名稱下面那一行）可以在入口頁編輯，存在專案 `src/main.ts` 開頭註解的第一行（`/__projects/summary`）；新增、刪除專案用 `/__projects/create`、`/__projects/remove`，檔案操作和 `node hero create／remove` 共用 `tools/project-files.js`（刪除一樣要輸入專案名稱確認；預設專案不能刪，刪除這次執行正在用的專案時會先切換到預設專案）。
 
@@ -23,11 +24,13 @@
 
 OpenBone 預覽器用引擎的 `src/openbone`（骨架、IK、網格、動畫、狀態機、腳本、事件音效；用 three.js 的 WebGPURenderer 繪製，不支援 WebGPU 的瀏覽器自動改用 WebGL2，工具列的「強制 WebGL2」可以在 Chrome 裡看 WebGL2 的樣子，畫面左下角顯示目前用哪一個）。五個畫面放同一個動畫：「UI2D 上層」「UI2D」「UI2D 下層」「3D 場景下層」是 `<UIOpenBone layer="aboveUI|ui|belowUI|belowScene">`（`ui` 以外由 `OpenBonePlugin` 用引擎的繪製器畫在畫面圖層；右下角的介面面板用來看和介面的前後關係），「3D 場景裡的 UI3D」是 3D 介面面板（UIPanel3D）裡的 `<UIOpenBone>`；每個畫面的 3D 場景都有一個轉動的圓環，看得出角色在 3D 場景前面還是後面。播放控制同時套用到所有畫面，點角色觸發的狀態機動作也會轉給其他畫面（`OBoneStateMachine.onAction`）；音效、事件記錄與狀態機輸入面板跟著「UI2D」。預設播放同資料夾的 `walker.obonb`，開啟或拖進來的檔案只在瀏覽器裡讀取（blob 網址），不會寫進專案。`.obonb` 的格式（精簡的二進位 JSON）寫在 `src/openbone/format.ts` 開頭。
 
+建置與發布設定編輯器編輯專案的 `build.json`（沒有這個檔案時用預設值，和以前打包出來的一樣）：格式、預設值、檢查與啟動畫面的 HTML 在 `tools/build-settings.js`，`node hero build`（`hero.js`：Tauri 設定、Android 的 App 名稱與螢幕方向、iOS 的 `Info.ios.plist`）、打包網頁版時放進標題／網頁圖示／啟動畫面的外掛（`tools/build-settings-plugin.ts`）與編輯器共用同一份。讀寫檔案、上傳圖片、簽章設定（`android-signing.properties`、`ios-signing.properties`；密碼不回傳給頁面，留空表示不改）透過 `/__build-settings`；打包和入口頁一樣用 `/__projects/build`。網址的 `?project=名稱` 可以設定別的專案（入口頁打包選單的「建置與發布設定…」用它打開）。啟動畫面在遊戲呼叫 `engine.start()`（`Engine` 發出 `hero:start` 事件）後再等兩幀才淡出。識別碼改了以後，`hero.js` 會重新建立 Tauri 的 Android／Xcode 專案（`.tauri/<專案>/src-tauri/gen/`，用過的識別碼記在 `.hero-identifier`）。
+
 著色器編輯器移植自 Shader Composer：節點定義與編譯器放在引擎的 `src/shaders/graph`（遊戲用 `loadShaderGraph` 載入同一份檔案），預覽用 three.js 與引擎的 `ShaderLibrary`，讀寫檔案透過 `tools/shader-files-plugin.ts`。
 
 UI 編輯器和 3D 場景編輯器開在同一個瀏覽器時會即時同步：UI 編輯器的每個修改（還沒存檔也會）都會顯示在 3D 場景編輯器的 UI 層（`ui-sync.ts`、`s3d-editor/uilayer.ts`）。3D 場景編輯器的「編輯 UI」用 `/ui-editor.html?file=檔名` 打開指定的介面檔。
 
-所有編輯器（含入口頁）的外觀一致：共用的色票、按鈕、輸入框、下拉選單、分段按鈕、面板標題、分頁、捲軸，以及頁首的標誌與編輯器切換列（專案／UI／3D 場景／著色器／音效／粒子／AI／骨骼；「專案」回到入口頁）都在 `shared/theme.css`。開發伺服器把它放進每個頁面的 `<!-- editor-theme -->` 位置（在頁面自己的 `<style>` 之前），各編輯器的 `index.html` 只寫自己特有的樣式。共用的程式小工具（`h`、`request`、`storage`…）也在 `shared/`。
+所有編輯器（含入口頁）的外觀一致：共用的色票、按鈕、輸入框、下拉選單、分段按鈕、面板標題、分頁、捲軸，以及頁首的標誌與編輯器切換列（專案／UI／3D 場景／著色器／音效／粒子／AI／骨骼／發布；「專案」回到入口頁）都在 `shared/theme.css`。開發伺服器把它放進每個頁面的 `<!-- editor-theme -->` 位置（在頁面自己的 `<style>` 之前），各編輯器的 `index.html` 只寫自己特有的樣式。共用的程式小工具（`h`、`request`、`storage`…）也在 `shared/`。
 
 不要用瀏覽器原生的 `alert`／`confirm`／`prompt`：改用 `shared/dialog.ts` 的 `showAlert`、`showConfirm`、`showPrompt`（外觀一致；`showPrompt` 可以傳 `validate` 在框裡直接顯示錯誤；危險動作傳 `danger: true`）。
 

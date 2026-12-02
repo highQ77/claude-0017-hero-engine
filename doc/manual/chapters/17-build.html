@@ -7,8 +7,8 @@
 node hero select my-game
 node hero build                       # 格式與程式檢查 → 型別檢查 → 測試 → 打包網頁版，輸出到 dist/my-game/web/
 node hero build --web                 # 同上
-node hero build --mac                 # 再包成 macOS App：dist/my-game/mac/my-game.app（也會產生網頁版）
-node hero build --mac -f              # 同上，App 打開時就是全螢幕（-f 同 --fullscreen）
+node hero build --mac                 # 再包成 macOS App：dist/my-game/mac/<App 名稱>.app（也會產生網頁版）
+node hero build --mac -f              # 同上，App 打開時就是全螢幕（-f 同 --fullscreen；不加時照 build.json）
 node hero build --win                 # Windows App：dist/my-game/win/（安裝程式與免安裝的 .exe；macOS 上是跨平台編譯）
 node hero build --win -f              # 同上，App 打開時就是全螢幕
 node hero build --android             # Android App：dist/my-game/android/（測試用 APK；有簽章設定時另有上架用 AAB）
@@ -21,7 +21,20 @@ node hero build --ios -f              # 同上，隱藏狀態列
 PROJECT=my-game npx vite build        # 只打包（跳過檢查和測試）
 PROJECT=my-game npx vite preview --outDir dist/my-game/web   # 在本機預覽打包結果
 </script>
-<p>開發伺服器開著時，也可以在入口頁 <code>/portal</code> 按專案右邊的方塊圖示打包：選網頁版、macOS App、Windows App、Android App、iOS App（各有全螢幕的版本；macOS App 與 iOS App 只有開發伺服器在 macOS 上時才有），效果和 <code>node hero build</code> 一樣（同樣先檢查再打包），但不會切換目前的專案。同一時間只能打包一個專案；打包中的專案不能刪除。</p>
+<p>開發伺服器開著時，也可以在入口頁 <code>/portal</code> 按專案右邊的方塊圖示打包：選網頁版、macOS App、Windows App、Android App、iOS App（macOS App 與 iOS App 只有開發伺服器在 macOS 上時才有），效果和 <code>node hero build</code> 一樣（同樣先檢查再打包），但不會切換目前的專案。同一時間只能打包一個專案；打包中的專案不能刪除。選單最上面的「建置與發布設定…」打開下面的建置設定編輯器。</p>
+
+<h2>建置與發布設定（build.json）</h2>
+<p>App 名稱、版本號、識別碼、圖示、啟動畫面、視窗大小、全螢幕、螢幕方向等設定放在專案資料夾的 <code>build.json</code>。不用手動編輯：開發伺服器開著時打開 <code>/build-editor.html</code>（每個編輯器上面的「發布」，或入口頁打包選單的「建置與發布設定…」），改好按「儲存」，旁邊有圖示與啟動畫面的預覽，也可以直接打包。沒有 <code>build.json</code> 的專案用預設值。</p>
+<ul>
+  <li><strong>App</strong>：App 名稱（Dock、工作列、手機桌面上看到的，可以用中文；macOS 的 <code>.app</code> 也用這個名稱）、版本號（<code>1.2.0</code>，App 顯示的版本；Android 的 versionCode 與 iOS 的 CFBundleVersion 仍然用打包時間自動產生）、識別碼（Bundle ID，例如 <code>com.mystudio.mygame</code>，預設 <code>com.heroengine.專案名稱</code>）、視窗與網頁標題（空的時候用 <code>index.html</code> 的 <code>&lt;title&gt;</code>）。</li>
+  <li><strong>圖示</strong>：專案資料夾裡的 PNG（預設 <code>icon.png</code>，建議 1024 × 1024 的正方形）。產生各平台需要的大小，網頁版也當成網頁圖示（<code>index.html</code> 自己有 <code>&lt;link rel="icon"&gt;</code> 時不動）。</li>
+  <li><strong>啟動畫面</strong>：打開遊戲到第一個畫面出來之前顯示（網頁版與所有 App）：背景顏色、圖片（預設用圖示）與大小、一行字、讀取符號、至少顯示多久、淡出時間。遊戲呼叫 <code>engine.start()</code> 後再等兩幀才淡出（一直沒有呼叫時 30 秒後自動消失）。只放在打包結果裡，開發伺服器上不會出現。</li>
+  <li><strong>桌面版</strong>：視窗大小、最小大小、可不可以調整大小、打開時就是全螢幕；macOS 最低版本；Windows 的安裝位置與沒有 WebView2 時的處理方式。</li>
+  <li><strong>Android／iOS</strong>：全螢幕、螢幕方向（跟著手機轉、固定橫向、固定直向）、最低系統版本，以及簽章設定（寫進下面說的 <code>android-signing.properties</code>、<code>ios-signing.properties</code>；密碼不會顯示在頁面上，留空表示不改）。</li>
+</ul>
+<div class="note">
+  <p>識別碼是商店與系統分辨 App 的依據：上架後不要再改（改了就是另一個 App）。改了識別碼之後第一次打包 Android／iOS 會重新建立 Tauri 的專案，比較久。<code>-f</code> 不管設定，一律全螢幕。</p>
+</div>
 <p>打包時：</p>
 <ul>
   <li>只會打包遊戲頁面，UI 編輯器等開發工具不會包含在內。</li>
@@ -42,10 +55,10 @@ PROJECT=my-game npx vite preview --outDir dist/my-game/web   # 在本機預覽�
 <ul>
   <li><strong>需要</strong>：macOS、Rust（<code>brew install rust</code> 或 <a href="https://rustup.rs" target="_blank" rel="noopener">rustup</a>）、Xcode Command Line Tools（<code>xcode-select --install</code>）。Tauri 的指令工具已經在 <code>npm install</code> 時安裝。</li>
   <li><strong>第一次比較久</strong>：要下載、編譯 Rust 套件（幾分鐘）；之後只重新包裝，很快。編譯結果放在引擎目錄的 <code>.tauri/</code>（不用管它，刪掉也沒關係，下次會重建）。</li>
-  <li><strong>視窗</strong>：標題用專案 <code>index.html</code> 的 <code>&lt;title&gt;</code>，大小 1280 × 720（可以縮放）。</li>
-  <li><strong>全螢幕</strong>：加上 <code>-f</code>（或 <code>--fullscreen</code>）時，App 打開就是 macOS 的全螢幕。玩家可以按 <kbd>⌃</kbd> + <kbd>⌘</kbd> + <kbd>F</kbd> 或選單「顯示方式 → 結束全螢幕」離開，離開後回到 1280 × 720 的視窗。<code>-f</code> 只用在桌面版；網頁版要全螢幕請在遊戲裡呼叫瀏覽器的 Fullscreen API（例如按鈕裡呼叫 <code>document.documentElement.requestFullscreen()</code>）。</li>
-  <li><strong>圖示</strong>：在專案資料夾放 <code>icon.png</code>（建議 1024 × 1024、正方形）就會用它；沒有時用引擎預設的圖示。</li>
-  <li>App 的識別碼是 <code>com.heroengine.專案名稱</code>。沒有簽章：別人的電腦第一次打開時，要在 Finder 裡按右鍵 →「打開」。</li>
+  <li><strong>視窗</strong>：標題、大小（預設 1280 × 720，可以縮放）照建置設定。</li>
+  <li><strong>全螢幕</strong>：建置設定的「打開時就是全螢幕」，或加上 <code>-f</code>（<code>--fullscreen</code>），App 打開就是 macOS 的全螢幕。玩家可以按 <kbd>⌃</kbd> + <kbd>⌘</kbd> + <kbd>F</kbd> 或選單「顯示方式 → 結束全螢幕」離開，離開後回到設定的視窗大小。網頁版要全螢幕請在遊戲裡呼叫瀏覽器的 Fullscreen API（例如按鈕裡呼叫 <code>document.documentElement.requestFullscreen()</code>）。</li>
+  <li><strong>圖示</strong>：建置設定的圖示（預設是專案資料夾的 <code>icon.png</code>，建議 1024 × 1024、正方形）；沒有時用引擎預設的圖示。</li>
+  <li>App 的識別碼照建置設定（預設 <code>com.heroengine.專案名稱</code>）。沒有簽章：別人的電腦第一次打開時，要在 Finder 裡按右鍵 →「打開」。</li>
   <li>iOS、Linux 還不支援（<code>--ios</code> 等參數會提示）。</li>
 </ul>
 
@@ -90,8 +103,8 @@ keyPassword=你的密碼
 EOF
 </script>
   </li>
-  <li><strong>版本號</strong>：versionCode 用打包的時間自動產生，每次打包都比上一次大（Google Play 的規定）；versionName 是引擎 <code>package.json</code> 的版本。套件名稱是 <code>com.heroengine.專案名稱</code>（連字號換成底線）。</li>
-  <li><strong>全螢幕</strong>：加上 <code>-f</code> 時隱藏狀態列與導覽列，內容延伸到瀏海；從螢幕邊緣滑動會暫時出現。</li>
+  <li><strong>版本號</strong>：versionCode 用打包的時間自動產生，每次打包都比上一次大（Google Play 的規定）；versionName 是建置設定的版本號。套件名稱是建置設定的識別碼（連字號換成底線）。App 名稱、螢幕方向、最低 Android 版本照建置設定。</li>
+  <li><strong>全螢幕</strong>：建置設定的 Android 全螢幕，或加上 <code>-f</code>，隱藏狀態列與導覽列，內容延伸到瀏海；從螢幕邊緣滑動會暫時出現。</li>
   <li><strong>第一次比較久</strong>：會在 <code>.tauri/專案名稱/src-tauri/gen/android/</code> 建立 Android 專案，並下載 Gradle 與 Android 套件。要調整 Android 的設定（例如固定橫向）可以改那裡的 <code>AndroidManifest.xml</code>，之後打包會沿用（刪掉 <code>.tauri/</code> 會重新產生）。</li>
   <li><strong>WebGPU</strong>：Android 12 以上、WebView 121 以上的手機才有，沒有時引擎自動改用 WebGL2。</li>
   <li><strong>上架到 Google Play</strong>：帳號、要準備的資料、審核規定見<a href="#/store">上架審核</a>。</li>
@@ -120,8 +133,8 @@ exportMethod=debugging
 EOF
 </script>
   </li>
-  <li><strong>版本號</strong>：CFBundleVersion 用打包的時間自動產生，每次打包都比上一次大（App Store Connect 的規定）；顯示的版本是引擎 <code>package.json</code> 的版本。Bundle ID 是 <code>com.heroengine.專案名稱</code>，最低支援 iOS 14。</li>
-  <li><strong>全螢幕</strong>：加上 <code>-f</code> 時隱藏狀態列。</li>
+  <li><strong>版本號</strong>：CFBundleVersion 用打包的時間自動產生，每次打包都比上一次大（App Store Connect 的規定）；顯示的版本是建置設定的版本號。Bundle ID 是建置設定的識別碼；App 名稱、螢幕方向、最低 iOS 版本（預設 14）照建置設定。</li>
+  <li><strong>全螢幕</strong>：建置設定的 iOS 全螢幕，或加上 <code>-f</code>，隱藏狀態列。</li>
   <li><strong>第一次比較久</strong>：會在 <code>.tauri/專案名稱/src-tauri/gen/apple/</code> 建立 Xcode 專案。要調整 iOS 的設定（例如固定橫向）可以改那裡的 <code>Info.plist</code>，之後打包會沿用（刪掉 <code>.tauri/</code> 會重新產生）。</li>
   <li><strong>WebGPU</strong>：iOS 26 以上的 Safari 才有，沒有時引擎自動改用 WebGL2。</li>
   <li><strong>上架到 App Store</strong>：帳號、要準備的資料、審核規定見<a href="#/store">上架審核</a>。</li>

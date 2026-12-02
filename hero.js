@@ -12,7 +12,9 @@
  *                                   --win         Windows App（Tauri）→ dist/<專案名稱>/win/（安裝程式與免安裝的 .exe）
  *                                   --android     Android App（Tauri）→ dist/<專案名稱>/android/（測試用 APK；有簽章設定時另有上架用 AAB）
  *                                   --ios         iOS App（Tauri，只能在 macOS 上）→ dist/<專案名稱>/ios/（模擬器用 .app；有簽章設定時是 .ipa）
- *                                   -f            App 打開時就是全螢幕（-f 同 --fullscreen）
+ *                                   -f            App 打開時就是全螢幕（-f 同 --fullscreen；不加時照 build.json 的設定）
+ *                                 App 名稱、版本號、識別碼、圖示、啟動畫面、視窗大小、各平台設定在 projects/<專案>/build.json
+ *                                 （建置設定編輯器 /build-editor.html；沒有這個檔案時用預設值）
  *   node hero install --android   把打包好的 APK（dist/<專案名稱>/android/）安裝到 Android 模擬器並打開
  *                                 （沒有開著的模擬器時，啟動 Android Studio 建立的第一台虛擬裝置）
  *   node hero install --ios       把打包好的模擬器用 .app（dist/<專案名稱>/ios/）安裝到 iOS 模擬器並打開
@@ -43,6 +45,12 @@ import {
   removeProject,
   removeTargets,
 } from './tools/project-files.js';
+import {
+  BUILD_SETTINGS_FILE,
+  androidPackageName,
+  normalizeBuildSettings,
+  validateBuildSettings,
+} from './tools/build-settings.js';
 
 // rustup 裝的 Rust（cargo、rustc、cargo-xwin）在 ~/.cargo/bin：從編輯器、App 啟動的開發伺服器常常沒有讀 shell 的設定，
 // PATH 裡沒有它，入口頁打包時就找不到 Rust。存在但不在 PATH 時補上
@@ -96,6 +104,29 @@ function currentProject() {
 }
 
 // ───────── 指令 ─────────
+
+/**
+ * 專案的建置與發布設定（projects/<專案>/build.json；沒有時是預設值，格式見 tools/build-settings.js）。
+ * 有錯誤時停止（用建置設定編輯器 /build-editor.html 修正）
+ */
+function buildSettings(name) {
+  const file = join(projectDir(name), BUILD_SETTINGS_FILE);
+  let raw;
+  if (existsSync(file)) {
+    try {
+      raw = JSON.parse(readFileSync(file, 'utf8'));
+    } catch (error) {
+      fail(`${relative(ROOT, file)} 不是正確的 JSON：${error.message}`);
+    }
+  }
+  const settings = normalizeBuildSettings(raw, name);
+  const errors = validateBuildSettings(settings);
+  if (errors.length)
+    fail(
+      `${relative(ROOT, file)} 有錯誤（用建置設定編輯器 /build-editor.html 修正）：\n${errors.map((e) => `    ${e.path}：${e.message}`).join('\n')}`,
+    );
+  return settings;
+}
 
 function create(name) {
   checkName(name, 'create');
@@ -221,13 +252,17 @@ function build(args) {
     );
   const viteArgs = args.filter((a) => !flags.includes(a) && !FULLSCREEN_FLAGS.includes(a));
   const name = currentProject();
+  const settings = buildSettings(name);
+  // 全螢幕：-f 時一律全螢幕，否則照 build.json 的各平台設定
+  const full = (target) =>
+    fullscreen || (target === 'mac' || target === 'win' ? settings.desktop.fullscreen : !!settings[target]?.fullscreen);
   // 先檢查桌面版需要的工具：不要等網頁版編譯完才發現不能做
   if (targets.includes('mac')) checkMacTools();
   if (targets.includes('win')) checkWinTools();
   if (targets.includes('android')) checkAndroidTools(name);
   if (targets.includes('ios')) checkIosTools(name);
-  const labels = targets.map((t) => `${TARGET_NAMES[t]}${t !== 'web' && fullscreen ? '，全螢幕' : ''}`);
-  console.log(`▶ 發佈專案 ${name}（${labels.join('、')}）`);
+  const labels = targets.map((t) => `${TARGET_NAMES[t]}${t !== 'web' && full(t) ? '，全螢幕' : ''}`);
+  console.log(`▶ 發佈專案 ${name}（${settings.app.name} ${settings.app.version}；${labels.join('、')}）`);
   // 格式與程式檢查（Biome）：格式不符或有錯誤時停止；修正用 npm run fix
   run('格式與程式檢查', BIOME, ['ci']);
   run('型別檢查', TSC, ['--noEmit']);
@@ -236,22 +271,25 @@ function build(args) {
   const webDir = join(ROOT, 'dist', name, 'web');
   run('打包網頁版', VITE, ['build', '--outDir', webDir, '--emptyOutDir', ...viteArgs], { PROJECT: name });
   const done = [`網頁版：dist/${name}/web/（放到網站的任何路徑；要用網頁伺服器開，不能直接雙擊 index.html）`];
-  const full = fullscreen ? '（全螢幕）' : '';
-  if (targets.includes('mac')) done.push(`macOS App${full}：${relative(ROOT, buildMac(name, webDir, { fullscreen }))}`);
+  const tag = (t) => (full(t) ? '（全螢幕）' : '');
+  if (targets.includes('mac'))
+    done.push(
+      `macOS App${tag('mac')}：${relative(ROOT, buildMac(name, webDir, settings, { fullscreen: full('mac') }))}`,
+    );
   if (targets.includes('win')) {
-    const out = buildWin(name, webDir, { fullscreen });
-    done.push(`Windows App${full}：${out.map((f) => relative(ROOT, f)).join('、')}`);
+    const out = buildWin(name, webDir, settings, { fullscreen: full('win') });
+    done.push(`Windows App${tag('win')}：${out.map((f) => relative(ROOT, f)).join('、')}`);
   }
   if (targets.includes('android')) {
-    const { files, signed } = buildAndroid(name, webDir, { fullscreen });
+    const { files, signed } = buildAndroid(name, webDir, settings, { fullscreen: full('android') });
     done.push(
-      `Android App${full}：${files.map((f) => relative(ROOT, f)).join('、')}${signed ? '' : `（測試用：用除錯金鑰簽章，可以直接安裝到手機；要上架請見 ${ANDROID_SIGNING_FILE}）`}`,
+      `Android App${tag('android')}：${files.map((f) => relative(ROOT, f)).join('、')}${signed ? '' : `（測試用：用除錯金鑰簽章，可以直接安裝到手機；要上架請見 ${ANDROID_SIGNING_FILE}）`}`,
     );
   }
   if (targets.includes('ios')) {
-    const { file, signed, exportMethod } = buildIos(name, webDir, { fullscreen });
+    const { file, signed, exportMethod } = buildIos(name, webDir, settings, { fullscreen: full('ios') });
     done.push(
-      `iOS App${full}：${relative(ROOT, file)}${signed ? `（${IOS_EXPORT_METHODS[exportMethod]}）` : `（模擬器用：xcrun simctl install booted ${relative(ROOT, file)}；要裝到 iPhone 或上架請見 ${IOS_SIGNING_FILE}）`}`,
+      `iOS App${tag('ios')}：${relative(ROOT, file)}${signed ? `（${IOS_EXPORT_METHODS[exportMethod]}）` : `（模擬器用：xcrun simctl install booted ${relative(ROOT, file)}；要裝到 iPhone 或上架請見 ${IOS_SIGNING_FILE}）`}`,
     );
   }
   console.log(`\n✓ 發佈完成\n${done.map((d) => `    ${d}`).join('\n')}`);
@@ -406,28 +444,30 @@ function pageTitle(name) {
  * 準備桌面版的外殼（macOS、Windows 共用）：.tauri/<專案>/src-tauri/ 放好 tools/tauri/ 的範本、設定與圖示
  * @returns 工作資料夾（.tauri/<專案>/）
  */
-function prepareShell(name, webDir, { fullscreen, bundleTargets, identifier = `com.heroengine.${name}`, extra = {} }) {
+function prepareShell(name, webDir, settings, { fullscreen, bundleTargets, extra = {} }) {
   const work = join(TAURI_WORK, name);
   const shell = join(work, 'src-tauri');
   mkdirSync(join(shell, 'src'), { recursive: true });
   for (const f of ['Cargo.toml', 'build.rs', 'src/main.rs', 'src/lib.rs'])
     cpSync(join(TAURI_TEMPLATE, f), join(shell, f));
+  const { app, desktop } = settings;
   const conf = {
     $schema: 'https://schema.tauri.app/config/2',
-    productName: name,
-    version: JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version ?? '0.1.0',
-    identifier,
+    productName: app.name,
+    version: app.version,
+    identifier: app.identifier,
     build: { frontendDist: relative(shell, webDir) },
     app: {
       windows: [
         {
-          title: pageTitle(name),
-          width: 1280,
-          height: 720,
-          minWidth: 640,
-          minHeight: 360,
+          title: app.title || pageTitle(name),
+          width: desktop.width,
+          height: desktop.height,
+          minWidth: desktop.minWidth,
+          minHeight: desktop.minHeight,
+          resizable: desktop.resizable,
           center: true,
-          // 全螢幕：離開全螢幕時回到上面的 1280×720 視窗
+          // 全螢幕：離開全螢幕時回到上面的視窗大小
           fullscreen,
         },
       ],
@@ -445,16 +485,22 @@ function prepareShell(name, webDir, { fullscreen, bundleTargets, identifier = `c
         'icons/icon.png',
       ],
       category: 'Game',
-      // Windows：WebView2（Windows 10／11 大多已經內建）沒有時，安裝程式自動下載安裝
-      windows: { webviewInstallMode: { type: 'downloadBootstrapper', silent: true } },
+      macOS: { minimumSystemVersion: settings.macos.minimumSystemVersion },
+      windows: {
+        // WebView2（Windows 10／11 大多已經內建）沒有時怎麼裝：安裝程式下載、內含下載程式、內含完整的 WebView2
+        webviewInstallMode:
+          settings.windows.webview === 'downloadBootstrapper'
+            ? { type: 'downloadBootstrapper', silent: true }
+            : { type: settings.windows.webview, silent: true },
+        nsis: { installMode: settings.windows.installMode },
+      },
       ...extra,
     },
   };
   writeFileSync(join(shell, 'tauri.conf.json'), `${JSON.stringify(conf, null, 2)}\n`);
-  // 圖示：專案有 icon.png（建議 1024×1024）就用它，沒有就用引擎預設的
-  const icon = existsSync(join(projectDir(name), 'icon.png'))
-    ? join(projectDir(name), 'icon.png')
-    : join(TAURI_TEMPLATE, 'icon.png');
+  // 圖示：build.json 的 icon（預設 icon.png，建議 1024×1024 的 PNG）存在就用它，沒有就用引擎預設的
+  const own = settings.icon ? join(projectDir(name), settings.icon) : '';
+  const icon = own && existsSync(own) ? own : join(TAURI_TEMPLATE, 'icon.png');
   run('產生 App 圖示', TAURI, ['icon', icon, '--output', join(shell, 'icons')], {}, work);
   return work;
 }
@@ -473,8 +519,8 @@ const CARGO_ENV = () => ({
  * 3. 把 <專案>.app 複製到 dist/<專案>/mac/
  * fullscreen：App 打開時就是全螢幕（macOS 原生全螢幕；玩家可以用 ⌃⌘F 或選單「顯示方式」離開）
  */
-function buildMac(name, webDir, { fullscreen = false } = {}) {
-  const work = prepareShell(name, webDir, { fullscreen, bundleTargets: ['app'] });
+function buildMac(name, webDir, settings, { fullscreen = false } = {}) {
+  const work = prepareShell(name, webDir, settings, { fullscreen, bundleTargets: ['app'] });
   const target = join(TAURI_WORK, 'target');
   run(
     '編譯 macOS App（第一次要下載、編譯 Rust 套件，可能要幾分鐘）',
@@ -483,12 +529,13 @@ function buildMac(name, webDir, { fullscreen = false } = {}) {
     CARGO_ENV(),
     work,
   );
-  const app = join(target, 'release', 'bundle', 'macos', `${name}.app`);
+  // .app 的名稱就是 App 名稱（Finder、Dock 上看到的）
+  const app = join(target, 'release', 'bundle', 'macos', `${settings.app.name}.app`);
   if (!existsSync(app)) fail(`編譯完成但找不到 ${relative(ROOT, app)}`);
   const outDir = join(ROOT, 'dist', name, 'mac');
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
-  const out = join(outDir, `${name}.app`);
+  const out = join(outDir, `${settings.app.name}.app`);
   cpSync(app, out, { recursive: true, verbatimSymlinks: true });
   return out;
 }
@@ -501,8 +548,8 @@ function buildMac(name, webDir, { fullscreen = false } = {}) {
  * fullscreen：App 打開時就是全螢幕（無邊框、蓋住工作列；Alt+F4 關閉）
  * @returns 輸出的檔案
  */
-function buildWin(name, webDir, { fullscreen = false } = {}) {
-  const work = prepareShell(name, webDir, { fullscreen, bundleTargets: ['nsis'] });
+function buildWin(name, webDir, settings, { fullscreen = false } = {}) {
+  const work = prepareShell(name, webDir, settings, { fullscreen, bundleTargets: ['nsis'] });
   const cross = winCross();
   run(
     `編譯 Windows App（${cross ? '跨平台編譯；' : ''}第一次要下載、編譯 Rust 套件，可能要幾分鐘）`,
@@ -513,9 +560,16 @@ function buildWin(name, webDir, { fullscreen = false } = {}) {
   );
   const release = join(TAURI_WORK, 'target', ...(cross ? [WIN_TARGET] : []), 'release');
   const nsisDir = join(release, 'bundle', 'nsis');
-  const setup = existsSync(nsisDir) ? readdirSync(nsisDir).find((f) => f.endsWith('-setup.exe')) : undefined;
-  // 主程式的檔名：Tauri 2 用 productName（專案名稱）；舊版用 Cargo 的套件名稱
-  const exe = [`${name}.exe`, 'hero-game.exe'].map((f) => join(release, f)).find((f) => existsSync(f));
+  // 安裝程式：<App 名稱>_<版本>_x64-setup.exe；改過名稱、版本時舊的還在，取最新的
+  const setup = existsSync(nsisDir)
+    ? readdirSync(nsisDir)
+        .filter((f) => f.endsWith('-setup.exe'))
+        .sort((a, b) => statSync(join(nsisDir, b)).mtimeMs - statSync(join(nsisDir, a)).mtimeMs)[0]
+    : undefined;
+  // 主程式的檔名：Tauri 2 用 productName（App 名稱）；舊版用 Cargo 的套件名稱
+  const exe = [`${settings.app.name}.exe`, `${name}.exe`, 'hero-game.exe']
+    .map((f) => join(release, f))
+    .find((f) => existsSync(f));
   if (!setup || !exe) fail(`編譯完成但找不到 Windows 的輸出（${relative(ROOT, release)}）`);
   const outDir = join(ROOT, 'dist', name, 'win');
   rmSync(outDir, { recursive: true, force: true });
@@ -635,7 +689,64 @@ function newestFile(dir, ext) {
 }
 
 /** Android 的套件名稱：識別碼和桌面版一樣，但不能有連字號，Tauri 換成底線 */
-const androidPackage = (name) => `com.heroengine.${name.replace(/-/g, '_')}`;
+/** Android 的套件名稱：build.json 的識別碼（預設 com.heroengine.<專案>），連字號換成底線 */
+const androidPackage = (name) => androidPackageName(buildSettings(name).app.identifier);
+
+/**
+ * Tauri 產生的 Android／Xcode 專案（gen/android、gen/apple）是用建立當時的識別碼做的（套件名稱、資料夾）：
+ * 識別碼改了就刪掉重新建立。用過的識別碼記在 gen/<平台>/.hero-identifier（沒有時是以前的預設值）
+ * @param gen gen/android 或 gen/apple
+ * @param identifier 現在的識別碼
+ * @param name 專案名稱
+ */
+function resetIfIdentifierChanged(gen, identifier, name) {
+  if (!existsSync(gen)) return;
+  const marker = join(gen, '.hero-identifier');
+  const before = existsSync(marker) ? readFileSync(marker, 'utf8').trim() : `com.heroengine.${name}`;
+  if (before === identifier) return;
+  console.log(`\n▶ 識別碼改了（${before} → ${identifier}）：重新建立 ${relative(ROOT, gen)}`);
+  rmSync(gen, { recursive: true, force: true });
+}
+
+/** 記下建立 gen/<平台> 時用的識別碼（見 resetIfIdentifierChanged） */
+function markIdentifier(gen, identifier) {
+  if (existsSync(gen)) writeFileSync(join(gen, '.hero-identifier'), `${identifier}\n`);
+}
+
+/** Android 字串資源的值（XML 與 Android 的跳脫） */
+const androidString = (text) =>
+  `"${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}"`;
+
+/**
+ * App 名稱與螢幕方向：Tauri 只在建立 Android 專案時寫進去，這裡每次打包都改成 build.json 的設定
+ * @param gen gen/android
+ * @param settings 建置設定
+ */
+function patchAndroidApp(gen, settings) {
+  const strings = join(gen, 'app', 'src', 'main', 'res', 'values', 'strings.xml');
+  if (existsSync(strings)) {
+    const value = androidString(settings.app.name);
+    writeFileSync(
+      strings,
+      readFileSync(strings, 'utf8').replace(
+        /(<string name="(?:app_name|main_activity_title)">)[\s\S]*?(<\/string>)/g,
+        (_m, open, close) => `${open}${value}${close}`,
+      ),
+    );
+  }
+  const manifest = join(gen, 'app', 'src', 'main', 'AndroidManifest.xml');
+  if (!existsSync(manifest)) fail(`找不到 ${relative(ROOT, manifest)}`);
+  const orientation = { landscape: 'sensorLandscape', portrait: 'sensorPortrait' }[settings.android.orientation];
+  const xml = readFileSync(manifest, 'utf8').replace(/<activity\b[^>]*android:name="\.MainActivity"[^>]*>/, (tag) => {
+    const clean = tag.replace(/\s+android:screenOrientation="[^"]*"/, '');
+    return orientation
+      ? clean.replace(/<activity\b/, `<activity\n            android:screenOrientation="${orientation}"`)
+      : clean;
+  });
+  if (orientation && !xml.includes(`android:screenOrientation="${orientation}"`))
+    fail(`Tauri 產生的 ${relative(ROOT, manifest)} 格式和預期的不同（找不到 MainActivity）`);
+  writeFileSync(manifest, xml);
+}
 
 /**
  * 用 Tauri 把網頁版包成 Android App（64 位元 ARM）：
@@ -646,18 +757,28 @@ const androidPackage = (name) => `com.heroengine.${name.replace(/-/g, '_')}`;
  * fullscreen：隱藏狀態列與導覽列
  * @returns 輸出的檔案、有沒有用上架用的簽章
  */
-function buildAndroid(name, webDir, { fullscreen = false } = {}) {
-  const pkg = androidPackage(name);
-  const work = prepareShell(name, webDir, {
+function buildAndroid(name, webDir, settings, { fullscreen = false } = {}) {
+  const identifier = settings.app.identifier;
+  const pkg = androidPackageName(identifier);
+  const work = prepareShell(name, webDir, settings, {
     fullscreen: false,
     bundleTargets: [],
-    extra: { android: { versionCode: Math.floor(Date.now() / 60000) - 28_000_000 } },
+    extra: {
+      android: {
+        versionCode: Math.floor(Date.now() / 60000) - 28_000_000,
+        minSdkVersion: settings.android.minSdkVersion,
+      },
+    },
   });
   const shell = join(work, 'src-tauri');
   const env = { ...CARGO_ENV(), ...androidEnv(), CI: 'true' };
   const gen = join(shell, 'gen', 'android');
-  if (!existsSync(join(gen, 'app', 'build.gradle.kts')))
+  resetIfIdentifierChanged(gen, identifier, name);
+  if (!existsSync(join(gen, 'app', 'build.gradle.kts'))) {
     run('建立 Android 專案（第一次）', TAURI, ['android', 'init', '--ci'], env, work);
+    markIdentifier(gen, identifier);
+  }
+  patchAndroidApp(gen, settings);
   // Gradle 編譯時會回頭呼叫 Tauri CLI：改成目前的 node 與 CLI 的絕對路徑
   // （Tauri 記下的是 init 當時 node 的路徑——升級 node 後就不見了——和相對的 "tauri"，從外殼資料夾找不到）
   const buildTask = newestFile(join(gen, 'buildSrc'), 'BuildTask.kt');
@@ -960,43 +1081,30 @@ function patchXcodeScript(file) {
  * fullscreen：隱藏狀態列
  * @returns 輸出的檔案、有沒有簽章、匯出方式
  */
-function buildIos(name, webDir, { fullscreen = false } = {}) {
+function buildIos(name, webDir, settings, { fullscreen = false } = {}) {
   const signing = readIosSigning(name);
-  const work = prepareShell(name, webDir, {
+  const identifier = settings.app.identifier;
+  const work = prepareShell(name, webDir, settings, {
     fullscreen: false,
     bundleTargets: [],
     extra: {
       iOS: {
-        minimumSystemVersion: '14.0',
+        minimumSystemVersion: settings.ios.minimumSystemVersion,
         bundleVersion: String(Math.floor(Date.now() / 60000) - 28_000_000),
         ...(signing ? { developmentTeam: signing.developmentTeam } : {}),
       },
     },
   });
   const shell = join(work, 'src-tauri');
-  // 全螢幕：Tauri 編譯時會把 src-tauri/Info.ios.plist 合併進 App 的 Info.plist；不是全螢幕時拿掉
-  const plist = join(shell, 'Info.ios.plist');
-  if (fullscreen)
-    writeFileSync(
-      plist,
-      `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Hero Engine：全螢幕（node hero build --ios -f）隱藏狀態列 -->
-<plist version="1.0">
-<dict>
-  <key>UIStatusBarHidden</key>
-  <true/>
-  <key>UIViewControllerBasedStatusBarAppearance</key>
-  <false/>
-</dict>
-</plist>
-`,
-    );
-  else rmSync(plist, { force: true });
+  // Tauri 編譯時會把 src-tauri/Info.ios.plist 合併進 App 的 Info.plist：App 名稱、螢幕方向、全螢幕（隱藏狀態列）
+  writeFileSync(join(shell, 'Info.ios.plist'), iosInfoPlist(settings, fullscreen));
   const env = { ...CARGO_ENV(), CI: 'true', ...(signing ? { APPLE_DEVELOPMENT_TEAM: signing.developmentTeam } : {}) };
   const gen = join(shell, 'gen', 'apple');
-  if (!existsSync(join(gen, 'project.yml')))
+  resetIfIdentifierChanged(gen, identifier, name);
+  if (!existsSync(join(gen, 'project.yml'))) {
     run('建立 Xcode 專案（第一次）', TAURI, ['ios', 'init', '--ci', '--skip-targets-install'], env, work);
+    markIdentifier(gen, identifier);
+  }
   const xcodeproj = existsSync(gen) ? readdirSync(gen).find((f) => f.endsWith('.xcodeproj')) : undefined;
   const scripts = [join(gen, 'project.yml'), ...(xcodeproj ? [join(gen, xcodeproj, 'project.pbxproj')] : [])];
   if (!scripts.map(patchXcodeScript).some(Boolean))
@@ -1031,6 +1139,50 @@ function buildIos(name, webDir, { fullscreen = false } = {}) {
   const out = join(outDir, `${name}-simulator.app`);
   cpSync(app, out, { recursive: true, verbatimSymlinks: true });
   return { file: out, signed: false };
+}
+
+const plistString = (text) =>
+  `<string>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</string>`;
+
+/**
+ * 合併進 iOS App 的 Info.plist 的設定（src-tauri/Info.ios.plist）
+ * @param settings 建置設定
+ * @param fullscreen 隱藏狀態列
+ */
+function iosInfoPlist(settings, fullscreen) {
+  const LANDSCAPE = ['UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight'];
+  const PORTRAIT = ['UIInterfaceOrientationPortrait'];
+  const orientation = settings.ios.orientation;
+  const phone = { landscape: LANDSCAPE, portrait: PORTRAIT, auto: [...PORTRAIT, ...LANDSCAPE] }[orientation];
+  const pad = {
+    landscape: LANDSCAPE,
+    portrait: [...PORTRAIT, 'UIInterfaceOrientationPortraitUpsideDown'],
+    auto: [...PORTRAIT, 'UIInterfaceOrientationPortraitUpsideDown', ...LANDSCAPE],
+  }[orientation];
+  const list = (items) => `<array>\n${items.map((i) => `    ${plistString(i)}`).join('\n')}\n  </array>`;
+  const entries = [
+    // 主畫面上 App 圖示下面的名稱
+    ['CFBundleDisplayName', plistString(settings.app.name)],
+    ['UISupportedInterfaceOrientations', list(phone)],
+    ['UISupportedInterfaceOrientations~ipad', list(pad)],
+    // iPad 固定方向時要宣告不支援分割畫面，方向限制才有效
+    ...(orientation === 'auto' ? [] : [['UIRequiresFullScreen', '<true/>']]),
+    ...(fullscreen
+      ? [
+          ['UIStatusBarHidden', '<true/>'],
+          ['UIViewControllerBasedStatusBarAppearance', '<false/>'],
+        ]
+      : []),
+  ];
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Hero Engine：node hero build --ios 依 build.json 產生（每次打包都會重寫） -->
+<plist version="1.0">
+<dict>
+${entries.map(([k, v]) => `  <key>${k}</key>\n  ${v}`).join('\n')}
+</dict>
+</plist>
+`;
 }
 
 /** 資料夾裡（含子資料夾）名稱結尾符合、最新的資料夾（例如 .app）；找到的不再往裡面找 */
@@ -1078,6 +1230,9 @@ function help() {
   node hero install --android   把打包好的 APK 安裝到 Android 模擬器並打開（沒開模擬器時自動啟動）
   node hero install --ios       把打包好的 .app 安裝到 iOS 模擬器並打開（只能在 macOS 上）
   node hero api                 產生引擎的 API 列表（tips/api.txt）
+
+App 名稱、版本號、識別碼、圖示、啟動畫面、視窗大小、各平台的全螢幕與螢幕方向：projects/<專案名稱>/build.json
+（開發時用建置設定編輯器 /build-editor.html 修改；-f 不管設定，一律全螢幕）
 
 目前選擇：${selectedProject()}${existsSync(SELECTION_FILE) ? '' : `（預設 ${DEFAULT_PROJECT}）`}`);
 }

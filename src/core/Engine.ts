@@ -101,6 +101,9 @@ export class Engine {
     this.loop.start();
     this._state = 'running';
     this.emit('start');
+    // 頁面上的人也知道遊戲開始了：打包時加上的啟動畫面（build.json 的 splash）收到後淡出
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function')
+      window.dispatchEvent(new Event('hero:start'));
     return this;
   }
 

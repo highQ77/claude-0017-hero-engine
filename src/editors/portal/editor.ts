@@ -230,21 +230,17 @@ function openBuildMenu(name: string, anchor: HTMLButtonElement): void {
     fullscreen: boolean;
     action?: BuildJob['action'];
   }[] = [{ label: '網頁版', hint: `dist/${name}/web/`, target: 'web', fullscreen: false }];
+  // 全螢幕、螢幕方向、App 名稱、圖示…都照建置設定（build.json）
   if (canBuildMac)
-    options.push(
-      { label: 'macOS App', hint: `dist/${name}/mac/${name}.app`, target: 'mac', fullscreen: false },
-      { label: 'macOS App（全螢幕）', hint: '打開時就是全螢幕', target: 'mac', fullscreen: true },
-    );
+    options.push({ label: 'macOS App', hint: `dist/${name}/mac/（.app）`, target: 'mac', fullscreen: false });
   options.push(
     { label: 'Windows App', hint: `dist/${name}/win/（安裝程式與免安裝 .exe）`, target: 'win', fullscreen: false },
-    { label: 'Windows App（全螢幕）', hint: '打開時就是全螢幕（Alt+F4 關閉）', target: 'win', fullscreen: true },
     {
       label: 'Android App',
       hint: `dist/${name}/android/（測試用 APK；有簽章設定時另有上架用 AAB）`,
       target: 'android',
       fullscreen: false,
     },
-    { label: 'Android App（全螢幕）', hint: '隱藏狀態列與導覽列', target: 'android', fullscreen: true },
     {
       label: '安裝到 Android 模擬器',
       hint: '把打包好的 APK 裝進模擬器並打開（沒開模擬器時自動啟動；不重新打包）',
@@ -261,7 +257,6 @@ function openBuildMenu(name: string, anchor: HTMLButtonElement): void {
         target: 'ios',
         fullscreen: false,
       },
-      { label: 'iOS App（全螢幕）', hint: '隱藏狀態列', target: 'ios', fullscreen: true },
       {
         label: '安裝到 iOS 模擬器',
         hint: '把打包好的模擬器用 .app 裝進模擬器並打開（沒開模擬器時自動啟動；不重新打包）',
@@ -273,6 +268,17 @@ function openBuildMenu(name: string, anchor: HTMLButtonElement): void {
   const el = h('div', 'menu');
   el.setAttribute('role', 'menu');
   el.append(h('div', 'menu-title', `打包 ${name}`));
+  // 建置設定編輯器：設定這個專案（不用切換專案）
+  const settings = h('a', 'menu-item settings');
+  settings.setAttribute('role', 'menuitem');
+  settings.href = `/build-editor.html?project=${encodeURIComponent(name)}`;
+  settings.target = 'hero-build-editor';
+  settings.append(
+    h('span', '', '建置與發布設定…'),
+    h('span', 'menu-hint', 'App 名稱、版本號、圖示、啟動畫面、全螢幕、螢幕方向、簽章'),
+  );
+  settings.addEventListener('click', closeMenu);
+  el.append(settings);
   for (const o of options) {
     const b = h('button', 'menu-item');
     b.type = 'button';

@@ -25,6 +25,7 @@ import { readBody, sendError, sendJson } from './dev-http';
 import { ENGINE_DEPS } from './engine-deps';
 import { type BuildTarget, currentBuild, isBuilding, startBuild } from './project-build';
 import { handleImport } from './project-import';
+import { buildSettingsPlugin } from './build-settings-plugin';
 import { packedFilesPlugin } from './packed-files-plugin';
 import { particleFilesPlugin } from './particle-files-plugin';
 import { btFilesPlugin } from './bt-files-plugin';
@@ -45,6 +46,7 @@ const EDITORS = [
   'p-editor',
   'bt-editor',
   'obone-viewer',
+  'build-editor',
   'portal',
 ] as const;
 const editorHtmlPath = (name: string) => join(ENGINE_SRC, 'editors', name, 'index.html');
@@ -83,6 +85,7 @@ export function defineProject(projectDir: string): UserConfig {
       soundFilesPlugin(),
       particleFilesPlugin(),
       btFilesPlugin(),
+      buildSettingsPlugin(root),
       packedFilesPlugin(),
       skipBundledDracoPlugin(),
       engineEditorPlugin(),

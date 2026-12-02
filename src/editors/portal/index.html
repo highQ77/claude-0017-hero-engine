@@ -107,6 +107,9 @@
       }
       .menu-item:hover, .menu-item:focus-visible { background: var(--accent-a15); border-color: var(--accent-a25); outline: none; }
       .menu-hint { font: 400 11.5px var(--mono); color: var(--muted); }
+      a.menu-item { text-decoration: none; box-sizing: border-box; }
+      .menu-item.settings { border-bottom: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px 8px 0 0; margin-bottom: 4px; }
+      .menu-item.settings .menu-hint { font-family: var(--font); }
       .menu-note { padding: 6px 10px 4px; font-size: 11.5px; color: var(--muted); border-top: 1px solid rgba(255, 255, 255, 0.07); margin-top: 4px; }
       .item .summary.empty { font-style: italic; opacity: 0.7; }
       /* 剛建立的專案閃一下 */
@@ -168,6 +171,7 @@
             <a href="/p-editor.html" target="hero-p-editor" title="粒子編輯器（另一個分頁）">粒子</a>
             <a href="/bt-editor.html" target="hero-bt-editor" title="行為樹編輯器：AI 的行為（另一個分頁）">AI</a>
             <a href="/obone-viewer.html" target="hero-obone-viewer" title="OpenBone 預覽器：骨骼動畫（.obonb）放在 UI2D、UI3D 裡的樣子（另一個分頁）">骨骼</a>
+            <a href="/build-editor.html" target="hero-build-editor" title="建置與發布設定：App 名稱、版本號、圖示、啟動畫面、各平台設定，也可以打包（另一個分頁）">發布</a>
             <a href="/doc/" target="hero-doc" title="使用手冊與 API 參考（另一個分頁）">文件</a>
           </nav>
         </div>
