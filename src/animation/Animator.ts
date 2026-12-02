@@ -3,6 +3,8 @@ import type { Entity, World } from '../ecs';
 import { defineComponent } from '../ecs/Component';
 import { Model } from '../assets/Model';
 import { createLogger } from '../core/Logger';
+import { defineEvent } from '../ecs/Events';
+import type { AnimationClipEvents, AnimationEventDef } from './eventsFile';
 
 const log = createLogger('animation');
 
@@ -11,6 +13,8 @@ const log = createLogger('animation');
  *
  * 只要把 play 設成片段名稱，系統就會交叉淡入淡出到該片段。
  * 片段來源：clips 有給就用 clips，否則自動使用 Model 載入的動畫。
+ *
+ * 動畫事件：clipEvents（或 events 檔案）標在片段上的時間點，播到時發出 AnimationClipEvent。
  *
  * 注意：根物件本身的位置由 Transform 決定，片段裡對根物件位移的動畫不會生效；
  * 要移動整個實體請用 Tween 改 Transform。
@@ -30,6 +34,10 @@ export interface AnimatorData {
   paused: boolean;
   /** 遞增此值可強制從頭播放（用 playAnimation 的 restart 選項即可） */
   token: number;
+  /** 動畫事件檔案的網址（例如 'anims/soldier.animev.json'；AnimationPlugin 自動載入到 clipEvents） */
+  events: string;
+  /** 片段名稱 → 事件（events 檔案載入後放在這裡；程式也可以直接給） */
+  clipEvents: AnimationClipEvents | null;
 
   // ── 以下由系統填寫 ──
   /** 目前播放中的片段 */
@@ -51,6 +59,8 @@ export const Animator = defineComponent<AnimatorData>('Animator', () => ({
   fade: 0.25,
   paused: false,
   token: 0,
+  events: '',
+  clipEvents: null,
   current: null,
   time: 0,
   duration: 0,
@@ -83,6 +93,36 @@ export function playAnimation(animator: AnimatorData, name: string | null, optio
   if (options.restart) animator.token++;
 }
 
+/**
+ * 片段播到標了事件的時間點：world.events.on(AnimationClipEvent, ({ entity, clip, name, int, float, string }) => …)
+ * - 只有目前的片段（Animator.play）會觸發；交叉淡化時淡出中的片段不觸發
+ * - 循環、速度（含倒著播）、一幀跨好幾圈都會正確觸發；暫停時不觸發
+ * - sound：有 AudioPlugin 時已經在角色的位置播放，這裡只是告訴你
+ */
+export const AnimationClipEvent = defineEvent<{
+  entity: Entity;
+  /** 片段名稱 */
+  clip: string;
+  /** 事件名稱 */
+  name: string;
+  /** 事件標在片段的第幾秒 */
+  time: number;
+  /** 附帶的整數（沒有時 0） */
+  int: number;
+  /** 附帶的小數（沒有時 0） */
+  float: number;
+  /** 附帶的文字（沒有時空字串） */
+  string: string;
+  /** 音效網址（沒有時 null） */
+  sound: string | null;
+}>('AnimationClipEvent');
+
+/** 事件要播音效時（AnimationPlugin 提供：有 AudioPlugin 時在角色的位置播放） */
+export type AnimationSoundHandler = (entity: Entity, root: THREE.Object3D, event: AnimationEventDef) => void;
+
+/** 一幀最多觸發幾圈的事件（時間跳很多時，例如分頁在背景很久） */
+const MAX_LOOPS_PER_FRAME = 8;
+
 interface Tracked {
   root: THREE.Object3D;
   clips: readonly THREE.AnimationClip[];
@@ -92,6 +132,8 @@ interface Tracked {
   action: THREE.AnimationAction | null;
   finishedAction: THREE.AnimationAction | null;
   warned: Set<string>;
+  /** 剛開始播（換片段、重新播放）：0 秒的事件也要觸發 */
+  fresh: boolean;
 }
 
 /**
@@ -105,10 +147,12 @@ export class AnimatorController {
   /**
    * @param world ECS 世界
    * @param getRoot 取得實體的 three.js 物件（模型的根節點）
+   * @param onSound 事件要播音效時（省略時不播）
    */
   constructor(
     private readonly world: World,
     private readonly getRoot: (e: Entity) => THREE.Object3D | null | undefined,
+    private readonly onSound: AnimationSoundHandler | null = null,
   ) {
     this.off = world.onRemove(Animator, (e) => this.release(e));
   }
@@ -151,7 +195,16 @@ export class AnimatorController {
         t.action.clampWhenFinished = !a.loop;
       }
       t.mixer.timeScale = a.paused ? 0 : a.speed;
+      const action = t.action;
+      const from = action?.time ?? 0;
+      const running = action !== null && t.finishedAction !== action && action.enabled && !action.paused;
+      // 用 action.timeScale：getEffectiveTimeScale 要等 mixer 更新後才算（剛重新播放時還是 0）；引擎不用 warp
+      const scale = running ? action.timeScale * t.mixer.timeScale : 0;
       t.mixer.update(delta);
+      if (action && scale !== 0 && delta > 0) {
+        this.fireEvents(e, a, t, action, root, from, delta * scale);
+        t.fresh = false;
+      }
 
       a.current = t.action ? t.name : null;
       a.time = t.action?.time ?? 0;
@@ -166,6 +219,66 @@ export class AnimatorController {
     for (const e of [...this.tracked.keys()]) this.release(e);
   }
 
+  /**
+   * 觸發這一幀經過的事件
+   * @param from 這一幀開始時片段的時間
+   * @param advance 這一幀前進的秒數（倒著播是負的）
+   */
+  private fireEvents(
+    e: Entity,
+    a: AnimatorData,
+    t: Tracked,
+    action: THREE.AnimationAction,
+    root: THREE.Object3D,
+    from: number,
+    advance: number,
+  ): void {
+    const clip = action.getClip();
+    const list = a.clipEvents?.[clip.name];
+    const d = clip.duration;
+    if (!list?.length || !(d > 0)) return;
+    const loop = action.loop === THREE.LoopRepeat;
+    const forward = advance > 0;
+    let to = from + advance;
+    if (!loop) to = Math.min(d, Math.max(0, to));
+    // 觸發的範圍：往前播 (from, to]、倒著播 [to, from)；剛開始播時包含 from
+    const lo = forward ? from : to;
+    const hi = forward ? to : from;
+    const includeLo = !forward || t.fresh;
+    const includeHi = forward || t.fresh;
+    const hits: { at: number; ev: AnimationEventDef }[] = [];
+    for (const ev of list) {
+      if (!loop) {
+        if ((ev.time > lo || (includeLo && ev.time === lo)) && (ev.time < hi || (includeHi && ev.time === hi)))
+          hits.push({ at: ev.time, ev });
+        continue;
+      }
+      // 循環：ev.time + k × 長度 落在範圍裡的每一圈
+      let k = Math.ceil((lo - ev.time) / d);
+      for (let n = 0; n <= MAX_LOOPS_PER_FRAME; n++, k++) {
+        const at = ev.time + k * d;
+        if (at > hi || (at === hi && !includeHi)) break;
+        if (at < lo || (at === lo && !includeLo)) continue;
+        hits.push({ at, ev });
+      }
+    }
+    if (!hits.length) return;
+    hits.sort((x, y) => (forward ? x.at - y.at : y.at - x.at));
+    for (const { ev } of hits) {
+      if (ev.sound) this.onSound?.(e, root, ev);
+      this.world.events.emit(AnimationClipEvent, {
+        entity: e,
+        clip: clip.name,
+        name: ev.name,
+        time: ev.time,
+        int: ev.int ?? 0,
+        float: ev.float ?? 0,
+        string: ev.string ?? '',
+        sound: ev.sound ?? null,
+      });
+    }
+  }
+
   private create(e: Entity, root: THREE.Object3D, clips: readonly THREE.AnimationClip[]): Tracked {
     const mixer = new THREE.AnimationMixer(root);
     const t: Tracked = {
@@ -177,6 +290,7 @@ export class AnimatorController {
       action: null,
       finishedAction: null,
       warned: new Set(),
+      fresh: false,
     };
     mixer.addEventListener('finished', (ev) => {
       t.finishedAction = ev.action;
@@ -216,6 +330,7 @@ export class AnimatorController {
     }
     next.play();
     t.action = next;
+    t.fresh = true;
   }
 
   private release(e: Entity): void {

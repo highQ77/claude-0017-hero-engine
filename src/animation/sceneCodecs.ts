@@ -3,10 +3,13 @@ import { plainCodec, type ComponentCodec } from '../scene/SceneFile';
 import { Animator } from './Animator';
 import { animationStateMachineCodec } from './StateMachineLoader';
 
-/** Animator：{ play: '片段名稱', loop, speed, fade, paused }（自訂片段 clips 不能存，用 Model 附帶的動畫） */
+/**
+ * Animator：{ play: '片段名稱', loop, speed, fade, paused, events: '事件檔案' }
+ * （自訂片段 clips、程式給的 clipEvents 不能存：用 Model 附帶的動畫、events 檔案）
+ */
 export const animatorCodec = plainCodec(Animator, {
   nullable: ['play'],
-  skip: ['clips', 'token', 'current', 'time', 'duration', 'finished'],
+  skip: ['clips', 'clipEvents', 'token', 'current', 'time', 'duration', 'finished'],
 });
 
 /** 動畫模組提供的所有存讀規則 */

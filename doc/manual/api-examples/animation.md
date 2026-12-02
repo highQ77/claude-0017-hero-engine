@@ -188,6 +188,82 @@ const e = world.spawn(Transform, Animator);
 world.add(e, AnimationStateMachine, { definition: def });
 ```
 
+## AnimationClipEvent
+動畫事件（`world.events`）：片段播到標了事件的時間點時發出（glTF 沒有動畫事件，在 `Animator.clipEvents` 或動畫編輯器存的 `events` 檔案裡標）。只有目前的片段會觸發；循環、速度、倒著播都正確。用來播腳步聲、在攻擊打中的那一格做判定。
+
+```ts
+spawn.camera(world, { position: [0, 1.2, 3.5], target: [0, 0.6, 0] });
+spawn.defaultLights(world);
+const ball = create.mesh({ sphere: 0.25 }, '#ffd166', { name: 'ball' });
+const bounce = create.clip('bounce', {
+  'ball.position': { times: [0, 0.4, 0.8], values: [[0, 1.4, 0], [0, 0.25, 0], [0, 1.4, 0]] },
+});
+const e = world.spawn(
+  Transform,
+  SceneObject.with({ object: create.group(ball) }),
+  Animator.with({ clips: [bounce], play: 'bounce', clipEvents: { bounce: [{ time: 0.4, name: 'land', int: 1 }] } }),
+);
+let count = 0;
+world.events.on(AnimationClipEvent, ({ entity, clip, name, int }) => {
+  if (entity === e && name === 'land' && count < 3) console.log(`${clip}：第 ${(count += int)} 次落地`);
+});
+engine.start();
+```
+
+## loadAnimationEvents
+載入動畫事件檔案（`public/anims/名稱.animev.json`）。通常不用自己載入：`Animator` 的 `events` 會自動載入到 `clipEvents`。
+
+```ts
+// 遊戲裡是 loadAnimationEvents('anims/soldier.animev.json')；這裡先把檔案內容做成網址，範例才能直接執行
+const file: AnimEventsFile = {
+  format: 'hero-animev',
+  version: 1,
+  clips: { Walk: [{ time: 0.12, name: 'step', string: 'left' }, { time: 0.62, name: 'step', string: 'right' }] },
+};
+const url = URL.createObjectURL(new Blob([JSON.stringify(file)], { type: 'application/json' }));
+const loaded = await loadAnimationEvents(url);
+console.log('Walk 的事件：', loaded.clips.Walk.map((ev) => `${ev.name}(${ev.string}) @ ${ev.time}s`).join('、'));
+const e = world.spawn(Transform, Animator);
+world.require(e, Animator).clipEvents = loaded.clips;
+```
+
+## AnimEventsFile
+動畫事件檔案的內容：`clips` 是片段名稱 → 事件（依時間排序），加上 `format`、`version`，和動畫編輯器用的 `editor`（預覽的模型；遊戲不讀）。場景檔寫 `<Animator events="anims/名稱.animev.json"/>`。
+
+```ts
+const file: AnimEventsFile = {
+  format: 'hero-animev',
+  version: 1,
+  clips: { Attack: [{ time: 0.4, name: 'hit', int: 10, sound: 'sounds/hit.wav' }] },
+  editor: { model: 'models/Soldier.glb' },
+};
+console.log('Attack 在', file.clips.Attack[0].time, '秒打中，傷害', file.clips.Attack[0].int);
+console.log(animatorCodec.write({ ...Animator.create(), play: 'Attack', events: 'anims/soldier.animev.json' }));
+```
+
+## AnimationEventDef
+片段上的一個事件：`time`（秒）、`name`，可以附帶 `int`、`float`、`string`；`sound` 是觸發時播放的音效（有 `AudioPlugin` 時在角色的位置播放），`volume` 是音量。
+
+```ts
+const step: AnimationEventDef = { time: 0.12, name: 'step', string: 'left', sound: 'sounds/step.wav', volume: 0.6 };
+const e = world.spawn(Transform, Animator.with({ clipEvents: { Walk: [step] } }));
+console.log(world.require(e, Animator).clipEvents);
+```
+
+## AnimationClipEvents
+片段名稱 → 這個片段的事件（`Animator.clipEvents` 的型別）。程式可以直接給，不用檔案。
+
+```ts
+const events: AnimationClipEvents = {
+  Run: [
+    { time: 0.1, name: 'step', string: 'left' },
+    { time: 0.45, name: 'step', string: 'right' },
+  ],
+};
+const e = world.spawn(Transform, Animator.with({ clipEvents: events }));
+console.log('Run 有', world.require(e, Animator).clipEvents?.Run.length, '個事件');
+```
+
 ## AnimSMFile
 動畫狀態機檔案的內容：就是 `AnimationStateMachineDef`（全部是資料），加上 `format`、`version`，和動畫編輯器用的 `editor`（預覽的模型、節點位置；遊戲不讀）。
 

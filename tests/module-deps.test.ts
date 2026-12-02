@@ -47,7 +47,8 @@ const RULES: Record<string, { deps: string[]; keys?: string[]; files?: string[] 
   postfx: { deps: ['core', 'ecs', 'scene', 'render', 'shaders'] },
   ui2d: { deps: ['core', 'ecs', 'scene', 'render'] },
   audio: { deps: ['core', 'ecs', 'scene', 'render', 'assets'] },
-  animation: { deps: ['core', 'ecs', 'scene', 'render', 'assets'] },
+  // 動畫事件的音效：只用 audio 的資源鍵（有 AudioPlugin 時才播），不依賴整個音效模組
+  animation: { deps: ['core', 'ecs', 'scene', 'render', 'assets'], keys: ['audio'] },
   text3d: { deps: ['core', 'ecs', 'scene', 'render', 'assets'] },
   // 第 5 層
   ui3d: { deps: ['core', 'ecs', 'scene', 'render', 'ui2d'] },

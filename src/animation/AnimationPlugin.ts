@@ -2,7 +2,10 @@ import type { Engine, Plugin } from '../core/Engine';
 import type { EcsPlugin, Entity, World } from '../ecs';
 import { SceneObject } from '../render/components';
 import type { RenderPlugin } from '../render/RenderPlugin';
+import * as THREE from 'three';
+import { AudioKey } from '../audio/keys';
 import { AnimatorController } from './Animator';
+import { AnimationEventsLoader } from './EventsLoader';
 import { updateStateMachines } from './StateMachine';
 import { StateMachineLoader } from './StateMachineLoader';
 import { TweenManager } from './Tween';
@@ -19,7 +22,8 @@ export const STATE_MACHINE_PRIORITY = 400;
 export const ANIMATOR_PRIORITY = 500;
 
 /**
- * 動畫外掛：補間、時間軸、動畫片段播放、動畫狀態機（AnimationStateMachine 的 src 自動載入狀態機檔案）。
+ * 動畫外掛：補間、時間軸、動畫片段播放、動畫狀態機（AnimationStateMachine 的 src 自動載入狀態機檔案）、
+ * 動畫事件（Animator 的 events 自動載入事件檔案；事件的音效在有 AudioPlugin 時播放）。
  * 需先安裝 EcsPlugin 與 RenderPlugin（動畫要作用在 three.js 物件上）。
  */
 export class AnimationPlugin implements Plugin {
@@ -30,6 +34,7 @@ export class AnimationPlugin implements Plugin {
   private _tweens: TweenManager | null = null;
   private _animators: AnimatorController | null = null;
   private loader: StateMachineLoader | null = null;
+  private eventsLoader: AnimationEventsLoader | null = null;
   private ecs: EcsPlugin | null = null;
   private world: World | null = null;
 
@@ -61,7 +66,14 @@ export class AnimationPlugin implements Plugin {
 
     // 動畫根物件：優先用 SceneObject（模型），否則用網格
     const getRoot = (e: Entity) => world.get(e, SceneObject)?.object ?? render.getObject(e, 'mesh');
-    const animators = (this._animators = new AnimatorController(world, getRoot));
+    // 動畫事件的音效：有 AudioPlugin 時在角色的位置播放（3D 音效）
+    const at = new THREE.Vector3();
+    const animators = (this._animators = new AnimatorController(world, getRoot, (_e, root, ev) => {
+      const audio = world.getResource(AudioKey);
+      if (!audio || !ev.sound) return;
+      root.getWorldPosition(at);
+      audio.play(ev.sound, { volume: ev.volume ?? 1, spatial: {}, position: { x: at.x, y: at.y, z: at.z } });
+    }));
 
     ecs.addSystem({
       name: 'tweens',
@@ -81,6 +93,13 @@ export class AnimationPlugin implements Plugin {
       priority: STATE_MACHINE_PRIORITY,
       run: (w, time) => updateStateMachines(w, time.delta),
     });
+    const eventsLoader = (this.eventsLoader = new AnimationEventsLoader(world));
+    ecs.addSystem({
+      name: 'animation-events-load',
+      phase: 'lateUpdate',
+      priority: ANIMATOR_PRIORITY - 1,
+      run: () => eventsLoader.update(),
+    });
     ecs.addSystem({
       name: 'animator',
       phase: 'lateUpdate',
@@ -94,11 +113,14 @@ export class AnimationPlugin implements Plugin {
     this.offCodecs = () => {};
     this.ecs
       ?.removeSystem('animator')
+      .removeSystem('animation-events-load')
       .removeSystem('animation-state-machine')
       .removeSystem('animation-state-machine-load')
       .removeSystem('tweens');
     this.loader?.dispose();
     this.loader = null;
+    this.eventsLoader?.dispose();
+    this.eventsLoader = null;
     this._tweens?.stopAll();
     this._animators?.dispose();
     if (this.world?.getResource(TweensKey) === this._tweens) this.world?.removeResource(TweensKey);
