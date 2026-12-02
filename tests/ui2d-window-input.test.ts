@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { UI2D, type UIButton, type UITextInput, type UIWindow, measure } from '../src/ui2d';
 
 async function setup(xml: string) {
@@ -90,13 +90,44 @@ describe('視窗（UIWindow）：縮放、最小化、最大化、移到最上�
     ui.layout();
     expect(a.maximized).toBe(false);
     expect(a.absoluteRect).toEqual(before);
-    // 雙擊標題列
+    // 雙擊標題列（固定時間：電腦很忙時兩次按下可能隔超過雙擊的間隔）
     const h = a.header.absoluteRect;
-    for (let i = 0; i < 2; i++) {
+    let t = 10_000;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => t);
+    try {
+      const click = () => {
+        ui.handlePointer('down', h.x + 40, h.y + 10);
+        ui.handlePointer('up', h.x + 40, h.y + 10);
+      };
+      click();
+      t += 100;
+      click();
+      expect(a.maximized).toBe(true);
+      // 隔太久的兩次按下不是雙擊
+      a.restore();
+      ui.layout();
+      t += 5000;
+      click();
+      t += 1000;
+      click();
+      expect(a.maximized).toBe(false);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  test('剛開始就按一下標題列不會被當成雙擊', async () => {
+    const ui = await setup(TWO_WINDOWS);
+    const a = ui.require<UIWindow>('a');
+    const h = a.header.absoluteRect;
+    const now = vi.spyOn(performance, 'now').mockReturnValue(50);
+    try {
       ui.handlePointer('down', h.x + 40, h.y + 10);
       ui.handlePointer('up', h.x + 40, h.y + 10);
+      expect(a.maximized).toBe(false);
+    } finally {
+      now.mockRestore();
     }
-    expect(a.maximized).toBe(true);
   });
 
   test('最小化隱藏視窗（minimize 事件），open() 還原（restore 事件）', async () => {

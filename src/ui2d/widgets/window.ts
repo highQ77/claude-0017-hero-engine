@@ -113,7 +113,7 @@ export class UIWindow extends UIElement {
   private restoreState: { offsetX: number; offsetY: number; width?: string; height?: string } | null = null;
   private _minimized = false;
   /** 上一次在標題列按下的時間（判斷雙擊） */
-  private lastHeaderDown = 0;
+  private lastHeaderDown = Number.NEGATIVE_INFINITY;
 
   /**
    * @param ctx 所屬介面的環境（排版引擎、樣式、圖片載入…；UI2D 建立元件時給）
@@ -466,7 +466,7 @@ export class UIWindow extends UIElement {
     // 雙擊標題列：最大化／還原
     const now = performance.now();
     if (bool(this.attrs.maximizable) && now - this.lastHeaderDown < DOUBLE_CLICK_MS) {
-      this.lastHeaderDown = 0;
+      this.lastHeaderDown = Number.NEGATIVE_INFINITY;
       this.toggleMaximize();
       return null;
     }
