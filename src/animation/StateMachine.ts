@@ -2,6 +2,7 @@ import type { Entity, World } from '../ecs';
 import { defineComponent } from '../ecs/Component';
 import { defineEvent } from '../ecs/Events';
 import { createLogger } from '../core/Logger';
+import { Model } from '../assets/Model';
 import { Animator, playAnimation, type AnimatorData } from './Animator';
 
 const log = createLogger('animation');
@@ -115,7 +116,9 @@ export interface AnimationStateMachineDef {
  * play.fireTrigger(sm, 'attack');
  */
 export interface AnimationStateMachineData {
-  /** 狀態機的定義 */
+  /** 狀態機檔案（例如 'anims/soldier.animsm.json'，相對網站根目錄）：AnimationPlugin 自動載入成 definition；空字串表示不用檔案 */
+  src: string;
+  /** 狀態機的定義（src 有值時由載入系統填寫） */
   definition: AnimationStateMachineDef | null;
   /** 輸入（參數）的目前值（用 setAnimationInput 設定；直接改 params.speed 也可以） */
   params: AnimationParams;
@@ -131,6 +134,7 @@ export interface AnimationStateMachineData {
 
 /** 動畫狀態機元件：依輸入與觸發器自動切換模型動畫（搭配 Animator） */
 export const AnimationStateMachine = defineComponent<AnimationStateMachineData>('AnimationStateMachine', () => ({
+  src: '',
   definition: null,
   params: {},
   triggers: new Set(),
@@ -291,6 +295,30 @@ function stateSpeed(sm: AnimationStateMachineData, def: AnimationStateMachineDef
   return base * Number(v);
 }
 
+/** 上一幀用的定義（定義換了、目前的狀態還在時，套用這個狀態的新設定） */
+const lastDef = new WeakMap<AnimationStateMachineData, AnimationStateMachineDef>();
+
+/** 檢查過片段名稱的組合（定義 → 片段清單） */
+const clipsChecked = new WeakMap<AnimationStateMachineDef, WeakSet<readonly unknown[]>>();
+/** 狀態用到的片段不在模型裡時警告一次（列出全部，不用等播到那個狀態） */
+function checkClips(
+  def: AnimationStateMachineDef,
+  sm: AnimationStateMachineData,
+  clips: readonly { name: string }[] | undefined,
+): void {
+  if (!clips?.length) return; // 模型還沒載入
+  let seen = clipsChecked.get(def);
+  if (!seen) clipsChecked.set(def, (seen = new WeakSet()));
+  if (seen.has(clips)) return;
+  seen.add(clips);
+  const names = new Set(clips.map((c) => c.name));
+  const missing = [...new Set(Object.values(def.states).map((s) => s.clip))].filter((c) => !names.has(c));
+  if (missing.length)
+    log.warn(
+      `動畫狀態機${sm.src ? ` ${sm.src}` : ''}：模型裡沒有片段 ${missing.map((c) => `「${c}」`).join('、')}，可用的有：${[...names].join('、')}`,
+    );
+}
+
 /**
  * 每幀評估所有狀態機（在 Animator 更新之前）
  * @param world ECS 世界
@@ -301,6 +329,16 @@ export function updateStateMachines(world: World, delta = 0): void {
     const def = sm.definition;
     if (!def) return;
     validate(def);
+    checkClips(def, sm, animator.clips ?? world.get(entity, Model)?.animations);
+    const prevDef = lastDef.get(sm);
+    lastDef.set(sm, def);
+    if (prevDef && prevDef !== def && sm.state && def.states[sm.state]) {
+      // 定義換了（例如開發時存檔重新載入）、目前的狀態還在：片段、循環、速度改了就馬上套用（不重新進入、不發事件）
+      const before = prevDef.states[sm.state];
+      const now = def.states[sm.state];
+      if (JSON.stringify(before) !== JSON.stringify(now))
+        playAnimation(animator, now.clip, { loop: now.loop ?? true, speed: stateSpeed(sm, def, now), fade: now.fade });
+    }
     /** 片段時間照實際播放速度累加（和 Animator 這一幀前進的一樣多） */
     const advance = () => {
       if (!animator.paused) sm.time += delta * animator.speed;

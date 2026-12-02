@@ -160,6 +160,56 @@ Animator 在場景檔裡的寫法（自訂片段不能存，用模型附帶的�
 console.log(animatorCodec.write({ ...Animator.create(), play: 'Run', speed: 1.5, loop: true }));
 ```
 
+## animationStateMachineCodec
+AnimationStateMachine 在場景檔裡的寫法：只存狀態機檔案的 `src`（輸入的值、目前的狀態是執行時的資料）。
+
+```ts
+const value = { ...AnimationStateMachine.create(), src: 'anims/soldier.animsm.json', state: 'run' };
+console.log(animationStateMachineCodec.write(value));
+```
+
+## loadAnimationStateMachine
+載入動畫狀態機檔案（`public/anims/名稱.animsm.json`）。通常不用自己載入：`AnimationStateMachine` 的 `src` 會自動載入；需要先檢查檔案、或多個角色共用同一份定義時才用。
+
+```ts
+// 遊戲裡是 loadAnimationStateMachine('anims/soldier.animsm.json')；這裡先把檔案內容做成網址，範例才能直接執行
+const file: AnimSMFile = {
+  format: 'hero-animsm',
+  version: 1,
+  initial: 'idle',
+  inputs: { speed: { type: 'number' } },
+  states: { idle: { clip: 'Idle' }, run: { clip: 'Run' } },
+  transitions: [{ from: 'idle', to: 'run', conditions: [{ input: 'speed', op: '>', value: 0.1 }] }],
+};
+const url = URL.createObjectURL(new Blob([JSON.stringify(file)], { type: 'application/json' }));
+const def = await loadAnimationStateMachine(url);
+console.log('狀態：', Object.keys(def.states).join('、'), '，一開始：', def.initial);
+const e = world.spawn(Transform, Animator);
+world.add(e, AnimationStateMachine, { definition: def });
+```
+
+## AnimSMFile
+動畫狀態機檔案的內容：就是 `AnimationStateMachineDef`（全部是資料），加上 `format`、`version`，和動畫編輯器用的 `editor`（預覽的模型、節點位置；遊戲不讀）。
+
+```ts
+const file: AnimSMFile = {
+  format: 'hero-animsm',
+  version: 1,
+  initial: 'idle',
+  inputs: { wave: { type: 'trigger' } },
+  states: { idle: { clip: 'Idle' }, wave: { clip: 'Wave', loop: false } },
+  transitions: [
+    { from: 'idle', to: 'wave', conditions: [{ input: 'wave' }] },
+    { from: 'wave', to: 'idle', exitTime: 1 },
+  ],
+  editor: { model: 'models/Soldier.glb', positions: { idle: [0, 0], wave: [240, 0] } },
+};
+const e = world.spawn(Transform, Animator);
+const sm = world.add(e, AnimationStateMachine, { definition: file });
+tick.stateMachines(world);
+console.log('目前：', sm.state);
+```
+
 ## Easing
 常用的緩動曲線：In 慢進、Out 慢出、InOut 兩端慢。這裡讓每顆球用不同的曲線移動。
 
@@ -251,7 +301,7 @@ console.log({ run, die }, '速度 5 時播放速度是', 0.4 * 5);
 ```
 
 ## AnimationStateMachineData
-狀態機元件的資料：定義、輸入（參數）的目前值、目前與上一個狀態、進入目前狀態後片段播放的時間（`time`）。
+狀態機元件的資料：狀態機檔案（`src`，自動載入成定義）或直接給的定義、輸入（參數）的目前值、目前與上一個狀態、進入目前狀態後片段播放的時間（`time`）。
 
 ```ts
 const e = world.spawn(Transform, Animator);

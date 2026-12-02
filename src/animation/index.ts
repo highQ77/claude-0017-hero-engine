@@ -11,6 +11,9 @@ export { Timeline, Tween, TweenManager } from './Tween';
 export type { TweenOptions, StepOptions, PlayOptions, TweenProps, TweenState } from './Tween';
 export { Animator, AnimatorController } from './Animator';
 export { animatorCodec } from './sceneCodecs';
+export { animationStateMachineCodec } from './StateMachineLoader';
+export { loadAnimationStateMachine } from './smFile';
+export type { AnimSMFile } from './smFile';
 export type { AnimatorData, PlayAnimationOptions } from './Animator';
 // 設定輸入、觸發器用 play.setInput／play.getInput／play.fireTrigger（play.trigger）
 export { AnimationStateMachine, AnimationStateChanged, checkAnimationStateMachine } from './StateMachine';

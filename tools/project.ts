@@ -29,6 +29,7 @@ import { buildSettingsPlugin } from './build-settings-plugin';
 import { packedFilesPlugin } from './packed-files-plugin';
 import { particleFilesPlugin } from './particle-files-plugin';
 import { btFilesPlugin } from './bt-files-plugin';
+import { animsmFilesPlugin } from './animsm-files-plugin';
 import { sceneFilesPlugin } from './scene-files-plugin';
 import { shaderFilesPlugin } from './shader-files-plugin';
 import { soundFilesPlugin } from './sound-files-plugin';
@@ -85,6 +86,7 @@ export function defineProject(projectDir: string): UserConfig {
       soundFilesPlugin(),
       particleFilesPlugin(),
       btFilesPlugin(),
+      animsmFilesPlugin(),
       buildSettingsPlugin(root),
       packedFilesPlugin(),
       skipBundledDracoPlugin(),

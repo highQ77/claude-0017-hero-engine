@@ -4,6 +4,7 @@ import { SceneObject } from '../render/components';
 import type { RenderPlugin } from '../render/RenderPlugin';
 import { AnimatorController } from './Animator';
 import { updateStateMachines } from './StateMachine';
+import { StateMachineLoader } from './StateMachineLoader';
 import { TweenManager } from './Tween';
 import { TweensKey } from './keys';
 import { registerSceneCodecs } from '../scene/SceneFile';
@@ -18,7 +19,7 @@ export const STATE_MACHINE_PRIORITY = 400;
 export const ANIMATOR_PRIORITY = 500;
 
 /**
- * 動畫外掛：補間、時間軸、動畫片段播放、動畫狀態機。
+ * 動畫外掛：補間、時間軸、動畫片段播放、動畫狀態機（AnimationStateMachine 的 src 自動載入狀態機檔案）。
  * 需先安裝 EcsPlugin 與 RenderPlugin（動畫要作用在 three.js 物件上）。
  */
 export class AnimationPlugin implements Plugin {
@@ -28,6 +29,7 @@ export class AnimationPlugin implements Plugin {
   private offCodecs: () => void = () => {};
   private _tweens: TweenManager | null = null;
   private _animators: AnimatorController | null = null;
+  private loader: StateMachineLoader | null = null;
   private ecs: EcsPlugin | null = null;
   private world: World | null = null;
 
@@ -66,6 +68,13 @@ export class AnimationPlugin implements Plugin {
       priority: TWEEN_PRIORITY,
       run: (_w, time) => tweens.update(time.delta, time.unscaledDelta),
     });
+    const loader = (this.loader = new StateMachineLoader(world));
+    ecs.addSystem({
+      name: 'animation-state-machine-load',
+      phase: 'lateUpdate',
+      priority: STATE_MACHINE_PRIORITY - 1,
+      run: () => loader.update(),
+    });
     ecs.addSystem({
       name: 'animation-state-machine',
       phase: 'lateUpdate',
@@ -83,7 +92,13 @@ export class AnimationPlugin implements Plugin {
   uninstall(): void {
     this.offCodecs();
     this.offCodecs = () => {};
-    this.ecs?.removeSystem('animator').removeSystem('animation-state-machine').removeSystem('tweens');
+    this.ecs
+      ?.removeSystem('animator')
+      .removeSystem('animation-state-machine')
+      .removeSystem('animation-state-machine-load')
+      .removeSystem('tweens');
+    this.loader?.dispose();
+    this.loader = null;
     this._tweens?.stopAll();
     this._animators?.dispose();
     if (this.world?.getResource(TweensKey) === this._tweens) this.world?.removeResource(TweensKey);
