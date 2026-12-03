@@ -19,6 +19,8 @@ export const ENGINE_DEPS = [
   // d3.js（套件 @engine/packages/d3-chart 與範例專案用的資訊視覺化）
   'd3',
   'd3-zoom',
+  // opencv.js（套件 @engine/packages/opencv，電腦視覺；約 10 MB，安裝套件時才動態載入）
+  '@techstark/opencv-js',
   ...[
     'controls/OrbitControls.js',
     'controls/TransformControls.js',

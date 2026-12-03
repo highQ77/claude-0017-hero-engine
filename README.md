@@ -34,7 +34,7 @@ HERO 遊戲引擎 = Threejs 繪圖引擎 x Claude 引擎實作 x William77 組�
 | `web3d`              | 3D 空間中的真正網頁（iframe 或 HTML，前面的物體會擋住網頁） |
 | `text3d`             | 3D 文字                                                                                 |
 | `network`            | 多人連線（WebSocket，搭配轉送伺服器）                                                   |
-| `plugins`            | 套件管理（`PluginManager`），例如 `@engine/packages/perf-monitor`、`@engine/packages/d3-chart`（d3.js 互動圖表） |
+| `plugins`            | 套件管理（`PluginManager`），例如 `@engine/packages/perf-monitor`、`@engine/packages/d3-chart`（d3.js 互動圖表）、`@engine/packages/opencv`（opencv.js 電腦視覺） |
 
 ## 需求
 
