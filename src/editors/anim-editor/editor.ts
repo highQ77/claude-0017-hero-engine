@@ -56,6 +56,7 @@ import {
   writeAnimSMFile,
 } from './files';
 import { GraphView, type Selection, statesSelection } from './graph';
+import soldierUrl from './Soldier.glb?url';
 import {
   ANY,
   type Issue,
@@ -2113,7 +2114,7 @@ function showViewMsg(): void {
       : modelError
         ? `模型載入失敗：${modelError}`
         : !file.editor?.model
-          ? '在上面選一個預覽用的模型（專案 public 裡的 .glb）'
+          ? '在上面選一個預覽用的模型（專案 public 裡的 .glb，或內建的士兵）'
           : null;
   viewMsg.hidden = !msg;
   viewMsg.textContent = msg ?? '';
@@ -2189,13 +2190,24 @@ preview.onFrame = ({ state, clip, time, duration, progress, params, speed, layer
 };
 
 const modelSelect = $<HTMLSelectElement>('modelSelect');
+/**
+ * 內建的預覽模型（專案裡還沒有模型時也能試）：檔案裡存 builtin:Soldier，不存開發伺服器的路徑，
+ * 遊戲不會去讀它（editor.model 只給編輯器用）
+ */
+const BUILTIN_MODEL = 'builtin:Soldier';
+/** 檔案裡的模型 → 預覽用的網址 */
+const modelUrl = (m: string) => (m === BUILTIN_MODEL ? soldierUrl : m);
+
 function renderModelSelect(): void {
   modelSelect.replaceChildren();
   const cur = file.editor?.model ?? '';
   const none = h('option', '', models.length ? '（預覽的模型）' : '（public 裡沒有 .glb）');
   none.value = '';
   modelSelect.append(none);
-  const list = cur && !models.includes(cur) ? [cur, ...models] : models;
+  const builtin = h('option', '', '內建：士兵（Idle、Walk、Run、TPose）');
+  builtin.value = BUILTIN_MODEL;
+  modelSelect.append(builtin);
+  const list = cur && cur !== BUILTIN_MODEL && !models.includes(cur) ? [cur, ...models] : models;
   for (const m of list) {
     const o = h('option', '', models.includes(m) ? m : `${m}（找不到）`);
     o.value = m;
@@ -2204,7 +2216,7 @@ function renderModelSelect(): void {
   modelSelect.value = cur;
 }
 function applyModel(): void {
-  const url = file.editor?.model ?? '';
+  const url = modelUrl(file.editor?.model ?? '');
   if (!url) {
     clips = null;
     clipInfos = null;
@@ -2508,7 +2520,7 @@ async function deleteFile(): Promise<void> {
 function codeText(): string {
   const name = docName ?? '名稱';
   return mode === 'sm'
-    ? usageCode(file, `anims/${smFileOf(name)}`, file.editor?.model ?? '')
+    ? usageCode(file, `anims/${smFileOf(name)}`, file.editor?.model === BUILTIN_MODEL ? '' : (file.editor?.model ?? ''))
     : eventsUsageCode(events, `anims/${eventsFileOf(name)}`);
 }
 async function copyCode(): Promise<void> {
@@ -2639,8 +2651,8 @@ await Promise.all([refreshFiles(), refreshAssets()]);
   if (want && allNames().includes(want)) await openFile(want);
   else {
     if (fromUrl) toast(`找不到 public/anims/${fromUrl}.animsm.json`, true);
-    // 沒有檔案時：用網址的 model 或第一個模型預覽
-    const model = params.get('model') ?? models[0];
+    // 沒有檔案時：用網址的 model 或第一個模型預覽（專案裡沒有模型時用內建的士兵）
+    const model = params.get('model') ?? models[0] ?? BUILTIN_MODEL;
     if (model) {
       file.editor ??= {};
       file.editor.model = model;
