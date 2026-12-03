@@ -4,7 +4,7 @@ import type RAPIER from '@dimforge/rapier3d-compat';
 export type RapierModule = typeof RAPIER;
 import * as THREE from 'three';
 import type { Entity, World } from '../ecs';
-import { MeshGeometryKey } from '../scene/keys';
+import { HeightfieldKey, MeshGeometryKey } from '../scene/keys';
 import { HierarchyKey, Parent, Transform } from '../scene';
 import { updateTransforms } from '../scene/Transform';
 import { Collider, RigidBody, type ColliderData, type RigidBodyData } from './components';
@@ -309,6 +309,14 @@ export class Physics {
     this._collisions = [];
   }
 
+  /**
+   * 重新建立實體的碰撞體（形狀的資料改了，例如地形的高度；下一次 flush 或物理更新時建立）
+   * @param e 有 Collider 的實體
+   */
+  rebuildCollider(e: Entity): void {
+    this.removeCollider(e);
+  }
+
   /** 建立新加入的剛體與碰撞體（物理更新前自動呼叫；需要立刻查詢時也可以手動呼叫） */
   flush(): void {
     const ecs = this.ecs;
@@ -431,6 +439,9 @@ export class Physics {
       }
     }
 
+    // 地形的高度場還沒載入：先不建立（載入後地形會呼叫 rebuildCollider，或下一次 flush 再試）
+    if (data.shape === 'heightfield' && !data.heightfield && !this.ecs.getResource(HeightfieldKey)?.heightfieldOf(e))
+      return;
     const desc = this.shapeDesc(e, data, _scale);
     if (!desc) {
       log.warn(`實體 ${e} 的碰撞形狀無法建立（${data.shape}），已略過`);
@@ -509,6 +520,21 @@ export class Physics {
         temporary?.dispose();
         if (d.shape === 'convexHull') return this.rapier.ColliderDesc.convexHull(vertices);
         return this.rapier.ColliderDesc.trimesh(vertices, indices);
+      }
+      case 'heightfield': {
+        const hf = d.heightfield ?? this.ecs.getResource(HeightfieldKey)?.heightfieldOf(e) ?? null;
+        if (!hf || hf.cols < 2 || hf.rows < 2) return null;
+        // Rapier：矩陣是行優先（column-major），列是 z、欄是 x，範圍是以原點為中心的 scale.x × scale.z
+        const { cols, rows } = hf;
+        const heights = new Float32Array(cols * rows);
+        for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) heights[c * rows + r] = hf.data[r * cols + c];
+        return this.rapier.ColliderDesc.heightfield(
+          rows - 1,
+          cols - 1,
+          heights,
+          { x: hf.sizeX * sx, y: sy, z: hf.sizeZ * sz },
+          this.rapier.HeightFieldFlags.FIX_INTERNAL_EDGES,
+        );
       }
     }
   }

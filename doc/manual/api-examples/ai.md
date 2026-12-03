@@ -386,6 +386,24 @@ console.log('擋住的格子：', grid.walkable.filter((w) => w === 0).length);
 engine.start();
 ```
 
+## HeightBakeOptions
+從地面高度（地形）產生導航網格的設定：最大坡度、高度範圍。太陡的山坡、水面下不能走，路徑點貼著地面。
+
+```ts
+const ground = world.spawn(Transform, Terrain.with({ src: 'terrain/hills.terrain.json' }));
+spawn.defaultLights(world);
+spawn.camera(world, { position: [0, 45, 55], target: [0, 0, 0] });
+engine.start();
+engine.timers.after(1, () => {
+  const grid = new NavGrid({ min: { x: -40, z: -40 }, max: { x: 40, z: 40 }, cellSize: 1 });
+  const options: HeightBakeOptions = { maxSlope: 30, minHeight: 0.5 };
+  grid.bakeFromHeights((x, z) => terrain.heightAt(world, ground, x, z), options);
+  world.spawn(Transform, SceneObject.with({ object: grid.createDebugMesh() }));
+  const path = grid.findPath({ x: -30, y: 0, z: 30 }, { x: 30, y: 0, z: -30 });
+  console.log('擋住的格子：', grid.walkable.filter((w) => w === 0).length, '，路徑點：', path?.length);
+});
+```
+
 ## BrainData
 Brain 的資料：行為樹、黑板、思考頻率、啟用、狀態。
 

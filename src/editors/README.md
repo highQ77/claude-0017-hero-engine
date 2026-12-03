@@ -2,19 +2,19 @@
 
 開發時用的工具，每個編輯器一個資料夾（不屬於遊戲執行期的引擎，打包遊戲時不會包含）：
 
-| 資料夾           | 編輯器                                                                                                                    | 頁面                                                       |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| `ui-editor/`     | 2D 介面（XML）編輯器                                                                                                      | `ui-editor/index.html`，開發時在 `/ui-editor.html`         |
-| `s3d-editor/`    | 3D 場景編輯器（場景檔 `public/scenes/*.xml`）                                                                             | `s3d-editor/index.html`，開發時在 `/s3d-editor.html`       |
-| `shader-editor/` | 著色器編輯器（節點式，節點圖檔 `public/shaders/*.shader.json`）                                                           | `shader-editor/index.html`，開發時在 `/shader-editor.html` |
-| `se-editor/`     | 音效編輯器（Tone.js 合成，存成 `public/sounds/*.sfx.json` 與 `.wav`）                                                     | `se-editor/index.html`，開發時在 `/se-editor.html`         |
-| `p-editor/`      | 粒子編輯器（特效檔 `public/particles/*.particle.json`，遊戲用 `loadParticleEffect` 載入）                                 | `p-editor/index.html`，開發時在 `/p-editor.html`           |
-| `bt-editor/`     | 行為樹編輯器（AI，`public/ai/*.bt.json`，遊戲用 `loadBehaviorTree` 或 `<Brain src>` 載入）                                | `bt-editor/index.html`，開發時在 `/bt-editor.html`         |
-| `anim-editor/`   | 動畫編輯器：狀態機（`public/anims/*.animsm.json`：混合樹、圖層與骨骼遮罩）與事件（`*.animev.json`），預覽可以看根骨骼位移 | `anim-editor/index.html`，開發時在 `/anim-editor.html`     |
+| 資料夾            | 編輯器                                                                                                                                    | 頁面                                                         |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `ui-editor/`      | 2D 介面（XML）編輯器                                                                                                                      | `ui-editor/index.html`，開發時在 `/ui-editor.html`           |
+| `s3d-editor/`     | 3D 場景編輯器（場景檔 `public/scenes/*.xml`）                                                                                             | `s3d-editor/index.html`，開發時在 `/s3d-editor.html`         |
+| `shader-editor/`  | 著色器編輯器（節點式，節點圖檔 `public/shaders/*.shader.json`）                                                                           | `shader-editor/index.html`，開發時在 `/shader-editor.html`   |
+| `se-editor/`      | 音效編輯器（Tone.js 合成，存成 `public/sounds/*.sfx.json` 與 `.wav`）                                                                     | `se-editor/index.html`，開發時在 `/se-editor.html`           |
+| `p-editor/`       | 粒子編輯器（特效檔 `public/particles/*.particle.json`，遊戲用 `loadParticleEffect` 載入）                                                 | `p-editor/index.html`，開發時在 `/p-editor.html`             |
+| `bt-editor/`      | 行為樹編輯器（AI，`public/ai/*.bt.json`，遊戲用 `loadBehaviorTree` 或 `<Brain src>` 載入）                                                | `bt-editor/index.html`，開發時在 `/bt-editor.html`           |
+| `anim-editor/`    | 動畫編輯器：狀態機（`public/anims/*.animsm.json`：混合樹、圖層與骨骼遮罩）與事件（`*.animev.json`），預覽可以看根骨骼位移                 | `anim-editor/index.html`，開發時在 `/anim-editor.html`       |
 | `terrain-editor/` | 地形編輯器（`public/terrain/*.terrain.json` ＋ 高度圖、貼圖混合的 PNG）：升高、降低、平滑、整平、雜訊筆刷，畫貼圖層，依高度、坡度自動上色 | `terrain-editor/index.html`，開發時在 `/terrain-editor.html` |
-| `obone-viewer/`  | OpenBone 骨骼動畫預覽器（`.obonb`／`.obon`；UI2D 上層／UI2D／UI2D 下層、3D 場景裡的 UI3D、3D 場景下層五個畫面）           | `obone-viewer/index.html`，開發時在 `/obone-viewer.html`   |
-| `build-editor/`  | 建置與發布設定（`projects/<專案>/build.json`：App 名稱、版本號、識別碼、圖示、啟動畫面、各平台設定；簽章；直接打包）      | `build-editor/index.html`，開發時在 `/build-editor.html`   |
-| `portal/`        | 入口頁：列出專案，點一下切換；也能新增、刪除專案（同 `node hero select／create／remove`）                                 | `portal/index.html`，開發時在 `/portal.html`               |
+| `obone-viewer/`   | OpenBone 骨骼動畫預覽器（`.obonb`／`.obon`；UI2D 上層／UI2D／UI2D 下層、3D 場景裡的 UI3D、3D 場景下層五個畫面）                           | `obone-viewer/index.html`，開發時在 `/obone-viewer.html`     |
+| `build-editor/`   | 建置與發布設定（`projects/<專案>/build.json`：App 名稱、版本號、識別碼、圖示、啟動畫面、各平台設定；簽章；直接打包）                      | `build-editor/index.html`，開發時在 `/build-editor.html`     |
+| `portal/`         | 入口頁：列出專案，點一下切換；也能新增、刪除專案（同 `node hero select／create／remove`）                                                 | `portal/index.html`，開發時在 `/portal.html`                 |
 
 3D 場景編輯器工具列的 📁 選單可以切換專案（`tools/project.ts` 的 `/__projects`：開發伺服器換成那個專案後重新啟動，只影響這次執行）。入口頁 `portal/` 用同一個 API 並加上 `save: true`，同時寫進 `.selected-project`（等同 `node hero select`）；專案說明（專案名稱下面那一行）可以在入口頁編輯，存在專案 `src/main.ts` 開頭註解的第一行（`/__projects/summary`）；新增、刪除專案用 `/__projects/create`、`/__projects/remove`，檔案操作和 `node hero create／remove` 共用 `tools/project-files.js`（刪除一樣要輸入專案名稱確認；預設專案不能刪，刪除這次執行正在用的專案時會先切換到預設專案）。
 

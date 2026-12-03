@@ -1,4 +1,5 @@
 import type { BufferGeometry } from 'three';
+import type { HeightfieldShape } from '../scene/keys';
 import { defineComponent } from '../ecs/Component';
 
 /** 剛體種類：dynamic（受力與重力影響）、fixed（不動）、kinematic（由程式移動，會推開其他物體） */
@@ -41,8 +42,19 @@ export const RigidBody = defineComponent<RigidBodyData>('RigidBody', () => ({
   canSleep: true,
 }));
 
-/** 碰撞形狀：方塊、球、膠囊、圓柱、圓錐、凸包（用網格）、三角網格（用網格，只能是固定的） */
-export type ColliderShape = 'box' | 'sphere' | 'capsule' | 'cylinder' | 'cone' | 'convexHull' | 'trimesh';
+/**
+ * 碰撞形狀：方塊、球、膠囊、圓柱、圓錐、凸包（用網格）、三角網格（用網格，只能是固定的）、
+ * 高度場（地形，只能是固定的）
+ */
+export type ColliderShape =
+  | 'box'
+  | 'sphere'
+  | 'capsule'
+  | 'cylinder'
+  | 'cone'
+  | 'convexHull'
+  | 'trimesh'
+  | 'heightfield';
 
 /**
  * 碰撞形狀。掛在剛體實體上，或剛體的子孫實體上（組合形狀）。
@@ -62,6 +74,11 @@ export interface ColliderData {
   halfHeight: number;
   /** convexHull、trimesh 用的幾何；null 時使用同一實體 MeshRenderer 的幾何（需要安裝 RenderPlugin） */
   geometry: BufferGeometry | null;
+  /**
+   * heightfield 用的高度；null 時使用同一實體的地形（需要安裝 TerrainPlugin，地形載入後才建立）。
+   * 地形的 Terrain 元件預設自動加上這個碰撞體。
+   */
+  heightfield: HeightfieldShape | null;
   /** 相對於實體的位移 */
   offset: { x: number; y: number; z: number };
   /** 摩擦力 */
@@ -85,6 +102,7 @@ export const Collider = defineComponent<ColliderData>('Collider', () => ({
   radius: 0.5,
   halfHeight: 0.5,
   geometry: null,
+  heightfield: null,
   offset: { x: 0, y: 0, z: 0 },
   friction: 0.5,
   restitution: 0,

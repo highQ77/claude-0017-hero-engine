@@ -344,6 +344,49 @@ engine.timers.after(0.1, () => {
 });
 ```
 
+## HeightfieldKey
+取得實體的高度場（地形外掛提供），物理用它建立 heightfield 碰撞體。
+
+```ts
+const ground = world.spawn(Transform, Terrain.with({ src: 'terrain/hills.terrain.json' }));
+spawn.defaultLights(world);
+spawn.camera(world, { position: [0, 35, 60], target: [0, 5, 0] });
+engine.start();
+engine.timers.after(1, () => {
+  const hf = world.getResource(HeightfieldKey)?.heightfieldOf(ground);
+  console.log('高度場：', hf?.cols, 'x', hf?.rows, '格點，', hf?.sizeX, 'x', hf?.sizeZ, '公尺');
+});
+```
+
+## HeightfieldShape
+高度場的形狀：格點數、大小、高度（地形的 Heightmap 就是這個形狀）。程式給的高度場可以直接當碰撞體。
+
+```ts
+const cols = 33;
+const rows = 33;
+const data = new Float32Array(cols * rows);
+for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) data[r * cols + c] = Math.sin(c / 4) * Math.cos(r / 5) * 1.5;
+const shape: HeightfieldShape = { cols, rows, sizeX: 20, sizeZ: 20, data };
+world.spawn(Transform, Collider.with({ shape: 'heightfield', heightfield: shape }));
+const ball = spawn.mesh(world, { geometry: { sphere: 0.5 }, material: '#ffaa33', position: [1, 6, 1] });
+world.add(ball, RigidBody);
+world.add(ball, Collider, { shape: 'sphere', radius: 0.5 });
+physicsPlugin.debug = true;
+spawn.defaultLights(world);
+spawn.camera(world, { position: [0, 12, 18], target: [0, 0, 0] });
+engine.start();
+```
+
+## HeightfieldSource
+提供高度場的介面（TerrainPlugin 安裝時登記）。自己的高度資料也可以登記成來源，碰撞體的 heightfield 留空時就用它。
+
+```ts
+const source: HeightfieldSource = {
+  heightfieldOf: () => ({ cols: 2, rows: 2, sizeX: 10, sizeZ: 10, data: new Float32Array([0, 0, 1, 1]) }),
+};
+console.log('來源的高度場：', source.heightfieldOf(0 as Entity)?.data);
+```
+
 ## Name
 實體名稱：編輯器的階層面板顯示，也可以用 `scripts.find('名稱')` 找到實體。
 

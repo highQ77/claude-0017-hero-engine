@@ -43,7 +43,7 @@ export { steeringAgentCodec, pathFollowerCodec } from './sceneCodecs';
 export { NavGrid } from './NavGrid';
 export { navGridToFile, navGridFromFile, encodeWalkable, decodeWalkable } from './sceneSettings';
 export type { NavGridFile } from './sceneSettings';
-export type { NavGridOptions, BakeOptions, PathOptions } from './NavGrid';
+export type { NavGridOptions, BakeOptions, HeightBakeOptions, PathOptions } from './NavGrid';
 
 export { SteeringAgent, PathFollower, Brain } from './components';
 export type { SteeringAgentData, SteeringMode, PathFollowerData, PathStatus, BrainData } from './components';

@@ -28,6 +28,18 @@ export interface BakeOptions {
   ignore?: (entity: Entity) => boolean;
 }
 
+/** 從地面高度（例如地形）產生可走區域的設定 */
+export interface HeightBakeOptions {
+  /** 最大坡度（度）：比這個陡的格子不能走，預設 35 */
+  maxSlope?: number;
+  /** 最低高度：比這個低的格子不能走（例如水面下） */
+  minHeight?: number;
+  /** 最高高度：比這個高的格子不能走 */
+  maxHeight?: number;
+  /** true 時只把格子標記成擋住、不會改回可走（和 bakeFromPhysics 一起用時，後呼叫的不會蓋掉障礙物），預設 false */
+  keepBlocked?: boolean;
+}
+
 /** 找路的設定 */
 export interface PathOptions {
   /** 允許斜走，預設 true */
@@ -97,6 +109,8 @@ export class NavGrid {
   readonly walkable: Uint8Array;
   /** 每格的額外成本（例如泥地較慢），預設 1 */
   readonly cost: Float32Array;
+  /** 地面高度（bakeFromHeights 設定）：有的話路徑點的 y 是那裡的地面高度，沒有時用 y */
+  ground: ((x: number, z: number) => number) | null = null;
 
   /**
    * @param options 範圍（min、max）、格子大小、地面高度
@@ -131,7 +145,9 @@ export class NavGrid {
    * @param out 存放結果的向量（省略時建立新的）
    */
   cellCenter(col: number, row: number, out = new THREE.Vector3()): THREE.Vector3 {
-    return out.set(this.min.x + (col + 0.5) * this.cellSize, this.y, this.min.z + (row + 0.5) * this.cellSize);
+    const x = this.min.x + (col + 0.5) * this.cellSize;
+    const z = this.min.z + (row + 0.5) * this.cellSize;
+    return out.set(x, this.groundY(x, z), z);
   }
 
   /**
@@ -216,6 +232,35 @@ export class NavGrid {
         this.walkable[r * this.cols + c] = blocked ? 0 : 1;
       }
     }
+  }
+
+  /**
+   * 從地面高度產生：坡度太陡、太低（水面下）、太高、或不在地面上（高度是 NaN）的格子標記為擋住。
+   * 之後找到的路徑點的 y 是那裡的地面高度。
+   * @param heightAt 世界座標 (x, z) 的地面高度，例如 (x, z) => terrain.heightAt(world, ground, x, z)
+   * @param options 最大坡度、高度範圍、是否保留已經擋住的格子
+   */
+  bakeFromHeights(heightAt: (x: number, z: number) => number, options: HeightBakeOptions = {}): void {
+    const maxSlope = options.maxSlope ?? 35;
+    const minH = options.minHeight ?? -Infinity;
+    const maxH = options.maxHeight ?? Infinity;
+    const e = this.cellSize / 2;
+    const p = new THREE.Vector3();
+    for (let r = 0; r < this.rows; r++) {
+      for (let c = 0; c < this.cols; c++) {
+        const i = r * this.cols + c;
+        if (options.keepBlocked && !this.walkable[i]) continue;
+        p.set(this.min.x + (c + 0.5) * this.cellSize, 0, this.min.z + (r + 0.5) * this.cellSize);
+        const h = heightAt(p.x, p.z);
+        const gx = (heightAt(p.x + e, p.z) - heightAt(p.x - e, p.z)) / (2 * e);
+        const gz = (heightAt(p.x, p.z + e) - heightAt(p.x, p.z - e)) / (2 * e);
+        const slope = (Math.atan(Math.hypot(gx, gz)) * 180) / Math.PI;
+        // 格子邊上沒有高度（地形外面）時 gx、gz 是 NaN，也算擋住
+        const ok = Number.isFinite(h) && Number.isFinite(slope) && slope <= maxSlope && h >= minH && h <= maxH;
+        this.walkable[i] = ok ? 1 : 0;
+      }
+    }
+    this.ground = heightAt;
   }
 
   // ───────── 尋路 ─────────
@@ -335,6 +380,11 @@ export class NavGrid {
 
   // ───────── 內部 ─────────
 
+  private groundY(x: number, z: number): number {
+    const h = this.ground?.(x, z);
+    return h !== undefined && Number.isFinite(h) ? h : this.y;
+  }
+
   private nearestWalkable(p: Vec3): { col: number; row: number } | null {
     const clamped = {
       x: THREE.MathUtils.clamp(p.x, this.min.x, this.min.x + this.cols * this.cellSize - 1e-6),
@@ -372,8 +422,9 @@ export class NavGrid {
     cells.reverse();
     const points = cells.map((i) => this.cellCenter(i % this.cols, Math.floor(i / this.cols)));
     // 首尾換成實際的起點、終點（若可走）
-    if (this.isWalkable(start)) points[0] = new THREE.Vector3(start.x, this.y, start.z);
-    if (this.isWalkable(goal)) points[points.length - 1] = new THREE.Vector3(goal.x, this.y, goal.z);
+    if (this.isWalkable(start)) points[0] = new THREE.Vector3(start.x, this.groundY(start.x, start.z), start.z);
+    if (this.isWalkable(goal))
+      points[points.length - 1] = new THREE.Vector3(goal.x, this.groundY(goal.x, goal.z), goal.z);
     if (!smooth || points.length <= 2) return points;
     // 拉直：從目前點直接看得到的最遠點
     const result = [points[0]];

@@ -16,6 +16,17 @@
       .brush .val { font: 11.5px var(--mono); color: var(--accent-hi); min-width: 34px; }
       #hoverInfo { font: 11.5px var(--mono); color: var(--muted); white-space: nowrap; }
       #layerSeg button { display: inline-flex; align-items: center; gap: 5px; }
+      #eraseBtn.active { background: var(--danger-a20, rgba(255, 80, 80, 0.2)); border-color: var(--danger, #e05555); }
+      .layer.fol .grid { display: grid; grid-template-columns: 64px minmax(0, 1fr) minmax(0, 1fr); gap: 4px 6px; align-items: center; margin-top: 4px; color: var(--text2); }
+      .layer.fol .grid input, .layer.fol .grid select { width: 100%; min-width: 0; }
+      .layer.fol .grid > label { display: flex; gap: 4px; align-items: center; white-space: nowrap; }
+      .layer.fol .grid > label input { width: auto; }
+      .layer.fol .grid .chk { grid-column: 2 / 4; display: flex; gap: 10px; }
+      .layer.fol .grid .chk label { display: flex; gap: 4px; align-items: center; }
+      .layer.fol .grid .chk input { width: auto; }
+      .layer.fol .count { font: 11px var(--mono); color: var(--accent-hi); margin-left: auto; white-space: nowrap; }
+      .layer.fol .btns { margin-top: 6px; }
+      .layer.fol .btns select { flex: 1; min-width: 0; }
       #layerSeg .sw { width: 11px; height: 11px; border-radius: 3px; border: 1px solid rgba(255, 255, 255, 0.35); }
 
       main { display: grid; grid-template-columns: minmax(0, 1fr) 330px; min-height: 0; }
@@ -89,6 +100,7 @@
         <div class="seg" id="modeSwitch" role="tablist" aria-label="模式">
           <button data-mode="height" title="改高度（1）">高度</button>
           <button data-mode="paint" title="畫貼圖（2）">貼圖</button>
+          <button data-mode="foliage" title="畫植被：樹、草、石頭（3）">植被</button>
         </div>
         <div class="seg" id="toolSeg" aria-label="高度筆刷">
           <button data-tool="raise" title="升高（Q）">升高</button>
@@ -98,6 +110,8 @@
           <button data-tool="noise" title="雜訊：加上起伏（T）">雜訊</button>
         </div>
         <div class="seg" id="layerSeg" aria-label="要畫的貼圖層" hidden></div>
+        <div class="seg" id="foliageSeg" aria-label="要畫的植被" hidden></div>
+        <button id="eraseBtn" title="擦掉植被（X）" hidden>擦掉</button>
         <div class="divider"></div>
         <label class="brush" title="筆刷的半徑（[ ] 調整）">半徑<input id="radius" type="range" min="0.5" max="60" step="0.5" /><span class="val" id="radiusVal"></span></label>
         <label class="brush" title="筆刷的強度">強度<input id="strength" type="range" min="0.05" max="1" step="0.05" /><span class="val" id="strengthVal"></span></label>
@@ -130,6 +144,12 @@
           <div id="layers"></div>
           <div class="btns"><button id="addLayerBtn" title="加一層貼圖（最多 4 層）">＋ 層</button></div>
           <p class="hint">點一層選取要畫的層（貼圖模式）；貼圖可以省略，只用顏色。有貼圖時顏色會乘上去（白色是原本的顏色）。</p>
+        </section>
+        <section class="sec">
+          <h2 class="panel-title">植被</h2>
+          <div id="foliage"></div>
+          <div class="btns"><button id="addFoliageBtn" title="加一種植被（最多 4 種）">＋ 植被</button></div>
+          <p class="hint">樹、草、石頭：在「植被」模式畫上密度，依密度散佈（同一個種子位置固定）。坡度、高度範圍以外不長。草很多時設「顯示距離」。</p>
         </section>
         <section class="sec">
           <h2 class="panel-title">自動上色</h2>

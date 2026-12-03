@@ -64,6 +64,15 @@ export async function deleteTerrain(name: string): Promise<void> {
   await requestText(`${API}/${encodeURIComponent(name)}`, { method: 'DELETE' });
 }
 
+/** 專案 public 裡的模型（.glb、.gltf），路徑相對 public（植被用） */
+export async function listModels(): Promise<string[]> {
+  const assets = await request<{ path: string }[]>('/__scenes/assets');
+  return assets
+    .map((a) => a.path)
+    .filter((p) => /\.(glb|gltf)$/i.test(p))
+    .sort();
+}
+
 /** 專案 public 裡的貼圖（.png、.jpg、.webp），路徑相對 public；地形自己的 PNG 不列 */
 export async function listTextures(): Promise<string[]> {
   const assets = await request<{ path: string }[]>('/__scenes/assets');

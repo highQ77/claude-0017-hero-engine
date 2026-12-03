@@ -14,7 +14,15 @@ export type { GridRect } from './heightmap';
 export { ChannelMap, applyHeightBrush, paintChannel, fillNoise } from './brushes';
 export type { TerrainBrush, HeightTool, HeightToolOptions, FillNoiseOptions } from './brushes';
 export { parseTerrainFile, stringifyTerrainFile } from './terrainFile';
-export type { TerrainFile, TerrainLayerDef, TerrainAutoPaintRule, TerrainFoliageDef } from './terrainFile';
+export type {
+  TerrainFile,
+  TerrainLayerDef,
+  TerrainAutoPaintRule,
+  TerrainFoliageDef,
+  TerrainFoliageShape,
+} from './terrainFile';
+export { scatterFoliage } from './foliage';
+export type { FoliageRect } from './foliage';
 export { loadTerrain, createTerrainData, heightmapToPng, channelMapToPng } from './terrainData';
 export type { TerrainData } from './terrainData';
 export { encodePng, decodePng } from './png';

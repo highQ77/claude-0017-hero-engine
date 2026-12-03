@@ -292,6 +292,7 @@ export const SCHEMAS: readonly ComponentSchema[] = [
           ['cone', '圓錐'],
           ['convexHull', '凸包（用網格）'],
           ['trimesh', '三角網格（用網格，只能固定）'],
+          ['heightfield', '高度場（用地形，只能固定）'],
         ],
       },
       { key: 'halfExtents', label: '半邊長', kind: 'vec3', step: 0.05, when: kindOf('shape', 'box') },

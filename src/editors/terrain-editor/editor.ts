@@ -11,12 +11,16 @@
 import { ChannelMap, Heightmap, applyHeightBrush, fillNoise, paintChannel, type HeightTool } from '../../terrain';
 import { decodePng } from '../../terrain/png';
 import { autoPaint, createTerrainData, fitHeightRange, heightmapFromPng } from '../../terrain/terrainData';
+import { FOLIAGE_SHAPE_COLORS } from '../../terrain/foliage';
 import {
+  MAX_TERRAIN_FOLIAGE,
   MAX_TERRAIN_LAYERS,
   TERRAIN_FILE_FORMAT,
   TERRAIN_FILE_VERSION,
   type TerrainAutoPaintRule,
   type TerrainFile,
+  type TerrainFoliageDef,
+  type TerrainFoliageShape,
 } from '../../terrain/terrainFile';
 import type { TerrainData } from '../../terrain';
 import { showAlert, showConfirm, showPrompt, dialogOpen } from '../shared/dialog';
@@ -24,6 +28,7 @@ import { storage } from '../shared/storage';
 import {
   deleteTerrain,
   fileNameOf,
+  listModels,
   listTerrainFiles,
   listTextures,
   readTerrain,
@@ -67,7 +72,7 @@ const LAYER_NAMES = ['草', '岩石', '沙', '雪'];
 
 // ───────── 狀態 ─────────
 
-type Mode = 'height' | 'paint';
+type Mode = 'height' | 'paint' | 'foliage';
 
 interface Snapshot {
   file: string;
@@ -77,6 +82,9 @@ interface Snapshot {
   splat: Uint8Array;
   splatW: number;
   splatH: number;
+  foliage: Uint8Array | null;
+  folW: number;
+  folH: number;
 }
 
 const prefs = preferences('hero-terrain-editor', {
@@ -85,6 +93,7 @@ const prefs = preferences('hero-terrain-editor', {
   radius: 6,
   strength: 0.4,
   falloff: 0.5,
+  erase: false,
   file: '',
 });
 
@@ -93,7 +102,9 @@ let file: TerrainFile | null = null;
 let data: TerrainData | null = null;
 let dirty = false;
 let paintLayer = 0;
+let paintFoliage = 0;
 let textures: string[] = [];
+let models: string[] = [];
 let flattenTarget = 0;
 let strokeBefore: Snapshot | null = null;
 const undoStack: Snapshot[] = [];
@@ -112,13 +123,16 @@ function snapshot(): Snapshot {
     splat: data!.splat.data.slice(),
     splatW: data!.splat.width,
     splatH: data!.splat.height,
+    foliage: data!.foliage?.data.slice() ?? null,
+    folW: data!.foliage?.width ?? 0,
+    folH: data!.foliage?.height ?? 0,
   };
 }
 
 /** 復原最多保留的步數（依地形大小，大約 200MB 以內） */
 function undoLimit(): number {
   if (!data) return 50;
-  const bytes = data.heights.data.length * 4 + data.splat.data.length;
+  const bytes = data.heights.data.length * 4 + data.splat.data.length + (data.foliage?.data.length ?? 0);
   return Math.max(5, Math.min(60, Math.floor(200e6 / bytes)));
 }
 
@@ -135,9 +149,11 @@ function restore(s: Snapshot): void {
   const sameSize = data && data.heights.cols === s.cols && data.heights.rows === s.rows;
   const heights = new Heightmap(s.cols, s.rows, file.size[0], file.size[1], s.heights.slice());
   const splat = new ChannelMap(s.splatW, s.splatH, file.size[0], file.size[1], s.splat.slice());
-  data = { file, heights, splat, foliage: data?.foliage ?? null };
+  const foliage = s.foliage ? new ChannelMap(s.folW, s.folH, file.size[0], file.size[1], s.foliage.slice()) : null;
+  data = { file, heights, splat, foliage };
   view.setData(data, !sameSize);
   paintLayer = Math.min(paintLayer, file.layers.length - 1);
+  paintFoliage = Math.max(0, Math.min(paintFoliage, file.foliage.length - 1));
   renderAll();
 }
 
@@ -318,9 +334,13 @@ view.onStroke = (p, dt, first) => {
       seed: 7,
     });
     if (rect) view.refresh(rect);
-  } else {
+  } else if (prefs.get('mode') === 'paint') {
     const rect = paintChannel(data.splat, paintLayer, { ...b, strength: prefs.get('strength') * 4 }, dt, true);
     if (rect) view.refresh(null);
+  } else if (data.foliage && paintFoliage < file.foliage.length) {
+    const k = prefs.get('strength') * 4 * (prefs.get('erase') ? -1 : 1);
+    const rect = paintChannel(data.foliage, paintFoliage, { ...b, strength: k }, dt, false);
+    if (rect) view.refreshFoliage(rect);
   }
 };
 
@@ -328,7 +348,10 @@ view.onStrokeEnd = () => {
   if (strokeBefore) pushUndo(strokeBefore);
   strokeBefore = null;
   renderTerrainInfo();
+  renderFoliageCounts();
 };
+
+view.onBuilt = () => renderFoliageCounts();
 
 view.onHover = (p) => {
   const el = $('hoverInfo');
@@ -340,7 +363,8 @@ view.onHover = (p) => {
   const w = [0, 1, 2, 3]
     .slice(0, file?.layers.length ?? 1)
     .map((k) => Math.round(data!.splat.sample(p.x, p.z, k) * 100));
-  el.textContent = `x ${p.x.toFixed(1)}  z ${p.z.toFixed(1)}  高 ${p.y.toFixed(2)}  坡 ${slope.toFixed(0)}°  層 ${w.join('/')}`;
+  const f = (file?.foliage ?? []).map((_, k) => Math.round((data!.foliage?.sample(p.x, p.z, k) ?? 0) * 100));
+  el.textContent = `x ${p.x.toFixed(1)}  z ${p.z.toFixed(1)}  高 ${p.y.toFixed(2)}  坡 ${slope.toFixed(0)}°  層 ${w.join('/')}${f.length ? `  植被 ${f.join('/')}` : ''}`;
 };
 
 // ───────── 畫面 ─────────
@@ -361,6 +385,18 @@ function renderTools(): void {
     b.classList.toggle('active', b.dataset.mode === mode);
   $('toolSeg').hidden = mode !== 'height';
   $('layerSeg').hidden = mode !== 'paint';
+  $('foliageSeg').hidden = mode !== 'foliage';
+  $('eraseBtn').hidden = mode !== 'foliage';
+  $('eraseBtn').classList.toggle('active', prefs.get('erase'));
+  const fseg = $('foliageSeg');
+  fseg.replaceChildren();
+  if (!file?.foliage.length) fseg.append(el('span', { class: 'hint', style: 'margin:0 6px' }, '右邊「植被」先加一種'));
+  file?.foliage.forEach((f, i) => {
+    const b = el('button', { title: `畫「${f.name}」（${i + 4}）` }, f.name);
+    b.classList.toggle('active', i === paintFoliage);
+    b.onclick = () => selectFoliage(i);
+    fseg.append(b);
+  });
   for (const b of $('toolSeg').querySelectorAll<HTMLButtonElement>('button'))
     b.classList.toggle('active', b.dataset.tool === prefs.get('tool'));
   const seg = $('layerSeg');
@@ -368,7 +404,7 @@ function renderTools(): void {
   file?.layers.forEach((l, i) => {
     const b = el(
       'button',
-      { title: `畫「${l.name}」（${i + 1 + 2}）` },
+      { title: `畫「${l.name}」（${i + 4}）` },
       el('span', { class: 'sw', style: `background:${l.color}` }),
       l.name,
     );
@@ -382,6 +418,13 @@ function renderTools(): void {
     $(`${key}Val`).textContent = key === 'radius' ? `${v} m` : v.toFixed(2);
   }
   view.setBrushRadius(prefs.get('radius'));
+}
+
+function selectFoliage(i: number): void {
+  paintFoliage = i;
+  prefs.set('mode', 'foliage');
+  renderTools();
+  renderFoliage();
 }
 
 function selectLayer(i: number): void {
@@ -645,7 +688,260 @@ function renderAll(): void {
   renderTerrainInfo();
   renderLayers();
   renderRules();
+  renderFoliage();
   renderCode();
+}
+
+// ───────── 植被 ─────────
+
+const SHAPE_NAMES: [TerrainFoliageShape, string][] = [
+  ['tree', '樹'],
+  ['pine', '松樹'],
+  ['bush', '灌木'],
+  ['grass', '草'],
+  ['rock', '石頭'],
+];
+
+function renderFoliageCounts(): void {
+  const counts = view.foliageCounts();
+  document.querySelectorAll<HTMLElement>('#foliage .count').forEach((c, i) => {
+    c.textContent = `${(counts[i] ?? 0).toLocaleString()} 棵`;
+  });
+}
+
+/** 改植被的設定：記錄復原、重建植被 */
+function editFoliage(fn: () => unknown, rerender = false): void {
+  pushUndo();
+  fn();
+  view.refreshFoliage();
+  if (rerender) {
+    renderFoliage();
+    renderTools();
+  } else renderFoliageCounts();
+}
+
+function renderFoliage(): void {
+  const box = $('foliage');
+  box.replaceChildren();
+  if (!file) return;
+  file.foliage.forEach((def, i) => {
+    const radio = el('input', { type: 'radio', name: 'paintFoliage', title: '在植被模式畫這一種' });
+    radio.checked = i === paintFoliage && prefs.get('mode') === 'foliage';
+    radio.onchange = () => selectFoliage(i);
+    const name = el('input', { class: 'name', value: def.name, title: '名稱' });
+    name.onchange = () => editFoliage(() => (def.name = name.value.trim() || `植被 ${i + 1}`), true);
+    const del = el('button', { class: 'del ghost', title: '刪除這一種（連同畫的密度）' }, '✕');
+    del.onclick = () => removeFoliage(i);
+    const count = el('span', { class: 'count' });
+
+    // 形狀或模型
+    const kind = el('select', { title: '內建的形狀，或專案裡的模型（.glb）' });
+    for (const [v, label] of SHAPE_NAMES) kind.append(el('option', { value: `shape:${v}` }, label));
+    const list = def.model && !models.includes(def.model) ? [...models, def.model] : models;
+    for (const m of list) kind.append(el('option', { value: `model:${m}` }, m));
+    kind.value = def.model ? `model:${def.model}` : `shape:${def.shape ?? 'tree'}`;
+    kind.onchange = () =>
+      editFoliage(() => {
+        const [k, v] = kind.value.split(/:(.*)/);
+        if (k === 'model') {
+          def.model = v;
+          delete def.shape;
+          delete def.color;
+        } else {
+          delete def.model;
+          def.shape = v as TerrainFoliageShape;
+          def.color = FOLIAGE_SHAPE_COLORS[def.shape];
+        }
+      }, true);
+    const color = el('input', {
+      type: 'color',
+      value: def.color ?? FOLIAGE_SHAPE_COLORS[def.shape ?? 'tree'],
+      title: '顏色（內建的形狀）',
+    });
+    color.disabled = !!def.model;
+    color.onchange = () => editFoliage(() => (def.color = color.value));
+
+    const num = (value: number, attrs: Record<string, string>, apply: (v: number) => void) => {
+      const input = el('input', { type: 'number', value: String(value), ...attrs });
+      input.onchange = () => {
+        const v = Number(input.value);
+        if (!Number.isFinite(v)) return renderFoliage();
+        editFoliage(() => apply(v));
+      };
+      return input;
+    };
+    const density = num(
+      def.density,
+      { min: '0', step: '1', title: '密度畫滿時，每 100 平方公尺幾棵' },
+      (v) => (def.density = Math.max(0, v)),
+    );
+    const seed = num(
+      def.seed,
+      { min: '0', step: '1', title: '種子：換一個數字，位置就不同' },
+      (v) => (def.seed = Math.max(0, Math.floor(v))),
+    );
+    const smin = num(
+      def.scale[0],
+      { min: '0.05', step: '0.1', title: '最小的大小（倍率）' },
+      (v) => (def.scale = [Math.max(0.05, Math.min(v, def.scale[1])), def.scale[1]]),
+    );
+    const smax = num(
+      def.scale[1],
+      { min: '0.05', step: '0.1', title: '最大的大小（倍率）' },
+      (v) => (def.scale = [def.scale[0], Math.max(def.scale[0], v)]),
+    );
+    const align = num(
+      def.align,
+      { min: '0', max: '1', step: '0.1', title: '貼齊地面：0 一直朝上，1 跟著地面傾斜' },
+      (v) => (def.align = Math.max(0, Math.min(1, v))),
+    );
+    const slope = num(
+      def.maxSlope,
+      { min: '0', max: '90', step: '1', title: '最大坡度（度）：比這個陡的地方不長' },
+      (v) => (def.maxSlope = Math.max(0, Math.min(90, v))),
+    );
+    const hOn = el('input', { type: 'checkbox', title: '限制高度範圍' });
+    hOn.checked = !!def.height;
+    const [hl, hh] = def.height ?? [0, 100];
+    const hmin = num(
+      hl,
+      { step: '0.5', title: '最低（公尺）' },
+      (v) => (def.height = [Math.min(v, def.height?.[1] ?? v), def.height?.[1] ?? 100]),
+    );
+    const hmax = num(
+      hh,
+      { step: '0.5', title: '最高（公尺）' },
+      (v) => (def.height = [def.height?.[0] ?? 0, Math.max(v, def.height?.[0] ?? v)]),
+    );
+    hmin.disabled = hmax.disabled = !hOn.checked;
+    hOn.onchange = () =>
+      editFoliage(() => {
+        if (hOn.checked) def.height = [Number(hmin.value), Math.max(Number(hmin.value), Number(hmax.value))];
+        else delete def.height;
+      }, true);
+    const distance = num(def.distance ?? 0, { min: '0', step: '10', title: '多遠以內才畫（公尺；0 一直畫）' }, (v) => {
+      if (v > 0) def.distance = v;
+      else delete def.distance;
+    });
+    const check = (label: string, title: string, value: boolean, apply: (v: boolean) => void) => {
+      const c = el('input', { type: 'checkbox' });
+      c.checked = value;
+      c.onchange = () => editFoliage(() => apply(c.checked));
+      return el('label', { title }, c, label);
+    };
+    const shadow = check('陰影', '投射陰影', def.castShadow ?? def.shape !== 'grass', (v) => (def.castShadow = v));
+    const collider = check('碰撞', '有物理時每一棵都有碰撞體（樹幹、石頭）', !!def.collider, (v) => {
+      if (v) def.collider = true;
+      else delete def.collider;
+    });
+
+    // 一次填滿
+    const fill = el('select', { title: '一次畫整塊地形的密度' });
+    fill.append(
+      el('option', { value: '' }, '填滿…'),
+      el('option', { value: 'all' }, '整塊地形'),
+      el('option', { value: 'none' }, '清除'),
+    );
+    file!.layers.forEach((l, k) => fill.append(el('option', { value: String(k) }, `跟著貼圖「${l.name}」`)));
+    fill.onchange = () => {
+      const v = fill.value;
+      fill.value = '';
+      if (v) fillFoliage(i, v);
+    };
+
+    const row = el('div', { class: `layer fol${i === paintFoliage ? ' selected' : ''}` }, radio, name, color, del);
+    row.append(
+      el(
+        'div',
+        { class: 'sub', style: 'flex-direction:column;align-items:stretch' },
+        el('div', { style: 'display:flex;gap:5px;align-items:center' }, kind, count),
+        el(
+          'div',
+          { class: 'grid' },
+          el('span', {}, '密度、種子'),
+          density,
+          seed,
+          el('span', {}, '大小'),
+          smin,
+          smax,
+          el('span', {}, '貼齊、坡度'),
+          align,
+          slope,
+          el('label', {}, hOn, '高度'),
+          hmin,
+          hmax,
+          el('span', {}, '顯示距離'),
+          distance,
+          el('span', {}),
+          el('span', {}),
+          el('div', { class: 'chk' }, shadow, collider),
+        ),
+        el('div', { class: 'btns' }, fill),
+      ),
+    );
+    box.append(row);
+  });
+  $<HTMLButtonElement>('addFoliageBtn').disabled = file.foliage.length >= MAX_TERRAIN_FOLIAGE || !data;
+  renderFoliageCounts();
+}
+
+function ensureFoliageMap(): ChannelMap {
+  if (!data!.foliage)
+    data!.foliage = new ChannelMap(data!.heights.cols, data!.heights.rows, file!.size[0], file!.size[1]);
+  return data!.foliage;
+}
+
+function addFoliage(): void {
+  if (!file || !data || file.foliage.length >= MAX_TERRAIN_FOLIAGE) return;
+  const i = file.foliage.length;
+  const shape = (['tree', 'grass', 'rock', 'pine'] as const)[i];
+  const def: TerrainFoliageDef = {
+    name: SHAPE_NAMES.find(([s]) => s === shape)![1],
+    shape,
+    color: FOLIAGE_SHAPE_COLORS[shape],
+    density: shape === 'grass' ? 100 : shape === 'rock' ? 2 : 4,
+    scale: shape === 'rock' ? [0.5, 1.5] : [0.8, 1.3],
+    align: shape === 'grass' || shape === 'rock' ? 1 : 0,
+    maxSlope: shape === 'rock' ? 60 : 35,
+    seed: i + 1,
+  };
+  if (shape === 'grass') def.distance = 80;
+  editFoliage(() => {
+    ensureFoliageMap();
+    file!.foliage.push(def);
+  }, true);
+  selectFoliage(i);
+}
+
+function removeFoliage(i: number): void {
+  if (!file || !data) return;
+  editFoliage(() => {
+    file!.foliage.splice(i, 1);
+    // 後面的通道往前移
+    const d = data!.foliage?.data;
+    if (d)
+      for (let p = 0; p < d.length; p += 4) {
+        for (let k = i; k < 3; k++) d[p + k] = d[p + k + 1];
+        d[p + 3] = 0;
+      }
+    if (!file!.foliage.length) data!.foliage = null;
+    paintFoliage = Math.max(0, Math.min(paintFoliage, file!.foliage.length - 1));
+  }, true);
+}
+
+/** 一次填滿：整塊、清除、或跟著某一層貼圖的權重 */
+function fillFoliage(i: number, how: string): void {
+  if (!file || !data) return;
+  editFoliage(() => {
+    const map = ensureFoliageMap();
+    for (let y = 0; y < map.height; y++)
+      for (let x = 0; x < map.width; x++) {
+        const o = (y * map.width + x) * 4 + i;
+        if (how === 'all') map.data[o] = 255;
+        else if (how === 'none') map.data[o] = 0;
+        else map.data[o] = Math.round(data!.splat.sample(map.xOf(x), map.zOf(y), Number(how)) * 255);
+      }
+  });
 }
 
 // ───────── 地形設定 ─────────
@@ -660,6 +956,7 @@ function resize(): void {
   // 格點不變，只是間距變了
   data.heights = new Heightmap(data.heights.cols, data.heights.rows, x, z, data.heights.data);
   data.splat = new ChannelMap(data.splat.width, data.splat.height, x, z, data.splat.data);
+  if (data.foliage) data.foliage = new ChannelMap(data.foliage.width, data.foliage.height, x, z, data.foliage.data);
   data.file = file;
   view.setData(data, true);
   renderAll();
@@ -672,18 +969,24 @@ function resample(): void {
   pushUndo();
   data.heights = data.heights.resample(n, n);
   data.splat = resampleChannels(data.splat, n, n);
+  if (data.foliage) data.foliage = resampleChannels(data.foliage, n, n, false);
   view.setData(data, false);
   renderAll();
 }
 
-/** 通道圖換大小（雙線性內插，再讓四個通道加起來是 255） */
-function resampleChannels(src: ChannelMap, w: number, hgt: number): ChannelMap {
+/** 通道圖換大小（雙線性內插；normalize 時讓四個通道加起來是 255，貼圖混合用） */
+function resampleChannels(src: ChannelMap, w: number, hgt: number, normalize = true): ChannelMap {
   const out = new ChannelMap(w, hgt, src.sizeX, src.sizeZ);
   for (let y = 0; y < hgt; y++)
     for (let x = 0; x < w; x++) {
       const px = out.xOf(x);
       const pz = out.zOf(y);
       const v = [0, 1, 2, 3].map((k) => src.sample(px, pz, k) * 255);
+      const o0 = (y * w + x) * 4;
+      if (!normalize) {
+        for (let k = 0; k < 4; k++) out.data[o0 + k] = Math.round(v[k]);
+        continue;
+      }
       const sum = v.reduce((a, b) => a + b, 0) || 1;
       const o = (y * w + x) * 4;
       let total = 0;
@@ -730,6 +1033,8 @@ async function importHeightmap(f: File): Promise<void> {
   data.heights = heights;
   if (data.splat.width !== heights.cols || data.splat.height !== heights.rows)
     data.splat = resampleChannels(data.splat, heights.cols, heights.rows);
+  if (data.foliage && (data.foliage.width !== heights.cols || data.foliage.height !== heights.rows))
+    data.foliage = resampleChannels(data.foliage, heights.cols, heights.rows, false);
   view.setData(data, true);
   renderAll();
 }
@@ -764,6 +1069,7 @@ for (const b of $('modeSwitch').querySelectorAll<HTMLButtonElement>('button'))
   b.onclick = () => {
     prefs.set('mode', b.dataset.mode as Mode);
     renderTools();
+    renderFoliage();
   };
 for (const b of $('toolSeg').querySelectorAll<HTMLButtonElement>('button'))
   b.onclick = () => {
@@ -788,6 +1094,11 @@ $<HTMLInputElement>('importFile').onchange = (e) => {
 $('noiseBtn').onclick = () => regenerate(false);
 $('flatBtn').onclick = () => regenerate(true);
 $('addLayerBtn').onclick = addLayer;
+$('addFoliageBtn').onclick = addFoliage;
+$('eraseBtn').onclick = () => {
+  prefs.set('erase', !prefs.get('erase'));
+  renderTools();
+};
 $('addRuleBtn').onclick = addRule;
 $('autoPaintBtn').onclick = applyAutoPaint;
 $<HTMLInputElement>('noiseHeight').value = '12';
@@ -818,12 +1129,19 @@ addEventListener('keydown', (e) => {
   const target = e.target as HTMLElement;
   if (target.closest('input, select, textarea')) return;
   if (mod || e.altKey) return;
-  if (e.code === 'Digit1' || e.code === 'Digit2') {
-    prefs.set('mode', e.code === 'Digit1' ? 'height' : 'paint');
+  if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
+    prefs.set('mode', (['height', 'paint', 'foliage'] as const)[Number(e.code.slice(5)) - 1]);
     renderTools();
-  } else if (/^Digit[3-6]$/.test(e.code)) {
-    const i = Number(e.code.slice(5)) - 3;
-    if (file && i < file.layers.length) selectLayer(i);
+    renderFoliage();
+  } else if (/^Digit[4-7]$/.test(e.code)) {
+    // 4～7：貼圖模式選層、植被模式選植被
+    const i = Number(e.code.slice(5)) - 4;
+    if (prefs.get('mode') === 'foliage') {
+      if (file && i < file.foliage.length) selectFoliage(i);
+    } else if (file && i < file.layers.length) selectLayer(i);
+  } else if (e.code === 'KeyX') {
+    prefs.set('erase', !prefs.get('erase'));
+    renderTools();
   } else if (TOOL_KEYS[e.code]) {
     prefs.set('tool', TOOL_KEYS[e.code]);
     prefs.set('mode', 'height');
@@ -841,7 +1159,7 @@ addEventListener('beforeunload', (e) => {
 // ───────── 開始 ─────────
 
 void (async () => {
-  textures = await listTextures().catch(() => []);
+  [textures, models] = await Promise.all([listTextures().catch(() => []), listModels().catch(() => [])]);
   const names = await refreshFileList();
   const want = new URLSearchParams(location.search).get('file');
   const wanted = want ? fileNameOf(want) : null;

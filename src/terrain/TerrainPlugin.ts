@@ -1,5 +1,6 @@
 import type { Engine, Plugin } from '../core/Engine';
 import type { EcsPlugin, World } from '../ecs';
+import { HeightfieldKey } from '../scene/keys';
 import { registerSceneCodecs } from '../scene/SceneFile';
 import { TerrainKey } from './keys';
 import { TerrainController, terrainCodec } from './Terrain';
@@ -10,7 +11,7 @@ export const TERRAIN_PRIORITY = -990;
 
 /**
  * 地形外掛：Terrain 元件（載入地形檔案、建立網格與材質）。需先安裝 EcsPlugin、ScenePlugin、RenderPlugin；
- * 有 AssetPlugin 時貼圖用資源管理器載入（共用快取）。
+ * 有 AssetPlugin 時貼圖用資源管理器載入（共用快取）；有 PhysicsPlugin 時地形自動有碰撞體（高度場）。
  */
 export class TerrainPlugin implements Plugin {
   readonly name = 'terrain';
@@ -36,6 +37,8 @@ export class TerrainPlugin implements Plugin {
     this.world = ecs.world;
     const controller = (this._controller = new TerrainController(ecs.world));
     ecs.world.setResource(TerrainKey, controller);
+    // 物理的 heightfield 碰撞體用地形的高度
+    ecs.world.setResource(HeightfieldKey, { heightfieldOf: (e) => controller.viewOf(e)?.data.heights ?? null });
     this.offCodecs = registerSceneCodecs(ecs.world, [terrainCodec as never]);
     ecs.addSystem({ name: 'terrain', priority: TERRAIN_PRIORITY, run: () => controller.update() });
   }
@@ -46,6 +49,7 @@ export class TerrainPlugin implements Plugin {
     this.ecs?.removeSystem('terrain');
     this._controller?.dispose();
     if (this.world?.getResource(TerrainKey) === this._controller) this.world?.removeResource(TerrainKey);
+    this.world?.removeResource(HeightfieldKey);
     this._controller = null;
     this.ecs = this.world = null;
   }

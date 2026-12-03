@@ -97,7 +97,7 @@ engine.timers.after(0.1, () => {
 ```
 
 ## TerrainController
-Terrain 的載入與建立（`terrainPlugin.controller`）：`viewOf(e)` 是建立好的網格、材質與資料（換層的顏色馬上生效）；程式改了高度或貼圖混合後呼叫 `refresh(e, rect)`。
+Terrain 的載入與建立（`terrainPlugin.controller`）：`viewOf(e)` 是建立好的網格、材質與資料（換層的顏色馬上生效）；程式改了高度或貼圖混合後呼叫 `refresh(e, rect)`，改了植被密度或植被種類後呼叫 `refreshFoliage(e, rect)`，`foliageCounts(e)` 是每種植被幾棵。
 
 ```ts
 const data = createTerrainData(parseTerrainFile({ format: 'hero-terrain', version: 1, size: [30, 30], height: [0, 6] }), 65);
@@ -213,11 +213,65 @@ console.log(rules.length, '條規則');
 ```
 
 ## TerrainFoliageDef
-一種植被：模型或內建形狀、密度（每 100 平方公尺幾棵）、大小範圍、貼齊地面的程度、最大坡度、種子。
+一種植被（樹、草、石頭）：模型或內建形狀、密度（每 100 平方公尺幾棵）、大小範圍、貼齊地面的程度、最大坡度、高度範圍、種子、多遠以內才畫、碰撞體。在哪裡長由植被密度圖（`data.foliage`，每個通道一種）決定。這裡在一塊小山上畫一圈松樹和整片的草。
 
 ```ts
-const pine: TerrainFoliageDef = { name: '松樹', shape: 'pine', color: '#2f5a32', density: 2, scale: [0.8, 1.4], align: 0, maxSlope: 30, seed: 1 };
-console.log(pine.name, '每 100 平方公尺', pine.density, '棵');
+const pine: TerrainFoliageDef = { name: '松樹', shape: 'pine', density: 6, scale: [0.8, 1.4], align: 0, maxSlope: 30, seed: 1 };
+const grass: TerrainFoliageDef = { name: '草', shape: 'grass', density: 150, scale: [0.7, 1.3], align: 1, maxSlope: 35, seed: 2, distance: 40 };
+const file = parseTerrainFile({ format: 'hero-terrain', version: 1, size: [40, 40], height: [0, 8], foliage: [pine, grass] });
+const data = createTerrainData(file, 65);
+fillNoise(data.heights, { height: 4, scale: 15, seed: 2 });
+data.foliage = new ChannelMap(65, 65, 40, 40);
+for (let y = 0; y < 65; y++)
+  for (let x = 0; x < 65; x++) {
+    const d = Math.hypot(x - 32, y - 32);
+    data.foliage.data[(y * 65 + x) * 4] = d > 14 && d < 24 ? 255 : 0; // 松樹：一圈
+    data.foliage.data[(y * 65 + x) * 4 + 1] = 255; // 草：整片
+  }
+world.spawn(Transform, Terrain.with({ data }));
+spawn.defaultLights(world, { shadows: true });
+const cam = spawn.camera(world, { position: [0, 22, 34], target: [0, 2, 0] });
+world.add(cam, OrbitControl, { target: new Vector3(0, 2, 0) });
+engine.start();
+```
+
+## TerrainFoliageShape
+內建的植被形狀：`tree`（樹）、`pine`（松樹）、`bush`（灌木）、`grass`（草）、`rock`（石頭）。低多邊形、用頂點顏色，`color` 換主要的顏色。
+
+```ts
+// 一塊地形最多 4 種植被：這裡放樹、松樹、灌木、石頭（草見 TerrainFoliageDef）
+const shapes: TerrainFoliageShape[] = ['tree', 'pine', 'bush', 'rock'];
+const file = parseTerrainFile({
+  format: 'hero-terrain', version: 1, size: [24, 6], height: [0, 1],
+  foliage: shapes.map((shape, i) => ({ name: shape, shape, density: 30, seed: i + 1 })),
+});
+const data = createTerrainData(file, 49);
+data.foliage = new ChannelMap(49, 13, 24, 6);
+// 由左到右每 6 公尺一種
+for (let y = 0; y < 13; y++) for (let x = 0; x < 49; x++) data.foliage.data[(y * 49 + x) * 4 + Math.min(3, Math.floor(x / 12))] = 255;
+world.spawn(Transform, Terrain.with({ data }));
+spawn.defaultLights(world, { shadows: true });
+spawn.camera(world, { position: [0, 8, 14], target: [0, 1, 0] });
+engine.start();
+```
+
+## scatterFoliage
+植被散佈的位置（地形的區域座標，16 個數字一棵的矩陣）：同一張密度圖、同一個種子，結果一定一樣。遊戲可以用它知道樹在哪裡（例如撿樹枝的地點）。
+
+```ts
+const data = await loadTerrain('terrain/hills.terrain.json');
+const trees = scatterFoliage(data.file.foliage[0], 0, data.heights, data.foliage!);
+console.log('樹：', trees.length / 16, '棵；第一棵在', trees[12].toFixed(1), trees[13].toFixed(1), trees[14].toFixed(1));
+```
+
+## FoliageRect
+散佈的範圍（地形的區域座標）：只要這塊範圍裡的植被。
+
+```ts
+const data = await loadTerrain('terrain/hills.terrain.json');
+const rect: FoliageRect = { x0: -10, z0: -10, x1: 10, z1: 10 };
+const grass = scatterFoliage(data.file.foliage[2], 2, data.heights, data.foliage!, rect);
+console.log('中間 20×20 公尺的草：', grass.length / 16, '株');
 ```
 
 ## Heightmap

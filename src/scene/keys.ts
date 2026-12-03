@@ -25,5 +25,35 @@ export interface MeshGeometrySource {
 /** 讓其他模組取得實體的網格幾何（繪製外掛提供） */
 export const MeshGeometryKey = defineResource<MeshGeometrySource>('MeshGeometry');
 
+/**
+ * 高度場：cols × rows 個格點的高度，平均分布在以實體原點為中心的 sizeX × sizeZ 範圍
+ * （x 從 -sizeX/2 到 sizeX/2，第 0 列在 z = -sizeZ/2）；第 row 列第 col 欄是 data[row * cols + col]。
+ * 地形的 Heightmap 就是這個形狀。
+ */
+export interface HeightfieldShape {
+  /** 欄數（x 方向的格點數） */
+  readonly cols: number;
+  /** 列數（z 方向的格點數） */
+  readonly rows: number;
+  /** x 方向的大小（公尺） */
+  readonly sizeX: number;
+  /** z 方向的大小（公尺） */
+  readonly sizeZ: number;
+  /** 高度（公尺） */
+  readonly data: Float32Array;
+}
+
+/** 實體的高度場（地形外掛安裝時提供）：物理用它建立 heightfield 碰撞體 */
+export interface HeightfieldSource {
+  /**
+   * 實體的高度場；還沒載入或沒有時是 null
+   * @param entity 實體
+   */
+  heightfieldOf(entity: Entity): HeightfieldShape | null;
+}
+
+/** 讓其他模組取得實體的高度場（地形外掛提供） */
+export const HeightfieldKey = defineResource<HeightfieldSource>('Heightfield');
+
 /** 場景檔的元件存讀規則（場景外掛安裝時建立；其他外掛用 register() 登記自己的元件） */
 export const SceneCodecsKey = defineResource<SceneCodecs>('SceneCodecs');

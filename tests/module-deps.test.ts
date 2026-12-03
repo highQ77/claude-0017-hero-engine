@@ -51,7 +51,8 @@ const RULES: Record<string, { deps: string[]; keys?: string[]; files?: string[] 
   animation: { deps: ['core', 'ecs', 'scene', 'render', 'assets'], keys: ['audio'] },
   text3d: { deps: ['core', 'ecs', 'scene', 'render', 'assets'] },
   // 地形：網格、材質（render）、貼圖用資源管理器載入（assets）
-  terrain: { deps: ['core', 'ecs', 'scene', 'render', 'assets'] },
+  // 地形：有物理時自動加上高度場的碰撞體（只引用 Collider 元件與資源鍵，不包含物理引擎）
+  terrain: { deps: ['core', 'ecs', 'scene', 'render', 'assets'], keys: ['physics'], files: ['physics/components'] },
   // 第 5 層
   ui3d: { deps: ['core', 'ecs', 'scene', 'render', 'ui2d'] },
   web3d: { deps: ['core', 'ecs', 'scene', 'render', 'ui2d'] },

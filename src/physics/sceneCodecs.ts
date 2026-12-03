@@ -10,12 +10,12 @@ export const rigidBodyCodec = plainCodec(RigidBody, {
 
 /**
  * Collider：{ shape, halfExtents: [x, y, z], radius, halfHeight, offset: [x, y, z], friction, restitution, density, sensor, groups, events }。
- * convexHull、trimesh 用同一實體的網格（程式給的 geometry 不能存）。
+ * convexHull、trimesh 用同一實體的網格（程式給的 geometry 不能存）；heightfield 用同一實體的地形（程式給的 heightfield 不能存）。
  */
 export const colliderCodec = plainCodec(Collider, {
   choices: { shape: ['box', 'sphere', 'capsule', 'cylinder', 'cone', 'convexHull', 'trimesh'] },
   triples: ['halfExtents', 'offset'],
-  skip: ['geometry'],
+  skip: ['geometry', 'heightfield'],
 });
 
 /** 物理模組提供的所有存讀規則 */

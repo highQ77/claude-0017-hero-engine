@@ -8,16 +8,33 @@
  * - 地形的中心在實體的位置；可以移動、繞上方向旋轉、縮放（不要繞 x、z 軸傾斜）
  * - 改 src 換地形；開發時存檔後自動重新載入
  * - 程式也可以直接給 data（例如程式產生的地形），這時 src 留空
+ * - 有 PhysicsPlugin 時自動加上高度場的碰撞體（Collider shape 'heightfield'）；collider: false 時不加
  */
 import * as THREE from 'three';
 import type { AssetManager } from '../assets/AssetManager';
 import { AssetsKey } from '../assets/keys';
 import { createLogger } from '../core/Logger';
+import { Collider } from '../physics/components';
+import { PhysicsKey } from '../physics/keys';
 import type { Entity, World } from '../ecs';
 import { defineComponent } from '../ecs/Component';
 import { SceneObject } from '../render/components';
+import { RenderKey } from '../render/keys';
 import { Transform } from '../scene';
 import { type ComponentCodec, plainCodec } from '../scene/SceneFile';
+import {
+  createFoliageMeshes,
+  FOLIAGE_CHUNK,
+  FOLIAGE_SHAPE_COLLIDERS,
+  FOLIAGE_SHAPE_COLORS,
+  type FoliagePart,
+  type FoliageRect,
+  foliagePartsFromModel,
+  foliageShapeGeometry,
+  foliageShapeMaterial,
+  foliageSpacing,
+  scatterFoliage,
+} from './foliage';
 import type { GridRect } from './heightmap';
 import {
   createSplatTexture,
@@ -27,7 +44,7 @@ import {
   updateTerrainGeometry,
 } from './mesh';
 import { type TerrainData, loadTerrain } from './terrainData';
-import { normalizeTerrainUrl } from './terrainFile';
+import { normalizeTerrainUrl, type TerrainFoliageDef } from './terrainFile';
 
 const log = createLogger('terrain');
 
@@ -42,6 +59,8 @@ export interface TerrainComponentData {
   castShadow: boolean;
   /** 接收陰影 */
   receiveShadow: boolean;
+  /** 有 PhysicsPlugin 時自動加上碰撞體（Collider shape 'heightfield'，高度改了自動更新），預設 true */
+  collider: boolean;
   /** 以下由系統填寫：載入狀態 */
   status: TerrainStatus;
   /** 載入失敗時的錯誤 */
@@ -55,6 +74,7 @@ export const Terrain = defineComponent<TerrainComponentData>('Terrain', () => ({
   src: '',
   castShadow: false,
   receiveShadow: true,
+  collider: true,
   status: 'idle',
   error: null,
   data: null,
@@ -67,8 +87,10 @@ export const terrainCodec: ComponentCodec<TerrainComponentData> = plainCodec(Ter
 
 /** 建立好的地形物件（網格、材質），編輯器改高度、畫貼圖時直接更新它 */
 export interface TerrainView {
-  /** 網格 */
+  /** 網格（植被是它的子物件） */
   mesh: THREE.Mesh;
+  /** 植被（每種植被、每個區塊的 InstancedMesh） */
+  foliage: THREE.Group;
   /** 材質與可以即時改的設定 */
   material: TerrainMaterial;
   /** 用到的資料 */
@@ -83,6 +105,22 @@ interface Tracked {
   textures: THREE.Texture[];
   castShadow: boolean;
   receiveShadow: boolean;
+  /** 自動加上的 Collider（移除地形或關掉 collider 時一起拿掉） */
+  autoCollider: boolean;
+  /** 每種植被 */
+  foliage: FoliageType[];
+}
+
+interface FoliageType {
+  def: TerrainFoliageDef;
+  /** 零件（模型載入完成前是 null） */
+  parts: FoliagePart[] | null;
+  /** 內建形狀的零件是自己建立的（移除時 dispose） */
+  ownParts: boolean;
+  /** 區塊 'ci,cj' → InstancedMesh */
+  chunks: Map<string, THREE.InstancedMesh[]>;
+  /** 每一棵的碰撞體實體 */
+  colliders: Entity[];
 }
 
 /** 每個世界的控制器（開發時存檔後通知它們重新載入） */
@@ -140,8 +178,58 @@ export class TerrainController {
   refresh(e: Entity, rect?: GridRect | null): void {
     const view = this.tracked.get(e)?.view;
     if (!view) return;
-    if (rect !== null) updateTerrainGeometry(view.mesh.geometry, view.data.heights, rect);
+    if (rect !== null) {
+      updateTerrainGeometry(view.mesh.geometry, view.data.heights, rect);
+      this.rebuildCollider(e);
+      // 植被跟著地面的高度
+      const hm = view.data.heights;
+      const tr = this.tracked.get(e)!;
+      if (tr.foliage.length)
+        this.rebuildFoliage(
+          e,
+          tr,
+          rect ? { x0: hm.xOf(rect.c0), z0: hm.zOf(rect.r0), x1: hm.xOf(rect.c1), z1: hm.zOf(rect.r1) } : undefined,
+        );
+    }
     view.material.splat.needsUpdate = true;
+  }
+
+  /**
+   * 程式改了植被密度圖或植被種類之後呼叫：重建植被
+   * @param e 有 Terrain 的實體
+   * @param rect 改到的密度圖範圍（paintChannel 的回傳值）；不給時全部重建（植被種類改了時）
+   * @example
+   * const rect = paintChannel(data.foliage!, 0, brush, 0.5, false);
+   * terrainPlugin.controller.refreshFoliage(ground, rect);
+   */
+  refreshFoliage(e: Entity, rect?: GridRect | null): void {
+    const tr = this.tracked.get(e);
+    if (!tr?.view || rect === null) return;
+    const map = tr.view.data.foliage;
+    if (rect && map) {
+      this.rebuildFoliage(e, tr, {
+        x0: map.xOf(rect.c0),
+        z0: map.zOf(rect.r0),
+        x1: map.xOf(rect.c1),
+        z1: map.zOf(rect.r1),
+      });
+    } else {
+      this.disposeFoliage(tr);
+      this.buildFoliage(e, tr);
+    }
+  }
+
+  /**
+   * 這個實體的植被一共幾棵（每種植被一個數字；編輯器顯示用）
+   * @param e 有 Terrain 的實體
+   */
+  foliageCounts(e: Entity): number[] {
+    const tr = this.tracked.get(e);
+    return (tr?.foliage ?? []).map((t) => {
+      let n = 0;
+      for (const meshes of t.chunks.values()) n += meshes[0]?.count ?? 0;
+      return n;
+    });
   }
 
   /** 每幀呼叫：套用載入結果、偵測 src、data、陰影的變更 */
@@ -159,6 +247,9 @@ export class TerrainController {
         tr.view.mesh.castShadow = tr.castShadow = t.castShadow;
         tr.view.mesh.receiveShadow = tr.receiveShadow = t.receiveShadow;
       }
+      const current = this.tracked.get(e);
+      if (current?.view) this.syncCollider(e, current, t);
+      if (current?.view && current.foliage.length) this.cullFoliage(current);
     });
   }
 
@@ -193,6 +284,8 @@ export class TerrainController {
       textures: [],
       castShadow: t.castShadow,
       receiveShadow: t.receiveShadow,
+      autoCollider: false,
+      foliage: [],
     };
     this.tracked.set(e, tr);
     t.error = null;
@@ -243,8 +336,207 @@ export class TerrainController {
     mesh.name = 'terrain';
     mesh.castShadow = tr.castShadow = t.castShadow;
     mesh.receiveShadow = tr.receiveShadow = t.receiveShadow;
-    tr.view = { mesh, material, data };
+    const foliage = new THREE.Group();
+    foliage.name = 'foliage';
+    mesh.add(foliage);
+    tr.view = { mesh, foliage, material, data };
     this.world.add(e, SceneObject).object = mesh;
+    this.rebuildCollider(e);
+    this.buildFoliage(e, tr);
+  }
+
+  // ───────── 植被 ─────────
+
+  private buildFoliage(e: Entity, tr: Tracked): void {
+    const view = tr.view!;
+    const { data } = view;
+    if (!data.foliage) return;
+    tr.foliage = data.file.foliage.map((def) => {
+      const type: FoliageType = { def, parts: null, ownParts: false, chunks: new Map(), colliders: [] };
+      if (def.model) this.loadFoliageModel(e, tr, type, def.model);
+      else {
+        const shape = def.shape ?? 'tree';
+        type.parts = [
+          {
+            geometry: foliageShapeGeometry(shape, def.color ?? FOLIAGE_SHAPE_COLORS[shape]),
+            material: foliageShapeMaterial(shape),
+          },
+        ];
+        type.ownParts = true;
+      }
+      return type;
+    });
+    this.rebuildFoliage(e, tr);
+  }
+
+  private loadFoliageModel(e: Entity, tr: Tracked, type: FoliageType, url: string): void {
+    const assets = this.world.getResource(AssetsKey) as AssetManager | undefined;
+    if (!assets) {
+      log.warn(`植被「${type.def.name}」用模型 ${url}：需要安裝 AssetPlugin`);
+      return;
+    }
+    assets.load(url, 'gltf').then(
+      (gltf) =>
+        this.results.push(() => {
+          if (!tr.foliage.includes(type) || this.tracked.get(e) !== tr) return;
+          type.parts = foliagePartsFromModel(gltf.scene);
+          type.ownParts = false;
+          if (!type.parts.length) log.warn(`植被「${type.def.name}」的模型 ${url} 裡沒有網格`);
+          this.rebuildFoliage(e, tr, undefined, type);
+        }),
+      (error: Error) => log.warn(`植被「${type.def.name}」的模型 ${url} 載入失敗：${error.message}`),
+    );
+  }
+
+  /** 重建 rect 範圍裡的區塊（省略時全部）；only 只重建這一種 */
+  private rebuildFoliage(e: Entity, tr: Tracked, rect?: FoliageRect, only?: FoliageType): void {
+    const view = tr.view;
+    const density = view?.data.foliage;
+    if (!view || !density) return;
+    const hm = view.data.heights;
+    const hx = hm.sizeX / 2;
+    const hz = hm.sizeZ / 2;
+    const cols = Math.ceil(hm.sizeX / FOLIAGE_CHUNK);
+    const rows = Math.ceil(hm.sizeZ / FOLIAGE_CHUNK);
+    tr.foliage.forEach((type, k) => {
+      if (only && type !== only) return;
+      if (!type.parts?.length) return;
+      // 位置在格子裡亂數：範圍往外多算一個間距
+      const pad = Math.min(foliageSpacing(type.def.density), FOLIAGE_CHUNK);
+      const ci0 = rect ? Math.max(0, Math.floor((rect.x0 - pad + hx) / FOLIAGE_CHUNK)) : 0;
+      const ci1 = rect ? Math.min(cols - 1, Math.floor((rect.x1 + pad + hx) / FOLIAGE_CHUNK)) : cols - 1;
+      const cj0 = rect ? Math.max(0, Math.floor((rect.z0 - pad + hz) / FOLIAGE_CHUNK)) : 0;
+      const cj1 = rect ? Math.min(rows - 1, Math.floor((rect.z1 + pad + hz) / FOLIAGE_CHUNK)) : rows - 1;
+      const shadow = type.def.castShadow ?? type.def.shape !== 'grass';
+      for (let cj = cj0; cj <= cj1; cj++) {
+        for (let ci = ci0; ci <= ci1; ci++) {
+          const key = `${ci},${cj}`;
+          for (const m of type.chunks.get(key) ?? []) {
+            m.removeFromParent();
+            m.dispose();
+          }
+          const x0 = -hx + ci * FOLIAGE_CHUNK;
+          const z0 = -hz + cj * FOLIAGE_CHUNK;
+          // 最後一塊包含地形的邊
+          const x1 = ci === cols - 1 ? hx + 1e-6 : x0 + FOLIAGE_CHUNK;
+          const z1 = cj === rows - 1 ? hz + 1e-6 : z0 + FOLIAGE_CHUNK;
+          const matrices = scatterFoliage(type.def, k, hm, density, { x0, z0, x1, z1 });
+          const meshes = createFoliageMeshes(type.parts, matrices, shadow);
+          for (const m of meshes) {
+            m.userData.chunkCenter = [x0 + FOLIAGE_CHUNK / 2, z0 + FOLIAGE_CHUNK / 2];
+            view.foliage.add(m);
+          }
+          if (meshes.length) type.chunks.set(key, meshes);
+          else type.chunks.delete(key);
+        }
+      }
+      if (type.def.collider) this.rebuildFoliageColliders(e, type);
+    });
+    this.cullFoliage(tr);
+  }
+
+  private readonly _cam = new THREE.Vector3();
+  private readonly _inv = new THREE.Matrix4();
+
+  /** 超過 distance 的區塊不畫 */
+  private cullFoliage(tr: Tracked): void {
+    if (!tr.view || !tr.foliage.some((t) => t.def.distance)) return;
+    const cam = this.world.getResource(RenderKey)?.activeCameraObject;
+    if (!cam) return;
+    tr.view.mesh.updateWorldMatrix(true, false);
+    cam.getWorldPosition(this._cam).applyMatrix4(this._inv.copy(tr.view.mesh.matrixWorld).invert());
+    const half = FOLIAGE_CHUNK * 0.71;
+    for (const type of tr.foliage) {
+      const d = type.def.distance ?? 0;
+      for (const meshes of type.chunks.values()) {
+        const [cx, cz] = meshes[0].userData.chunkCenter as [number, number];
+        const visible = !d || Math.hypot(cx - this._cam.x, cz - this._cam.z) - half < d;
+        for (const m of meshes) m.visible = visible;
+      }
+    }
+  }
+
+  /** 每一棵一個固定的碰撞體（有物理時） */
+  private rebuildFoliageColliders(e: Entity, type: FoliageType): void {
+    for (const c of type.colliders) if (this.world.isAlive(c)) this.world.destroy(c);
+    type.colliders = [];
+    if (!this.world.getResource(PhysicsKey) || !type.parts?.length) return;
+    // 碰撞體的大小：內建形狀用固定的；模型用網格的範圍（樹幹粗細約寬度的 1/5）
+    let size = type.def.model ? null : FOLIAGE_SHAPE_COLLIDERS[type.def.shape ?? 'tree'];
+    if (type.def.model) {
+      const box = new THREE.Box3();
+      for (const p of type.parts) {
+        p.geometry.computeBoundingBox();
+        box.union(p.geometry.boundingBox!);
+      }
+      const s = box.getSize(new THREE.Vector3());
+      size = {
+        shape: 'cylinder',
+        radius: Math.max(0.05, Math.max(s.x, s.z) * 0.1),
+        halfHeight: s.y / 2,
+        y: box.min.y + s.y / 2,
+      };
+    }
+    if (!size) return;
+    const world = this.world.get(e, Transform)?.worldMatrix ?? new THREE.Matrix4();
+    const m = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const rot = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    for (const meshes of type.chunks.values()) {
+      const im = meshes[0];
+      for (let i = 0; i < im.count; i++) {
+        im.getMatrixAt(i, m);
+        m.premultiply(world).decompose(pos, rot, scl);
+        const k = scl.y;
+        const offset = new THREE.Vector3(0, size.y * k, 0).applyQuaternion(rot);
+        const c = this.world.spawn(Transform.at(pos.x + offset.x, pos.y + offset.y, pos.z + offset.z), Collider);
+        this.world.get(c, Transform)!.rotation.copy(rot);
+        Object.assign(this.world.get(c, Collider)!, {
+          shape: size.shape,
+          radius: size.radius * k,
+          halfHeight: size.halfHeight * k,
+          events: false,
+        });
+        type.colliders.push(c);
+      }
+    }
+  }
+
+  private disposeFoliage(tr: Tracked): void {
+    for (const type of tr.foliage) {
+      for (const meshes of type.chunks.values())
+        for (const m of meshes) {
+          m.removeFromParent();
+          m.dispose();
+        }
+      // 幾何都是自己建立的（模型的是複製的）；材質只有內建形狀是自己的
+      for (const p of type.parts ?? []) {
+        p.geometry.dispose();
+        if (type.ownParts) for (const mat of [p.material].flat()) mat.dispose();
+      }
+      for (const c of type.colliders) if (this.world.isAlive(c)) this.world.destroy(c);
+    }
+    tr.foliage = [];
+  }
+
+  /** 有物理時加上（或拿掉）自動的碰撞體 */
+  private syncCollider(e: Entity, tr: Tracked, t: TerrainComponentData): void {
+    if (t.collider && !tr.autoCollider && this.world.getResource(PhysicsKey) && !this.world.has(e, Collider)) {
+      this.world.add(e, Collider, { shape: 'heightfield', friction: 0.8, events: false });
+      tr.autoCollider = true;
+    } else if (!t.collider && tr.autoCollider) this.removeAutoCollider(e, tr);
+  }
+
+  private removeAutoCollider(e: Entity, tr: Tracked): void {
+    tr.autoCollider = false;
+    if (this.world.isAlive(e) && this.world.get(e, Collider)?.shape === 'heightfield') this.world.remove(e, Collider);
+  }
+
+  /** 高度改了：高度場的碰撞體重新建立 */
+  private rebuildCollider(e: Entity): void {
+    const physics = this.world.getResource(PhysicsKey);
+    if (physics && this.world.get(e, Collider)?.shape === 'heightfield') physics.rebuildCollider(e);
   }
 
   /** 載入一層的貼圖（重複、sRGB）；載入完成前是白色 */
@@ -269,6 +561,7 @@ export class TerrainController {
   }
 
   private disposeView(tr: Tracked): void {
+    this.disposeFoliage(tr);
     if (!tr.view) return;
     tr.view.mesh.geometry.dispose();
     tr.view.material.material.dispose();
@@ -282,6 +575,7 @@ export class TerrainController {
     const tr = this.tracked.get(e);
     if (!tr) return;
     this.tracked.delete(e);
+    if (tr.autoCollider) this.removeAutoCollider(e, tr);
     const mesh = tr.view?.mesh;
     this.disposeView(tr);
     const so = this.world.isAlive(e) ? this.world.get(e, SceneObject) : undefined;

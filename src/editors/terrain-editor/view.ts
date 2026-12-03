@@ -39,6 +39,9 @@ export class TerrainView3D {
   onHover: ((p: TerrainPoint | null) => void) | null = null;
   /** 按著左鍵時每幀呼叫（first：這一筆的第一次） */
   onStroke: ((p: TerrainPoint, dt: number, first: boolean) => void) | null = null;
+  /** 地形建立好了（換了地形、層數變了…之後；植被的數量這時才有） */
+  onBuilt: (() => void) | null = null;
+  private lastView: unknown = null;
   /** 放開左鍵（一筆畫完：記錄復原） */
   onStrokeEnd: (() => void) | null = null;
   private strokeFirst = false;
@@ -108,6 +111,11 @@ export class TerrainView3D {
       name: 'terrain-editor',
       phase: 'lateUpdate',
       run: (_w, t) => {
+        const v = this.terrainPlugin.controller.viewOf(this.entity);
+        if (v !== this.lastView) {
+          this.lastView = v;
+          if (v) this.onBuilt?.();
+        }
         // 攝影機在動時，滑鼠底下的位置也跟著變
         if (this.lastPointer) this.updateHover();
         if (this.stroking && this.hover) {
@@ -139,6 +147,16 @@ export class TerrainView3D {
   refresh(rect?: GridRect | null): void {
     this.terrainPlugin.controller.refresh(this.entity, rect);
     this.updateRing();
+  }
+
+  /** 植被密度改了（rect 是密度圖的範圍）或植被種類改了（不給 rect）：重建植被 */
+  refreshFoliage(rect?: GridRect | null): void {
+    this.terrainPlugin.controller.refreshFoliage(this.entity, rect);
+  }
+
+  /** 每種植被幾棵 */
+  foliageCounts(): number[] {
+    return this.terrainPlugin.controller.foliageCounts(this.entity);
   }
 
   /** 改一層的顏色（馬上生效） */

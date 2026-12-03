@@ -20,6 +20,7 @@ import {
   loadTerrain,
   paintChannel,
   parseTerrainFile,
+  scatterFoliage,
   stringifyTerrainFile,
   terrain,
 } from '../src/terrain';
@@ -28,6 +29,8 @@ import { fitHeightRange } from '../src/terrain/terrainData';
 import { terrainFileChanged } from '../src/terrain/Terrain';
 import type { TerrainFile } from '../src/terrain/terrainFile';
 import { fakeScheduler } from './helpers';
+import { Collider, PhysicsKey, PhysicsPlugin, RigidBody, load } from '../src/physics';
+import { NavGrid } from '../src/ai';
 
 const FILE: TerrainFile = parseTerrainFile({
   format: 'hero-terrain',
@@ -320,5 +323,262 @@ describe('Terrain 元件', () => {
       globalThis.fetch = real;
       warn.mockRestore();
     }
+  });
+});
+
+describe('物理與導航', () => {
+  async function setup() {
+    await load.rapier();
+    const clock = fakeScheduler();
+    const ecs = new EcsPlugin();
+    const fakeRenderer = {
+      domElement: { parentElement: null, remove() {} },
+      shadowMap: {},
+      setPixelRatio() {},
+      setSize() {},
+      render() {},
+      clear() {},
+      dispose() {},
+    } as unknown as import('three/webgpu').WebGPURenderer;
+    const physicsPlugin = await PhysicsPlugin.create({ interpolate: false });
+    const engine = new Engine({ scheduler: clock.scheduler, fixedDelta: 1 / 60, pauseOnHidden: false });
+    engine
+      .use(ecs)
+      .use(new ScenePlugin())
+      .use(new RenderPlugin({ renderer: fakeRenderer, size: { width: 10, height: 10 } }))
+      .use(physicsPlugin)
+      .use(new TerrainPlugin());
+    engine.start();
+    const run = (seconds: number) => {
+      for (let i = 0; i < Math.round(seconds * 60); i++) clock.frame(1000 / 60);
+    };
+    return { world: ecs.world, physics: physicsPlugin.physics, run };
+  }
+
+  /** 不對稱的起伏（x、z 方向不同），方向錯了一定看得出來 */
+  function bumpy(cols: number, rows: number) {
+    const data = createTerrainData({ ...FILE, size: [30, 20] }, cols);
+    const hm = new Heightmap(cols, rows, 30, 20);
+    for (let r = 0; r < rows; r++)
+      for (let c = 0; c < cols; c++)
+        hm.data[r * cols + c] = hm.xOf(c) * 0.2 + Math.sin(hm.zOf(r) * 0.4) * 2 + (c % 3) * 0.3;
+    data.heights = hm;
+    return data;
+  }
+
+  test('自動加上高度場碰撞體：射線打到的高度和 heightAt 一樣（實體移動、旋轉）', async () => {
+    const { world, physics, run } = await setup();
+    const data = bumpy(31, 21);
+    const e = world.spawn(Transform.at(5, 1, -3), Terrain.with({ data }));
+    world.get(e, Transform)!.rotation.setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.7);
+    run(0.1);
+    expect(world.get(e, Collider)?.shape).toBe('heightfield');
+    for (const [x, z] of [
+      [0, 0],
+      [8, -5],
+      [-4, 6],
+      [12.3, 1.7],
+      [-2.2, -9.1],
+      [3.33, 4.44],
+    ]) {
+      const expected = terrain.heightAt(world, e, x, z);
+      if (Number.isNaN(expected)) continue;
+      const hit = physics.raycast({ x, y: 50, z }, { x: 0, y: -1, z: 0 }, 100);
+      expect(hit?.entity).toBe(e);
+      expect(hit!.point.y).toBeCloseTo(expected, 3);
+    }
+  });
+
+  test('球落在地形上；改高度後 refresh 碰撞體跟著變；collider: false 時沒有碰撞體', async () => {
+    const { world, physics, run } = await setup();
+    const data = createTerrainData(FILE, 33);
+    data.heights.data.fill(3);
+    const ground = world.spawn(Transform, Terrain.with({ data }));
+    const ball = world.spawn(Transform.at(2, 10, 2), RigidBody, Collider.with({ shape: 'sphere', radius: 0.5 }));
+    run(3);
+    expect(world.get(ball, Transform)!.position.y).toBeCloseTo(3.5, 1);
+    // 改成 5 公尺高：碰撞體重新建立
+    data.heights.data.fill(5);
+    world.requireResource(TerrainKey).refresh(ground);
+    run(0.05);
+    expect(physics.raycast({ x: 0, y: 50, z: 0 }, { x: 0, y: -1, z: 0 }, 100)?.point.y).toBeCloseTo(5, 3);
+    // 關掉：拿掉自動加的碰撞體
+    world.get(ground, Terrain)!.collider = false;
+    run(0.05);
+    expect(world.has(ground, Collider)).toBe(false);
+    expect(physics.raycast({ x: 0, y: 50, z: 0 }, { x: 0, y: -1, z: 0 }, 100)).toBeNull();
+  });
+
+  test('NavGrid.bakeFromHeights：太陡、太低的格子不能走，路徑點貼著地面', () => {
+    const hm = new Heightmap(41, 41, 40, 40);
+    // x < 0 平地（高 1），0～5 很陡的斜坡（60°），x > 5 高台；z > 15 是水（高 -1）
+    for (let r = 0; r < 41; r++)
+      for (let c = 0; c < 41; c++) {
+        const x = hm.xOf(c);
+        const z = hm.zOf(r);
+        hm.data[r * 41 + c] = z > 15 ? -1 : 1 + Math.min(Math.max(x, 0), 5) * Math.tan(Math.PI / 3);
+      }
+    const grid = new NavGrid({ min: { x: -20, z: -20 }, max: { x: 20, z: 20 }, cellSize: 1 });
+    grid.bakeFromHeights((x, z) => hm.sample(x, z), { maxSlope: 35, minHeight: 0 });
+    expect(grid.isWalkable({ x: -10, z: 0 })).toBe(true);
+    expect(grid.isWalkable({ x: 2.5, z: 0 })).toBe(false);
+    expect(grid.isWalkable({ x: 12, z: 0 })).toBe(true);
+    expect(grid.isWalkable({ x: -10, z: 18 })).toBe(false);
+    // 平地上找路：y 是地面高度
+    const path = grid.findPath({ x: -15, y: 0, z: -10 }, { x: -5, y: 0, z: 10 })!;
+    expect(path.length).toBeGreaterThan(1);
+    for (const p of path) expect(p.y).toBeCloseTo(1, 5);
+    // 平地到高台被陡坡隔開（水擋住 z > 15，邊緣不能繞）
+    expect(grid.findPath({ x: -10, y: 0, z: 0 }, { x: 12, y: 0, z: 0 })?.at(-1)?.x ?? -99).toBeLessThan(0.5);
+    // keepBlocked：保留之前擋住的格子
+    grid.setWalkable(5, 5, false);
+    grid.bakeFromHeights((x, z) => hm.sample(x, z), { maxSlope: 35, keepBlocked: true });
+    expect(grid.walkable[5 * grid.cols + 5]).toBe(0);
+  });
+});
+
+describe('植被', () => {
+  const TREE = parseTerrainFile({
+    ...FILE,
+    foliage: [{ name: '樹', shape: 'tree', density: 4, scale: [1, 1.5], seed: 3 }],
+  }).foliage[0];
+
+  function flat(size = 64, cols = 65) {
+    const hm = new Heightmap(cols, cols, size, size);
+    const density = new ChannelMap(cols, cols, size, size);
+    return { hm, density };
+  }
+  const positions = (m: Float32Array) => {
+    const out: string[] = [];
+    for (let i = 0; i < m.length; i += 16) out.push(`${m[i + 12].toFixed(4)},${m[i + 14].toFixed(4)}`);
+    return out.sort();
+  };
+
+  test('依密度圖散佈：沒畫的地方沒有、畫滿時數量接近密度、同一個種子結果一樣', () => {
+    const { hm, density } = flat();
+    expect(scatterFoliage(TREE, 0, hm, density).length).toBe(0);
+    density.fill(255, 0, 0, 0);
+    const all = scatterFoliage(TREE, 0, hm, density);
+    // 64×64 公尺、每 100 平方公尺 4 棵 → 大約 164 棵
+    expect(all.length / 16).toBeGreaterThan(140);
+    expect(all.length / 16).toBeLessThan(190);
+    expect(scatterFoliage(TREE, 0, hm, density)).toEqual(all);
+    expect(positions(scatterFoliage({ ...TREE, seed: 4 }, 0, hm, density))).not.toEqual(positions(all));
+    // 其他通道沒畫：第 1 種植被沒有
+    expect(scatterFoliage(TREE, 1, hm, density).length).toBe(0);
+    // 大小在範圍裡、底部貼著地面
+    for (let i = 0; i < all.length; i += 16) {
+      const s = new THREE.Vector3(all[i], all[i + 1], all[i + 2]).length();
+      expect(s).toBeGreaterThanOrEqual(1 - 1e-5);
+      expect(s).toBeLessThanOrEqual(1.5 + 1e-5);
+      expect(all[i + 13]).toBeCloseTo(0, 5);
+    }
+  });
+
+  test('分區塊散佈和整塊一樣；坡度、高度範圍', () => {
+    const { hm, density } = flat();
+    density.fill(255, 0, 0, 0);
+    const all = scatterFoliage(TREE, 0, hm, density);
+    const parts: string[] = [];
+    for (const [x0, z0] of [
+      [-32, -32],
+      [0, -32],
+      [-32, 0],
+      [0, 0],
+    ])
+      parts.push(
+        ...positions(
+          scatterFoliage(TREE, 0, hm, density, {
+            x0,
+            z0,
+            x1: x0 + 32 + (x0 === 0 ? 1e-6 : 0),
+            z1: z0 + 32 + (z0 === 0 ? 1e-6 : 0),
+          }),
+        ),
+      );
+    expect(parts.sort()).toEqual(positions(all));
+    // 右半邊是 60° 的斜坡：最大坡度 35° 時不長
+    for (let r = 0; r < hm.rows; r++)
+      for (let c = 0; c < hm.cols; c++) hm.data[r * hm.cols + c] = Math.max(0, hm.xOf(c)) * Math.tan(Math.PI / 3);
+    const m = scatterFoliage({ ...TREE, maxSlope: 35 }, 0, hm, density);
+    for (let i = 0; i < m.length; i += 16) expect(m[i + 12]).toBeLessThan(1);
+    // 高度範圍：只長在 10～1000 公尺（只有斜坡上）→ 和最大坡度 35° 一起就沒有了
+    expect(scatterFoliage({ ...TREE, maxSlope: 90, height: [10, 1000] }, 0, hm, density).length).toBeGreaterThan(0);
+    expect(scatterFoliage({ ...TREE, maxSlope: 35, height: [10, 1000] }, 0, hm, density).length).toBe(0);
+  });
+
+  test('Terrain 元件：建立植被、畫密度後 refreshFoliage、改高度後植被跟著；有物理時樹有碰撞體', async () => {
+    await load.rapier();
+    const clock = fakeScheduler();
+    const ecs = new EcsPlugin();
+    const fakeRenderer = {
+      domElement: { parentElement: null, remove() {} },
+      shadowMap: {},
+      setPixelRatio() {},
+      setSize() {},
+      render() {},
+      clear() {},
+      dispose() {},
+    } as unknown as import('three/webgpu').WebGPURenderer;
+    const engine = new Engine({ scheduler: clock.scheduler, fixedDelta: 1 / 60, pauseOnHidden: false });
+    engine
+      .use(ecs)
+      .use(new ScenePlugin())
+      .use(new RenderPlugin({ renderer: fakeRenderer, size: { width: 10, height: 10 } }))
+      .use(await PhysicsPlugin.create({ interpolate: false }))
+      .use(new TerrainPlugin());
+    engine.start();
+    const world = ecs.world;
+    const file = parseTerrainFile({
+      ...FILE,
+      size: [64, 64],
+      foliage: [
+        { name: '樹', shape: 'tree', density: 2, seed: 1, collider: true },
+        { name: '草', shape: 'grass', density: 50, seed: 2, distance: 40 },
+      ],
+    });
+    const data = createTerrainData(file, 65);
+    data.foliage = new ChannelMap(65, 65, 64, 64);
+    const e = world.spawn(Transform, Terrain.with({ data }));
+    clock.frame(16);
+    const controller = world.requireResource(TerrainKey);
+    expect(controller.foliageCounts(e)).toEqual([0, 0]);
+    // 左半邊畫樹，整塊畫草
+    for (let y = 0; y < 65; y++)
+      for (let x = 0; x < 65; x++) {
+        const o = (y * 65 + x) * 4;
+        data.foliage.data[o] = x < 32 ? 255 : 0;
+        data.foliage.data[o + 1] = 255;
+      }
+    controller.refreshFoliage(e);
+    clock.frame(16);
+    const [trees, grass] = controller.foliageCounts(e);
+    expect(trees).toBeGreaterThan(30);
+    expect(trees).toBeLessThan(60);
+    expect(grass).toBeGreaterThan(1500);
+    const group = controller.viewOf(e)!.foliage;
+    // 64 公尺分成 2×2 塊，每塊有樹（只有左邊兩塊）和草
+    expect(group.children.length).toBe(2 + 4);
+    // 樹有碰撞體
+    const physics = world.requireResource(PhysicsKey);
+    expect(physics.overlapSphere({ x: 0, y: 0, z: 0 }, 1000).length).toBeGreaterThanOrEqual(trees);
+    // 擦掉右下角一小塊的草：只重建那裡
+    const before = grass;
+    const rect = paintChannel(data.foliage, 1, { x: 20, z: 20, radius: 6, strength: -1000, falloff: 0 }, 1, false);
+    controller.refreshFoliage(e, rect);
+    expect(controller.foliageCounts(e)[1]).toBeLessThan(before);
+    expect(controller.foliageCounts(e)[1]).toBeGreaterThan(before - 400);
+    // 改高度：植被的 y 跟著
+    data.heights.data.fill(5);
+    controller.refresh(e);
+    const im = group.children.find((c) => (c as THREE.InstancedMesh).count > 0) as THREE.InstancedMesh;
+    const m = new THREE.Matrix4();
+    im.getMatrixAt(0, m);
+    expect(m.elements[13]).toBeCloseTo(5, 5);
+    // 移除地形：植被的碰撞體也拿掉
+    world.destroy(e);
+    clock.frame(16);
+    physics.flush();
+    expect(physics.overlapSphere({ x: 0, y: 0, z: 0 }, 1000).length).toBe(0);
   });
 });

@@ -59,14 +59,17 @@ export interface TerrainAutoPaintRule {
   amount?: number;
 }
 
-/** 一種植被（第三步實作；格式先定好） */
+/** 內建的植被形狀：樹、松樹、灌木、草、石頭 */
+export type TerrainFoliageShape = 'tree' | 'pine' | 'bush' | 'grass' | 'rock';
+
+/** 一種植被（樹、草、石頭…）：依植被密度圖與種子散佈，用 instancing 畫 */
 export interface TerrainFoliageDef {
   /** 名稱 */
   name: string;
   /** 模型的網址（glb）；省略時用內建的形狀 */
   model?: string;
   /** 內建的形狀（沒有模型時） */
-  shape?: 'tree' | 'pine' | 'bush' | 'grass' | 'rock';
+  shape?: TerrainFoliageShape;
   /** 顏色（內建的形狀用） */
   color?: string;
   /** 密度圖畫滿時，每 100 平方公尺幾棵 */
@@ -79,8 +82,14 @@ export interface TerrainFoliageDef {
   maxSlope: number;
   /** 種子（同樣的密度圖、同樣的種子，位置一樣） */
   seed: number;
-  /** 投射陰影 */
+  /** 高度範圍（公尺；超過的地方不長，例如水面下） */
+  height?: [number, number];
+  /** 投射陰影（預設：草不投射，其他投射） */
   castShadow?: boolean;
+  /** 多遠以內才畫（公尺；0 或省略時一直畫）。草很多時設 60～120 */
+  distance?: number;
+  /** 有物理時每一棵都有碰撞體（樹幹、石頭；草沒有），預設 false */
+  collider?: boolean;
 }
 
 /** 地形檔案的內容 */
@@ -179,10 +188,17 @@ function parseFoliage(i: number, raw: unknown): TerrainFoliageDef {
     if (typeof raw.color !== 'string' || !COLOR.test(raw.color)) throw new Error(`${where}的 color 要是 #rrggbb`);
     out.color = raw.color.toLowerCase();
   }
-  if (raw.castShadow !== undefined) {
-    if (typeof raw.castShadow !== 'boolean') throw new Error(`${where}的 castShadow 要是 true 或 false`);
-    out.castShadow = raw.castShadow;
+  for (const key of ['castShadow', 'collider'] as const) {
+    const v = raw[key];
+    if (v === undefined) continue;
+    if (typeof v !== 'boolean') throw new Error(`${where}的 ${key} 要是 true 或 false`);
+    out[key] = v;
   }
+  if (raw.height !== undefined) {
+    if (!isPair(raw.height) || raw.height[0] > raw.height[1]) throw new Error(`${where}的 height 要是 [最低, 最高]`);
+    out.height = [raw.height[0], raw.height[1]];
+  }
+  if (raw.distance !== undefined) out.distance = num('distance', 0, 0);
   return out;
 }
 

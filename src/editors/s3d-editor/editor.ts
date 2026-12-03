@@ -765,6 +765,7 @@ function fitColliderToMesh(id: string): void {
   const current = (entityView(id)?.components?.Collider ?? {}) as Record<string, unknown>;
   const shape = (current.shape as ColliderShape | undefined) ?? Collider.create().shape;
   if (shape === 'convexHull' || shape === 'trimesh') return showStatus('凸包、三角網格本來就用網格的形狀', 'info');
+  if (shape === 'heightfield') return showStatus('高度場用地形的形狀', 'info');
   const next: Record<string, unknown> = { ...current };
   for (const key of ['halfExtents', 'radius', 'halfHeight', 'offset']) delete next[key];
   doc.commit('符合網格大小', (d) => writeComponent(d, id, 'Collider', { ...next, ...fitCollider(shape, bounds) }));
