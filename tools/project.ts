@@ -30,6 +30,7 @@ import { packedFilesPlugin } from './packed-files-plugin';
 import { particleFilesPlugin } from './particle-files-plugin';
 import { btFilesPlugin } from './bt-files-plugin';
 import { animsmFilesPlugin } from './animsm-files-plugin';
+import { terrainFilesPlugin } from './terrain-files-plugin';
 import { sceneFilesPlugin } from './scene-files-plugin';
 import { shaderFilesPlugin } from './shader-files-plugin';
 import { soundFilesPlugin } from './sound-files-plugin';
@@ -47,6 +48,7 @@ const EDITORS = [
   'p-editor',
   'bt-editor',
   'anim-editor',
+  'terrain-editor',
   'obone-viewer',
   'build-editor',
   'portal',
@@ -88,6 +90,7 @@ export function defineProject(projectDir: string): UserConfig {
       particleFilesPlugin(),
       btFilesPlugin(),
       animsmFilesPlugin(),
+      terrainFilesPlugin(),
       buildSettingsPlugin(root),
       packedFilesPlugin(),
       skipBundledDracoPlugin(),

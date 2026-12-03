@@ -11,6 +11,7 @@
 | `p-editor/`      | 粒子編輯器（特效檔 `public/particles/*.particle.json`，遊戲用 `loadParticleEffect` 載入）                                 | `p-editor/index.html`，開發時在 `/p-editor.html`           |
 | `bt-editor/`     | 行為樹編輯器（AI，`public/ai/*.bt.json`，遊戲用 `loadBehaviorTree` 或 `<Brain src>` 載入）                                | `bt-editor/index.html`，開發時在 `/bt-editor.html`         |
 | `anim-editor/`   | 動畫編輯器：狀態機（`public/anims/*.animsm.json`：混合樹、圖層與骨骼遮罩）與事件（`*.animev.json`），預覽可以看根骨骼位移 | `anim-editor/index.html`，開發時在 `/anim-editor.html`     |
+| `terrain-editor/` | 地形編輯器（`public/terrain/*.terrain.json` ＋ 高度圖、貼圖混合的 PNG）：升高、降低、平滑、整平、雜訊筆刷，畫貼圖層，依高度、坡度自動上色 | `terrain-editor/index.html`，開發時在 `/terrain-editor.html` |
 | `obone-viewer/`  | OpenBone 骨骼動畫預覽器（`.obonb`／`.obon`；UI2D 上層／UI2D／UI2D 下層、3D 場景裡的 UI3D、3D 場景下層五個畫面）           | `obone-viewer/index.html`，開發時在 `/obone-viewer.html`   |
 | `build-editor/`  | 建置與發布設定（`projects/<專案>/build.json`：App 名稱、版本號、識別碼、圖示、啟動畫面、各平台設定；簽章；直接打包）      | `build-editor/index.html`，開發時在 `/build-editor.html`   |
 | `portal/`        | 入口頁：列出專案，點一下切換；也能新增、刪除專案（同 `node hero select／create／remove`）                                 | `portal/index.html`，開發時在 `/portal.html`               |

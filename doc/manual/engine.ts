@@ -20,6 +20,7 @@ import { AnimationPlugin } from '@engine/animation';
 import { AudioPlugin } from '@engine/audio';
 import { PhysicsPlugin } from '@engine/physics';
 import { ParticlePlugin } from '@engine/particles';
+import { TerrainPlugin } from '@engine/terrain';
 import { ScriptPlugin } from '@engine/scripts';
 import { AIPlugin } from '@engine/ai';
 import { UI3DPlugin } from '@engine/ui3d';
@@ -71,6 +72,8 @@ export const physicsPlugin = use(await PhysicsPlugin.create());
 export const physics = physicsPlugin.physics;
 /** 粒子特效（ParticleEmitter 元件） */
 export const particlePlugin = use(new ParticlePlugin());
+/** 地形：Terrain 元件（terrain.heightAt(…)） */
+export const terrainPlugin = use(new TerrainPlugin());
 /** 腳本 */
 export const scriptPlugin = use(new ScriptPlugin());
 /** 腳本：scripts.add(實體, 腳本類別)、scripts.find('名稱') */

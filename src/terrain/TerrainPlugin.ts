@@ -1,0 +1,52 @@
+import type { Engine, Plugin } from '../core/Engine';
+import type { EcsPlugin, World } from '../ecs';
+import { registerSceneCodecs } from '../scene/SceneFile';
+import { TerrainKey } from './keys';
+import { TerrainController, terrainCodec } from './Terrain';
+export { TerrainKey } from './keys';
+
+/** 套用地形載入結果的優先度（update 階段前面，和模型一樣） */
+export const TERRAIN_PRIORITY = -990;
+
+/**
+ * 地形外掛：Terrain 元件（載入地形檔案、建立網格與材質）。需先安裝 EcsPlugin、ScenePlugin、RenderPlugin；
+ * 有 AssetPlugin 時貼圖用資源管理器載入（共用快取）。
+ */
+export class TerrainPlugin implements Plugin {
+  readonly name = 'terrain';
+  readonly dependencies = ['ecs', 'scene', 'render'] as const;
+  private _controller: TerrainController | null = null;
+  private ecs: EcsPlugin | null = null;
+  private world: World | null = null;
+  /** 取消登記場景檔存讀規則 */
+  private offCodecs: () => void = () => {};
+
+  /** 地形的控制器（也可以用 world.requireResource(TerrainKey) 取得） */
+  get controller(): TerrainController {
+    if (!this._controller) throw new Error('TerrainPlugin 尚未安裝');
+    return this._controller;
+  }
+
+  /**
+   * @param engine 引擎
+   */
+  install(engine: Engine): void {
+    const ecs = engine.getPlugin<EcsPlugin>('ecs')!;
+    this.ecs = ecs;
+    this.world = ecs.world;
+    const controller = (this._controller = new TerrainController(ecs.world));
+    ecs.world.setResource(TerrainKey, controller);
+    this.offCodecs = registerSceneCodecs(ecs.world, [terrainCodec as never]);
+    ecs.addSystem({ name: 'terrain', priority: TERRAIN_PRIORITY, run: () => controller.update() });
+  }
+
+  uninstall(): void {
+    this.offCodecs();
+    this.offCodecs = () => {};
+    this.ecs?.removeSystem('terrain');
+    this._controller?.dispose();
+    if (this.world?.getResource(TerrainKey) === this._controller) this.world?.removeResource(TerrainKey);
+    this._controller = null;
+    this.ecs = this.world = null;
+  }
+}

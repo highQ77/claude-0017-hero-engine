@@ -1,0 +1,61 @@
+{
+  "format": "hero-terrain",
+  "version": 1,
+  "size": [
+    80,
+    80
+  ],
+  "height": [
+    0,
+    20
+  ],
+  "layers": [
+    {
+      "name": "草",
+      "color": "#5f7f34",
+      "tile": 20
+    },
+    {
+      "name": "岩石",
+      "color": "#7d776c",
+      "tile": 12
+    },
+    {
+      "name": "雪",
+      "color": "#f2f4f8",
+      "tile": 8
+    },
+    {
+      "name": "沙",
+      "color": "#c9b27c",
+      "tile": 16
+    }
+  ],
+  "autoPaint": [
+    {
+      "layer": 3,
+      "height": [
+        -99,
+        1.2
+      ],
+      "blend": 1
+    },
+    {
+      "layer": 1,
+      "slope": [
+        28,
+        90
+      ],
+      "blend": 8
+    },
+    {
+      "layer": 2,
+      "height": [
+        13,
+        99
+      ],
+      "blend": 2
+    }
+  ],
+  "foliage": []
+}

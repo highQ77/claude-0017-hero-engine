@@ -49,6 +49,7 @@ export * from './ui3d';
 export * from './web3d';
 export * from './openbone';
 export * from './text3d';
+export * from './terrain';
 export * from './postfx';
 export * from './shaders';
 export * from './ai';

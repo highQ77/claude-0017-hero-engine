@@ -50,6 +50,8 @@ const RULES: Record<string, { deps: string[]; keys?: string[]; files?: string[] 
   // 動畫事件的音效：只用 audio 的資源鍵（有 AudioPlugin 時才播），不依賴整個音效模組
   animation: { deps: ['core', 'ecs', 'scene', 'render', 'assets'], keys: ['audio'] },
   text3d: { deps: ['core', 'ecs', 'scene', 'render', 'assets'] },
+  // 地形：網格、材質（render）、貼圖用資源管理器載入（assets）
+  terrain: { deps: ['core', 'ecs', 'scene', 'render', 'assets'] },
   // 第 5 層
   ui3d: { deps: ['core', 'ecs', 'scene', 'render', 'ui2d'] },
   web3d: { deps: ['core', 'ecs', 'scene', 'render', 'ui2d'] },

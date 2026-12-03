@@ -1,0 +1,853 @@
+/**
+ * 地形編輯器：編輯專案 public/terrain 裡的地形（<名稱>.terrain.json ＋ 高度圖、貼圖混合的 PNG）。
+ *
+ * - 高度模式：升高、降低、平滑、整平、雜訊的筆刷
+ * - 貼圖模式：畫某一層貼圖（其他層一起減少）
+ * - 右邊：大小、格點數（重新取樣）、匯入高度圖、產生起伏；貼圖層（顏色、貼圖、重複）；自動上色的規則
+ * - 預覽用引擎本身（TerrainPlugin），和遊戲裡一樣
+ *
+ * 格式與筆刷、自動上色都在引擎（src/terrain），遊戲和編輯器用同一份程式。
+ */
+import { ChannelMap, Heightmap, applyHeightBrush, fillNoise, paintChannel, type HeightTool } from '../../terrain';
+import { decodePng } from '../../terrain/png';
+import { autoPaint, createTerrainData, fitHeightRange, heightmapFromPng } from '../../terrain/terrainData';
+import {
+  MAX_TERRAIN_LAYERS,
+  TERRAIN_FILE_FORMAT,
+  TERRAIN_FILE_VERSION,
+  type TerrainAutoPaintRule,
+  type TerrainFile,
+} from '../../terrain/terrainFile';
+import type { TerrainData } from '../../terrain';
+import { showAlert, showConfirm, showPrompt, dialogOpen } from '../shared/dialog';
+import { storage } from '../shared/storage';
+import {
+  deleteTerrain,
+  fileNameOf,
+  listTerrainFiles,
+  listTextures,
+  readTerrain,
+  terrainNameOf,
+  writeTerrain,
+} from './files';
+import { TerrainView3D, type TerrainPoint } from './view';
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+/** 建立元素：el('input', { type: 'number', title: '…' }, 子元素或文字…) */
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  attrs: Record<string, string> = {},
+  ...children: (Node | string)[]
+): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'value' && 'value' in e) (e as HTMLInputElement).value = v;
+    else e.setAttribute(k, v);
+  }
+  e.append(...children);
+  return e;
+}
+
+/** 記住的偏好（localStorage） */
+function preferences<T extends Record<string, unknown>>(key: string, defaults: T) {
+  const values = { ...defaults, ...storage.getJson<Partial<T>>(key, {}) };
+  return {
+    get: <K extends keyof T>(k: K): T[K] => values[k],
+    set: <K extends keyof T>(k: K, v: T[K]) => {
+      values[k] = v;
+      storage.setJson(key, values);
+    },
+  };
+}
+
+const RESOLUTIONS = [65, 129, 257, 513, 1025];
+const LAYER_COLORS = ['#6f8f3a', '#7d776c', '#c9b27c', '#f2f4f8'];
+const LAYER_NAMES = ['草', '岩石', '沙', '雪'];
+
+// ───────── 狀態 ─────────
+
+type Mode = 'height' | 'paint';
+
+interface Snapshot {
+  file: string;
+  heights: Float32Array;
+  cols: number;
+  rows: number;
+  splat: Uint8Array;
+  splatW: number;
+  splatH: number;
+}
+
+const prefs = preferences('hero-terrain-editor', {
+  mode: 'height' as Mode,
+  tool: 'raise' as HeightTool,
+  radius: 6,
+  strength: 0.4,
+  falloff: 0.5,
+  file: '',
+});
+
+let fileName = ''; // island.terrain.json；新的還沒存檔時也有名稱
+let file: TerrainFile | null = null;
+let data: TerrainData | null = null;
+let dirty = false;
+let paintLayer = 0;
+let textures: string[] = [];
+let flattenTarget = 0;
+let strokeBefore: Snapshot | null = null;
+const undoStack: Snapshot[] = [];
+const redoStack: Snapshot[] = [];
+
+const view = new TerrainView3D($('viewport'));
+
+// ───────── 復原 ─────────
+
+function snapshot(): Snapshot {
+  return {
+    file: JSON.stringify(file),
+    heights: data!.heights.data.slice(),
+    cols: data!.heights.cols,
+    rows: data!.heights.rows,
+    splat: data!.splat.data.slice(),
+    splatW: data!.splat.width,
+    splatH: data!.splat.height,
+  };
+}
+
+/** 復原最多保留的步數（依地形大小，大約 200MB 以內） */
+function undoLimit(): number {
+  if (!data) return 50;
+  const bytes = data.heights.data.length * 4 + data.splat.data.length;
+  return Math.max(5, Math.min(60, Math.floor(200e6 / bytes)));
+}
+
+/** 改之前呼叫（記錄改之前的樣子） */
+function pushUndo(s: Snapshot = snapshot()): void {
+  undoStack.push(s);
+  while (undoStack.length > undoLimit()) undoStack.shift();
+  redoStack.length = 0;
+  markDirty();
+}
+
+function restore(s: Snapshot): void {
+  file = JSON.parse(s.file) as TerrainFile;
+  const sameSize = data && data.heights.cols === s.cols && data.heights.rows === s.rows;
+  const heights = new Heightmap(s.cols, s.rows, file.size[0], file.size[1], s.heights.slice());
+  const splat = new ChannelMap(s.splatW, s.splatH, file.size[0], file.size[1], s.splat.slice());
+  data = { file, heights, splat, foliage: data?.foliage ?? null };
+  view.setData(data, !sameSize);
+  paintLayer = Math.min(paintLayer, file.layers.length - 1);
+  renderAll();
+}
+
+function undo(): void {
+  const s = undoStack.pop();
+  if (!s || !data) return;
+  redoStack.push(snapshot());
+  restore(s);
+  markDirty();
+}
+
+function redo(): void {
+  const s = redoStack.pop();
+  if (!s || !data) return;
+  undoStack.push(snapshot());
+  restore(s);
+  markDirty();
+}
+
+function markDirty(): void {
+  dirty = true;
+  renderHeader();
+}
+
+// ───────── 檔案 ─────────
+
+function defaultFile(): TerrainFile {
+  return {
+    format: TERRAIN_FILE_FORMAT,
+    version: TERRAIN_FILE_VERSION,
+    size: [100, 100],
+    height: [0, 30],
+    layers: [0, 1, 2].map((i) => ({ name: LAYER_NAMES[i], color: LAYER_COLORS[i], tile: 20 })),
+    autoPaint: [
+      { layer: 2, height: [-1000, 0.8], blend: 1 },
+      { layer: 1, slope: [30, 90], blend: 8 },
+    ],
+    foliage: [],
+  };
+}
+
+async function refreshFileList(): Promise<string[]> {
+  let names: string[] = [];
+  try {
+    names = (await listTerrainFiles()).map((f) => f.name);
+  } catch (e) {
+    await showAlert(`讀取地形清單失敗：${(e as Error).message}`);
+  }
+  const sel = $<HTMLSelectElement>('fileSelect');
+  sel.replaceChildren();
+  const all = fileName && !names.includes(fileName) ? [...names, fileName] : names;
+  if (!all.length) sel.append(el('option', { value: '' }, '（public/terrain 還沒有地形）'));
+  for (const n of all)
+    sel.append(el('option', { value: n }, terrainNameOf(n) + (names.includes(n) ? '' : '（未儲存）')));
+  sel.value = fileName;
+  return names;
+}
+
+function setTerrain(name: string, f: TerrainFile, d: TerrainData, saved: boolean): void {
+  fileName = name;
+  file = f;
+  data = d;
+  dirty = !saved;
+  undoStack.length = redoStack.length = 0;
+  paintLayer = Math.min(paintLayer, f.layers.length - 1);
+  prefs.set('file', name);
+  $<HTMLSelectElement>('fileSelect').value = name;
+  view.setData(d, true);
+  $('viewMsg').hidden = true;
+  renderAll();
+}
+
+async function open(name: string): Promise<void> {
+  if (!(await confirmDiscard())) {
+    $<HTMLSelectElement>('fileSelect').value = fileName;
+    return;
+  }
+  try {
+    const d = await readTerrain(name);
+    setTerrain(name, d.file, d, true);
+  } catch (e) {
+    await showAlert(`開啟 ${name} 失敗：${(e as Error).message}`);
+  }
+}
+
+async function confirmDiscard(): Promise<boolean> {
+  if (!dirty) return true;
+  return showConfirm(`「${terrainNameOf(fileName)}」還沒儲存，要放棄修改嗎？`, { ok: '放棄修改', danger: true });
+}
+
+async function newTerrain(): Promise<void> {
+  if (!(await confirmDiscard())) return;
+  const input = await showPrompt('新地形的名稱（英數字、-、_）', 'terrain', {
+    title: '新增地形',
+    validate: (v) => (fileNameOf(v) ? null : '名稱只能有英數字、-、_'),
+  });
+  if (input === null) return;
+  const name = fileNameOf(input)!;
+  const names = (await listTerrainFiles().catch(() => [])).map((f) => f.name);
+  if (names.includes(name) && !(await showConfirm(`${name} 已經存在，要覆蓋嗎？`, { ok: '覆蓋', danger: true })))
+    return;
+  const f = defaultFile();
+  const d = createTerrainData(f, 257);
+  fillNoise(d.heights, { height: 12, scale: 40, seed: 1 });
+  autoPaint(d.heights, d.splat, f.autoPaint);
+  setTerrain(name, f, d, false);
+  await refreshFileList();
+}
+
+async function save(): Promise<void> {
+  if (!file || !data || !fileName) return;
+  // 高度範圍包含所有的高度（存成 16 位元時不會被切掉）
+  file.height = fitHeightRange(data.heights, file.height);
+  data.file = file;
+  try {
+    await writeTerrain(fileName, file, data);
+    dirty = false;
+    renderHeader();
+    await refreshFileList();
+  } catch (e) {
+    await showAlert(`儲存失敗：${(e as Error).message}`);
+  }
+}
+
+async function remove(): Promise<void> {
+  if (!fileName) return;
+  if (
+    !(await showConfirm(`刪除「${terrainNameOf(fileName)}」（連同高度圖、貼圖混合）？`, { ok: '刪除', danger: true }))
+  )
+    return;
+  try {
+    await deleteTerrain(fileName).catch((e: Error) => {
+      if (!/404|找不到|ENOENT/.test(e.message)) throw e;
+    });
+  } catch (e) {
+    await showAlert(`刪除失敗：${(e as Error).message}`);
+    return;
+  }
+  dirty = false;
+  fileName = '';
+  const names = await refreshFileList();
+  if (names.length) await open(names[0]);
+  else {
+    file = data = null;
+    $('viewMsg').hidden = false;
+    $('viewMsg').textContent = '還沒有地形：按「新增」建立一個';
+    renderAll();
+  }
+}
+
+// ───────── 筆刷 ─────────
+
+function brushAt(p: TerrainPoint) {
+  return {
+    x: p.x,
+    z: p.z,
+    radius: prefs.get('radius'),
+    strength: prefs.get('strength'),
+    falloff: prefs.get('falloff'),
+  };
+}
+
+view.onStroke = (p, dt, first) => {
+  if (!data || !file) return;
+  if (first) {
+    strokeBefore = snapshot();
+    flattenTarget = p.y;
+  }
+  const b = brushAt(p);
+  if (prefs.get('mode') === 'height') {
+    const tool = prefs.get('tool');
+    // 強度 0～1 換成每秒的量：升高、降低、雜訊和半徑成比例（大筆刷改得多），平滑、整平是每秒接近幾成
+    const k = prefs.get('strength');
+    const strength = tool === 'smooth' || tool === 'flatten' ? k * 3 : k * Math.max(1, b.radius) * 0.8;
+    const rect = applyHeightBrush(data.heights, tool, { ...b, strength }, dt, {
+      target: flattenTarget,
+      noiseScale: Math.max(2, b.radius / 2),
+      seed: 7,
+    });
+    if (rect) view.refresh(rect);
+  } else {
+    const rect = paintChannel(data.splat, paintLayer, { ...b, strength: prefs.get('strength') * 4 }, dt, true);
+    if (rect) view.refresh(null);
+  }
+};
+
+view.onStrokeEnd = () => {
+  if (strokeBefore) pushUndo(strokeBefore);
+  strokeBefore = null;
+  renderTerrainInfo();
+};
+
+view.onHover = (p) => {
+  const el = $('hoverInfo');
+  if (!p || !data) {
+    el.textContent = '';
+    return;
+  }
+  const slope = data.heights.slope(p.x, p.z);
+  const w = [0, 1, 2, 3]
+    .slice(0, file?.layers.length ?? 1)
+    .map((k) => Math.round(data!.splat.sample(p.x, p.z, k) * 100));
+  el.textContent = `x ${p.x.toFixed(1)}  z ${p.z.toFixed(1)}  高 ${p.y.toFixed(2)}  坡 ${slope.toFixed(0)}°  層 ${w.join('/')}`;
+};
+
+// ───────── 畫面 ─────────
+
+function renderHeader(): void {
+  $('docName').textContent = fileName ? `${terrainNameOf(fileName)}${dirty ? ' ●' : ''}` : '';
+  $<HTMLButtonElement>('saveBtn').disabled = !data;
+  $<HTMLButtonElement>('deleteBtn').disabled = !fileName;
+  $<HTMLButtonElement>('copyBtn').disabled = !fileName;
+  $<HTMLButtonElement>('undoBtn').disabled = !undoStack.length;
+  $<HTMLButtonElement>('redoBtn').disabled = !redoStack.length;
+  document.title = `${fileName ? `${terrainNameOf(fileName)}${dirty ? ' ●' : ''} - ` : ''}Hero Engine 地形編輯器`;
+}
+
+function renderTools(): void {
+  const mode = prefs.get('mode');
+  for (const b of $('modeSwitch').querySelectorAll<HTMLButtonElement>('button'))
+    b.classList.toggle('active', b.dataset.mode === mode);
+  $('toolSeg').hidden = mode !== 'height';
+  $('layerSeg').hidden = mode !== 'paint';
+  for (const b of $('toolSeg').querySelectorAll<HTMLButtonElement>('button'))
+    b.classList.toggle('active', b.dataset.tool === prefs.get('tool'));
+  const seg = $('layerSeg');
+  seg.replaceChildren();
+  file?.layers.forEach((l, i) => {
+    const b = el(
+      'button',
+      { title: `畫「${l.name}」（${i + 1 + 2}）` },
+      el('span', { class: 'sw', style: `background:${l.color}` }),
+      l.name,
+    );
+    b.classList.toggle('active', i === paintLayer);
+    b.onclick = () => selectLayer(i);
+    seg.append(b);
+  });
+  for (const key of ['radius', 'strength', 'falloff'] as const) {
+    const v = prefs.get(key);
+    $<HTMLInputElement>(key).value = String(v);
+    $(`${key}Val`).textContent = key === 'radius' ? `${v} m` : v.toFixed(2);
+  }
+  view.setBrushRadius(prefs.get('radius'));
+}
+
+function selectLayer(i: number): void {
+  paintLayer = i;
+  prefs.set('mode', 'paint');
+  renderTools();
+  renderLayers();
+}
+
+function renderTerrainInfo(): void {
+  const has = !!data && !!file;
+  for (const id of [
+    'sizeX',
+    'sizeZ',
+    'resolution',
+    'importBtn',
+    'noiseBtn',
+    'flatBtn',
+    'noiseHeight',
+    'noiseScale',
+    'noiseSeed',
+  ])
+    ($(id) as HTMLInputElement).disabled = !has;
+  if (!data || !file) return;
+  $<HTMLInputElement>('sizeX').value = String(file.size[0]);
+  $<HTMLInputElement>('sizeZ').value = String(file.size[1]);
+  const res = $<HTMLSelectElement>('resolution');
+  res.replaceChildren();
+  const list = RESOLUTIONS.includes(data.heights.cols)
+    ? RESOLUTIONS
+    : [...RESOLUTIONS, data.heights.cols].sort((a, b) => a - b);
+  for (const r of list)
+    res.append(el('option', { value: String(r) }, `${r} × ${r}（每格 ${(file.size[0] / (r - 1)).toFixed(2)} m）`));
+  res.value = String(data.heights.cols);
+  if (data.heights.cols !== data.heights.rows) {
+    res.append(el('option', { value: '' }, `${data.heights.cols} × ${data.heights.rows}`));
+    res.value = '';
+  }
+  const [lo, hi] = data.heights.range();
+  $('heightInfo').textContent = `最低 ${lo.toFixed(2)} m，最高 ${hi.toFixed(2)} m`;
+}
+
+function renderLayers(): void {
+  const box = $('layers');
+  box.replaceChildren();
+  if (!file) return;
+  file.layers.forEach((layer, i) => {
+    const radio = el('input', { type: 'radio', name: 'paintLayer', title: '在貼圖模式畫這一層' }) as HTMLInputElement;
+    radio.checked = i === paintLayer;
+    radio.onchange = () => selectLayer(i);
+    const name = el('input', { class: 'name', value: layer.name, title: '名稱' }) as HTMLInputElement;
+    name.onchange = () => {
+      pushUndo();
+      layer.name = name.value.trim() || `第 ${i + 1} 層`;
+      renderTools();
+      renderRules();
+    };
+    const color = el('input', {
+      type: 'color',
+      value: layer.color,
+      title: '顏色（有貼圖時乘上去）',
+    }) as HTMLInputElement;
+    let colorBefore: Snapshot | null = null;
+    color.oninput = () => {
+      colorBefore ??= snapshot();
+      layer.color = color.value;
+      view.setLayerColor(i, color.value);
+    };
+    color.onchange = () => {
+      if (colorBefore) pushUndo(colorBefore);
+      colorBefore = null;
+      renderTools();
+    };
+    const del = el(
+      'button',
+      { class: 'del ghost', title: '刪除這一層（這一層畫的地方換成第一層）' },
+      '✕',
+    ) as HTMLButtonElement;
+    del.disabled = file!.layers.length <= 1;
+    del.onclick = () => removeLayer(i);
+    const tex = el('select', { title: '貼圖（專案 public 裡的圖）' }) as HTMLSelectElement;
+    tex.append(el('option', { value: '' }, '（只用顏色）'));
+    const options = layer.texture && !textures.includes(layer.texture) ? [...textures, layer.texture] : textures;
+    for (const t of options) tex.append(el('option', { value: t }, t));
+    tex.value = layer.texture ?? '';
+    tex.onchange = () => {
+      pushUndo();
+      if (tex.value) layer.texture = tex.value;
+      else delete layer.texture;
+      view.rebuild();
+    };
+    const tile = el('input', {
+      type: 'number',
+      min: '0.1',
+      step: '1',
+      value: String(layer.tile),
+      title: '貼圖在整塊地形上重複幾次',
+    }) as HTMLInputElement;
+    tile.onchange = () => {
+      const v = Number(tile.value);
+      if (!(v > 0)) {
+        tile.value = String(layer.tile);
+        return;
+      }
+      pushUndo();
+      layer.tile = v;
+      view.setLayerTile(i, v);
+    };
+    const row = el('div', { class: `layer${i === paintLayer ? ' selected' : ''}` }, radio, name, color, del);
+    row.append(el('div', { class: 'sub' }, tex, '重複', tile));
+    box.append(row);
+  });
+  $<HTMLButtonElement>('addLayerBtn').disabled = file.layers.length >= MAX_TERRAIN_LAYERS;
+}
+
+function addLayer(): void {
+  if (!file || !data || file.layers.length >= MAX_TERRAIN_LAYERS) return;
+  pushUndo();
+  const i = file.layers.length;
+  file.layers.push({ name: LAYER_NAMES[i] ?? `第 ${i + 1} 層`, color: LAYER_COLORS[i] ?? '#888888', tile: 20 });
+  view.rebuild();
+  renderAll();
+}
+
+function removeLayer(i: number): void {
+  if (!file || !data || file.layers.length <= 1) return;
+  pushUndo();
+  file.layers.splice(i, 1);
+  // 貼圖混合：這一層的權重給第一層（刪的是第一層時給新的第一層），後面的通道往前移
+  const d = data.splat.data;
+  for (let p = 0; p < d.length; p += 4) {
+    const w = [d[p], d[p + 1], d[p + 2], d[p + 3]];
+    const removed = w.splice(i, 1)[0];
+    w.push(0);
+    w[0] += removed;
+    for (let k = 0; k < 4; k++) d[p + k] = w[k];
+  }
+  // 規則：刪掉指向這一層的，後面的層號減一
+  file.autoPaint = file.autoPaint
+    .filter((r) => r.layer !== i)
+    .map((r) => ({ ...r, layer: r.layer > i ? r.layer - 1 : r.layer }));
+  paintLayer = Math.min(paintLayer, file.layers.length - 1);
+  view.rebuild();
+  renderAll();
+}
+
+function renderRules(): void {
+  const box = $('rules');
+  box.replaceChildren();
+  if (!file) return;
+  if (!file.autoPaint.length) box.append(el('p', { class: 'hint' }, '還沒有規則：全部是第一層。'));
+  file.autoPaint.forEach((rule, i) => {
+    const layer = el('select', { title: '畫哪一層' }) as HTMLSelectElement;
+    file!.layers.forEach((l, k) => layer.append(el('option', { value: String(k) }, `${k + 1}. ${l.name}`)));
+    layer.value = String(rule.layer);
+    layer.onchange = () => edit(() => (rule.layer = Number(layer.value)));
+    const del = el('button', { class: 'del ghost', title: '刪除這條規則' }, '✕') as HTMLButtonElement;
+    del.onclick = () => edit(() => file!.autoPaint.splice(i, 1), true);
+    const up = el(
+      'button',
+      { class: 'del ghost', title: '往前移（先套用，會被後面的蓋過）' },
+      '↑',
+    ) as HTMLButtonElement;
+    up.disabled = i === 0;
+    up.onclick = () =>
+      edit(() => {
+        const list = file!.autoPaint;
+        [list[i - 1], list[i]] = [list[i], list[i - 1]];
+      }, true);
+    const range = (key: 'height' | 'slope', label: string, unit: string, def: [number, number]) => {
+      const on = el('input', { type: 'checkbox', title: `限制${label}` }) as HTMLInputElement;
+      on.checked = !!rule[key];
+      const lo = el('input', { type: 'number', step: '0.5', title: `${label}最小（${unit}）` }) as HTMLInputElement;
+      const hi = el('input', { type: 'number', step: '0.5', title: `${label}最大（${unit}）` }) as HTMLInputElement;
+      const cur = rule[key] ?? def;
+      lo.value = String(cur[0]);
+      hi.value = String(cur[1]);
+      lo.disabled = hi.disabled = !on.checked;
+      const apply = () =>
+        edit(() => {
+          if (!on.checked) delete rule[key];
+          else {
+            const a = Number(lo.value);
+            const b = Number(hi.value);
+            rule[key] = [Math.min(a, b), Math.max(a, b)];
+          }
+        }, true);
+      on.onchange = apply;
+      lo.onchange = hi.onchange = apply;
+      return el('div', { class: 'rng' }, el('label', {}, on, label), lo, hi);
+    };
+    const blend = el('input', {
+      type: 'number',
+      min: '0',
+      step: '0.5',
+      value: String(rule.blend ?? 2),
+      title: '邊緣漸變的寬度（高度用公尺、坡度用度）',
+    }) as HTMLInputElement;
+    blend.onchange = () => edit(() => (rule.blend = Math.max(0, Number(blend.value) || 0)));
+    const amount = el('input', {
+      type: 'number',
+      min: '0',
+      max: '1',
+      step: '0.1',
+      value: String(rule.amount ?? 1),
+      title: '強度（0～1）',
+    }) as HTMLInputElement;
+    amount.onchange = () => edit(() => (rule.amount = Math.max(0, Math.min(1, Number(amount.value) || 0))));
+    box.append(
+      el(
+        'div',
+        { class: 'rule' },
+        el('div', { class: 'top' }, el('span', {}, `${i + 1}.`), layer, up, del),
+        range('height', '高度', '公尺', [10, 100]),
+        range('slope', '坡度', '度', [30, 90]),
+        el('div', { class: 'rng' }, el('span', {}, '漸變'), blend, amount),
+      ),
+    );
+  });
+}
+
+/** 改設定：記錄復原；structure 為 true 時重畫規則清單 */
+function edit(fn: () => unknown, structure = false): void {
+  pushUndo();
+  fn();
+  if (structure) renderRules();
+}
+
+function addRule(): void {
+  if (!file) return;
+  edit(() => file!.autoPaint.push({ layer: Math.min(1, file!.layers.length - 1), slope: [30, 90], blend: 6 }), true);
+}
+
+function applyAutoPaint(): void {
+  if (!file || !data) return;
+  pushUndo();
+  autoPaint(data.heights, data.splat, file.autoPaint as TerrainAutoPaintRule[]);
+  view.refresh(null);
+}
+
+function renderCode(): void {
+  const src = fileName ? `terrain/${fileName}` : 'terrain/名稱.terrain.json';
+  $('codeBox').textContent = [
+    '// engine.ts 加上 TerrainPlugin（放在 RenderPlugin 之後）：',
+    "// import { TerrainPlugin } from '@engine/terrain';",
+    '// export const terrainPlugin = use(new TerrainPlugin());',
+    '',
+    '// 場景檔：',
+    `// <Entity id="ground"><Transform/><Terrain src="${src}"/></Entity>`,
+    '',
+    "import { Terrain, terrain } from '@engine/terrain';",
+    `const ground = world.spawn(Transform, Terrain.with({ src: '${src}' }));`,
+    '// 角色放在地面上',
+    'const y = terrain.heightAt(world, ground, x, z);',
+  ].join('\n');
+}
+
+function renderAll(): void {
+  renderHeader();
+  renderTools();
+  renderTerrainInfo();
+  renderLayers();
+  renderRules();
+  renderCode();
+}
+
+// ───────── 地形設定 ─────────
+
+function resize(): void {
+  if (!file || !data) return;
+  const x = Number($<HTMLInputElement>('sizeX').value);
+  const z = Number($<HTMLInputElement>('sizeZ').value);
+  if (!(x > 0 && z > 0)) return renderTerrainInfo();
+  pushUndo();
+  file.size = [x, z];
+  // 格點不變，只是間距變了
+  data.heights = new Heightmap(data.heights.cols, data.heights.rows, x, z, data.heights.data);
+  data.splat = new ChannelMap(data.splat.width, data.splat.height, x, z, data.splat.data);
+  data.file = file;
+  view.setData(data, true);
+  renderAll();
+}
+
+function resample(): void {
+  if (!file || !data) return;
+  const n = Number($<HTMLSelectElement>('resolution').value);
+  if (!n || n === data.heights.cols) return;
+  pushUndo();
+  data.heights = data.heights.resample(n, n);
+  data.splat = resampleChannels(data.splat, n, n);
+  view.setData(data, false);
+  renderAll();
+}
+
+/** 通道圖換大小（雙線性內插，再讓四個通道加起來是 255） */
+function resampleChannels(src: ChannelMap, w: number, hgt: number): ChannelMap {
+  const out = new ChannelMap(w, hgt, src.sizeX, src.sizeZ);
+  for (let y = 0; y < hgt; y++)
+    for (let x = 0; x < w; x++) {
+      const px = out.xOf(x);
+      const pz = out.zOf(y);
+      const v = [0, 1, 2, 3].map((k) => src.sample(px, pz, k) * 255);
+      const sum = v.reduce((a, b) => a + b, 0) || 1;
+      const o = (y * w + x) * 4;
+      let total = 0;
+      for (let k = 0; k < 4; k++) total += out.data[o + k] = Math.round((v[k] / sum) * 255);
+      out.data[o] += 255 - total;
+    }
+  return out;
+}
+
+async function importHeightmap(f: File): Promise<void> {
+  if (!file || !data) return;
+  let img: Awaited<ReturnType<typeof decodePng>>;
+  try {
+    img = await decodePng(new Uint8Array(await f.arrayBuffer()));
+  } catch (e) {
+    await showAlert(`讀取 ${f.name} 失敗：${(e as Error).message}`);
+    return;
+  }
+  if (img.width < 2 || img.height < 2 || img.width > 4097 || img.height > 4097) {
+    await showAlert(`高度圖的大小要在 2～4097 之間（現在是 ${img.width}×${img.height}）`);
+    return;
+  }
+  const range = await showPrompt(
+    `「${f.name}」是 ${img.width}×${img.height}、${img.depth} 位元。最黑和最白對應的高度（公尺），用空白分開：`,
+    `${file.height[0]} ${file.height[1]}`,
+    {
+      title: '匯入高度圖',
+      validate: (v) => {
+        const [a, b] = v
+          .trim()
+          .split(/[\s,，]+/)
+          .map(Number);
+        return Number.isFinite(a) && Number.isFinite(b) && b > a ? null : '請輸入兩個數字：最低 最高（最高要比較大）';
+      },
+    },
+  );
+  if (range === null) return;
+  const [lo, hi] = range
+    .trim()
+    .split(/[\s,，]+/)
+    .map(Number);
+  pushUndo();
+  const heights = heightmapFromPng(img, { ...file, height: [lo, hi] });
+  data.heights = heights;
+  if (data.splat.width !== heights.cols || data.splat.height !== heights.rows)
+    data.splat = resampleChannels(data.splat, heights.cols, heights.rows);
+  view.setData(data, true);
+  renderAll();
+}
+
+function regenerate(flat: boolean): void {
+  if (!file || !data) return;
+  pushUndo();
+  if (flat) data.heights.data.fill(0);
+  else
+    fillNoise(data.heights, {
+      height: Math.max(0, Number($<HTMLInputElement>('noiseHeight').value) || 0),
+      scale: Math.max(1, Number($<HTMLInputElement>('noiseScale').value) || 40),
+      seed: Math.floor(Number($<HTMLInputElement>('noiseSeed').value) || 0),
+    });
+  view.refresh(undefined);
+  renderTerrainInfo();
+}
+
+// ───────── 事件 ─────────
+
+$('fileSelect').onchange = (e) => {
+  const v = (e.target as HTMLSelectElement).value;
+  if (v && v !== fileName) void open(v);
+};
+$('newBtn').onclick = () => void newTerrain();
+$('saveBtn').onclick = () => void save();
+$('deleteBtn').onclick = () => void remove();
+$('undoBtn').onclick = undo;
+$('redoBtn').onclick = redo;
+$('copyBtn').onclick = () => void navigator.clipboard.writeText($('codeBox').textContent ?? '');
+for (const b of $('modeSwitch').querySelectorAll<HTMLButtonElement>('button'))
+  b.onclick = () => {
+    prefs.set('mode', b.dataset.mode as Mode);
+    renderTools();
+  };
+for (const b of $('toolSeg').querySelectorAll<HTMLButtonElement>('button'))
+  b.onclick = () => {
+    prefs.set('tool', b.dataset.tool as HeightTool);
+    renderTools();
+  };
+for (const key of ['radius', 'strength', 'falloff'] as const)
+  $<HTMLInputElement>(key).oninput = (e) => {
+    prefs.set(key, Number((e.target as HTMLInputElement).value));
+    renderTools();
+  };
+$('sizeX').onchange = resize;
+$('sizeZ').onchange = resize;
+$('resolution').onchange = resample;
+$('importBtn').onclick = () => $<HTMLInputElement>('importFile').click();
+$<HTMLInputElement>('importFile').onchange = (e) => {
+  const input = e.target as HTMLInputElement;
+  const f = input.files?.[0];
+  input.value = '';
+  if (f) void importHeightmap(f);
+};
+$('noiseBtn').onclick = () => regenerate(false);
+$('flatBtn').onclick = () => regenerate(true);
+$('addLayerBtn').onclick = addLayer;
+$('addRuleBtn').onclick = addRule;
+$('autoPaintBtn').onclick = applyAutoPaint;
+$<HTMLInputElement>('noiseHeight').value = '12';
+$<HTMLInputElement>('noiseScale').value = '40';
+$<HTMLInputElement>('noiseSeed').value = '1';
+
+const TOOL_KEYS: Record<string, HeightTool> = {
+  KeyQ: 'raise',
+  KeyW: 'lower',
+  KeyE: 'smooth',
+  KeyR: 'flatten',
+  KeyT: 'noise',
+};
+addEventListener('keydown', (e) => {
+  if (dialogOpen()) return;
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && e.code === 'KeyS') {
+    e.preventDefault();
+    void save();
+    return;
+  }
+  if (mod && e.code === 'KeyZ') {
+    e.preventDefault();
+    if (e.shiftKey) redo();
+    else undo();
+    return;
+  }
+  const target = e.target as HTMLElement;
+  if (target.closest('input, select, textarea')) return;
+  if (mod || e.altKey) return;
+  if (e.code === 'Digit1' || e.code === 'Digit2') {
+    prefs.set('mode', e.code === 'Digit1' ? 'height' : 'paint');
+    renderTools();
+  } else if (/^Digit[3-6]$/.test(e.code)) {
+    const i = Number(e.code.slice(5)) - 3;
+    if (file && i < file.layers.length) selectLayer(i);
+  } else if (TOOL_KEYS[e.code]) {
+    prefs.set('tool', TOOL_KEYS[e.code]);
+    prefs.set('mode', 'height');
+    renderTools();
+  } else if (e.code === 'BracketLeft' || e.code === 'BracketRight') {
+    const r = prefs.get('radius');
+    prefs.set('radius', Math.max(0.5, Math.min(60, r * (e.code === 'BracketLeft' ? 0.8 : 1.25))));
+    renderTools();
+  } else if (e.code === 'KeyF') view.frameAll();
+});
+addEventListener('beforeunload', (e) => {
+  if (dirty) e.preventDefault();
+});
+
+// ───────── 開始 ─────────
+
+void (async () => {
+  textures = await listTextures().catch(() => []);
+  const names = await refreshFileList();
+  const want = new URLSearchParams(location.search).get('file');
+  const wanted = want ? fileNameOf(want) : null;
+  const pick =
+    wanted && names.includes(wanted) ? wanted : names.includes(prefs.get('file')) ? prefs.get('file') : names[0];
+  renderAll();
+  if (pick) await open(pick);
+  else $('viewMsg').textContent = '還沒有地形：按「新增」建立一個';
+})();

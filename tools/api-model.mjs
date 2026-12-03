@@ -43,6 +43,7 @@ export const MODULES = [
   ['web3d', '3D 網頁面板'],
   ['openbone', 'OpenBone 骨骼動畫（.obonb；WebGPU，不支援時 WebGL2）'],
   ['text3d', '3D 文字'],
+  ['terrain', '地形：高度圖、貼圖混合、筆刷'],
   ['postfx', '後製效果'],
   ['shaders', '著色器'],
   ['ai', 'AI：狀態機、行為樹、尋路、轉向'],

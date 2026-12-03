@@ -1,0 +1,33 @@
+/**
+ * 地形模組：Terrain 元件（地形編輯器存的 public/terrain/*.terrain.json）、高度圖、筆刷、自動上色、PNG 讀寫。
+ * 安裝 TerrainPlugin 後，實體加上 Terrain.with({ src }) 就會建立地形。
+ * 網格、材質、PNG 以外的細節（mesh.ts、terrainFile.ts 的常數）給地形編輯器直接引用，不放在這裡。
+ */
+import { autoPaint } from './terrainData';
+import { terrainHeightAt, terrainNormalAt } from './Terrain';
+
+export { Terrain, TerrainController, terrainCodec } from './Terrain';
+export type { TerrainComponentData, TerrainStatus, TerrainView } from './Terrain';
+export { TerrainPlugin, TerrainKey, TERRAIN_PRIORITY } from './TerrainPlugin';
+export { Heightmap } from './heightmap';
+export type { GridRect } from './heightmap';
+export { ChannelMap, applyHeightBrush, paintChannel, fillNoise } from './brushes';
+export type { TerrainBrush, HeightTool, HeightToolOptions, FillNoiseOptions } from './brushes';
+export { parseTerrainFile, stringifyTerrainFile } from './terrainFile';
+export type { TerrainFile, TerrainLayerDef, TerrainAutoPaintRule, TerrainFoliageDef } from './terrainFile';
+export { loadTerrain, createTerrainData, heightmapToPng, channelMapToPng } from './terrainData';
+export type { TerrainData } from './terrainData';
+export { encodePng, decodePng } from './png';
+export type { PngImage } from './png';
+
+// ───────── 小工具函式（依用途分類）─────────
+
+/** 地形：查高度、法線、自動上色（terrain 模組；總入口 hero.terrain 也有） */
+export const terrain = {
+  /** 世界座標 (x, z) 的地面高度：terrain.heightAt(world, 地形實體, x, z)（不在地形上時 NaN） */
+  heightAt: terrainHeightAt,
+  /** 世界座標 (x, z) 的地面法線，寫進 out：terrain.normalAt(world, 地形實體, x, z, out) */
+  normalAt: terrainNormalAt,
+  /** 依高度、坡度的規則重新畫貼圖混合 */
+  autoPaint,
+} as const;
