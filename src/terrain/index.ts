@@ -4,10 +4,10 @@
  * 網格、材質、PNG 以外的細節（mesh.ts、terrainFile.ts 的常數）給地形編輯器直接引用，不放在這裡。
  */
 import { autoPaint } from './terrainData';
-import { terrainHeightAt, terrainNormalAt } from './Terrain';
+import { terrainGroundAt, terrainHeightAt, terrainNormalAt } from './Terrain';
 
-export { Terrain, TerrainController, terrainCodec } from './Terrain';
-export type { TerrainComponentData, TerrainStatus, TerrainView } from './Terrain';
+export { StickToTerrain, stickToTerrainCodec, Terrain, TerrainController, terrainCodec } from './Terrain';
+export type { StickToTerrainData, TerrainComponentData, TerrainStatus, TerrainView } from './Terrain';
 export { TerrainPlugin, TerrainKey, TERRAIN_PRIORITY } from './TerrainPlugin';
 export { Heightmap } from './heightmap';
 export type { GridRect } from './heightmap';
@@ -23,7 +23,7 @@ export type {
 } from './terrainFile';
 export { scatterFoliage } from './foliage';
 export type { FoliageRect } from './foliage';
-export { loadTerrain, createTerrainData, heightmapToPng, channelMapToPng } from './terrainData';
+export { loadTerrain, createTerrainData, heightmapToPng, channelMapToPng, decodeR16 } from './terrainData';
 export type { TerrainData } from './terrainData';
 export { encodePng, decodePng } from './png';
 export type { PngImage } from './png';
@@ -34,6 +34,8 @@ export type { PngImage } from './png';
 export const terrain = {
   /** 世界座標 (x, z) 的地面高度：terrain.heightAt(world, 地形實體, x, z)（不在地形上時 NaN） */
   heightAt: terrainHeightAt,
+  /** 世界座標 (x, z) 底下所有地形裡最高的地面：terrain.groundAt(world, x, z)（沒有地形時 NaN；不用知道是哪個地形實體） */
+  groundAt: terrainGroundAt,
   /** 世界座標 (x, z) 的地面法線，寫進 out：terrain.normalAt(world, 地形實體, x, z, out) */
   normalAt: terrainNormalAt,
   /** 依高度、坡度的規則重新畫貼圖混合 */

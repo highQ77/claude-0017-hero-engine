@@ -39,6 +39,28 @@ export function heightmapFromPng(img: PngImage, file: TerrainFile): Heightmap {
 }
 
 /**
+ * 讀 r16（.r16、.raw）高度圖：沒有檔頭的 16 位元灰階、little-endian（World Machine、Gaea、Unity 匯出的格式）。
+ * 回傳和 decodePng 一樣的影像，可以直接給 heightmapFromPng。沒有寬高資訊，所以只支援正方形
+ * @param bytes 檔案內容
+ * @param width 寬（像素）；不給時當成正方形，從檔案大小算
+ */
+export function decodeR16(bytes: Uint8Array, width?: number): PngImage {
+  const count = Math.floor(bytes.length / 2);
+  const w = width ?? Math.round(Math.sqrt(count));
+  const h = w > 0 ? Math.floor(count / w) : 0;
+  if (bytes.length % 2 !== 0 || w < 2 || w * h !== count)
+    throw new Error(
+      width === undefined
+        ? `r16 檔案的大小（${bytes.length} 位元組）不是正方形的 16 位元高度圖`
+        : `r16 檔案的大小（${bytes.length} 位元組）和寬 ${width} 對不上`,
+    );
+  const view = new DataView(bytes.buffer, bytes.byteOffset, count * 2);
+  const data = new Uint16Array(count);
+  for (let i = 0; i < count; i++) data[i] = view.getUint16(i * 2, true);
+  return { width: w, height: h, channels: 1, depth: 16, data };
+}
+
+/**
  * 高度圖換成 16 位元灰階 PNG 的內容（超出 file.height 的高度會被切掉：存檔前請先把範圍調大，見 fitHeightRange）
  * @param hm 高度圖
  * @param range 高度範圍 [最低, 最高]

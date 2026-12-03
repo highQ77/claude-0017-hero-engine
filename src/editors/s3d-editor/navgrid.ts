@@ -52,27 +52,57 @@ export function resizeNavGrid(file: NavGridFile, patch: Partial<NavGridFile>): N
   return withWalkable(rest, g.walkable);
 }
 
+/** 從碰撞體產生的設定 */
+export interface BakeBoxesOptions {
+  /** 角色的高度（預設 1.8）：地面往上這麼高以內的碰撞體算擋住 */
+  height?: number;
+  /** 碰撞體往外加多少（預設半格） */
+  margin?: number;
+  /** 地面的高度（例如地形；NaN 表示那裡沒有地形，用格子的高度） */
+  groundAt?: (x: number, z: number) => number;
+  /** 地形比這個陡（度）的地方擋住（預設 35；有 groundAt 時才算） */
+  maxSlope?: number;
+}
+
 /**
  * 從碰撞體產生：格子中心落在碰撞體範圍內（往外加 margin，預設半格），
  * 而且碰撞體高於地面 0.1、低於 height（預設 1.8，角色的高度）的，就是擋住的。
- * 地板（頂端不高於格子高度 + 0.1）不算。
+ * 地板（頂端不高於地面 + 0.1）不算。地面是格子的高度；有地形時是地形的高度，地形太陡的地方也擋住。
  */
 export function bakeFromBoxes(
   file: NavGridFile,
   boxes: readonly THREE.Box3[],
-  options: { height?: number; margin?: number } = {},
+  options: BakeBoxesOptions = {},
 ): NavGridFile {
   const g = navGridFromFile(clearCells(file));
   const height = options.height ?? 1.8;
   const margin = options.margin ?? g.cellSize / 2;
-  const obstacles = boxes.filter((b) => b.max.y > g.y + 0.1 && b.min.y < g.y + height);
+  const maxSlope = options.maxSlope ?? 35;
+  const groundAt = options.groundAt;
+  const e = g.cellSize / 2;
   for (let r = 0; r < g.rows; r++)
     for (let c = 0; c < g.cols; c++) {
       const p = g.cellCenter(c, r);
-      const hit = obstacles.some(
-        (b) => p.x >= b.min.x - margin && p.x <= b.max.x + margin && p.z >= b.min.z - margin && p.z <= b.max.z + margin,
+      const h = groundAt?.(p.x, p.z) ?? Number.NaN;
+      const ground = Number.isFinite(h) ? h : g.y;
+      const hit = boxes.some(
+        (b) =>
+          b.max.y > ground + 0.1 &&
+          b.min.y < ground + height &&
+          p.x >= b.min.x - margin &&
+          p.x <= b.max.x + margin &&
+          p.z >= b.min.z - margin &&
+          p.z <= b.max.z + margin,
       );
-      if (hit) g.setWalkable(c, r, false);
+      let steep = false;
+      if (groundAt && Number.isFinite(h)) {
+        const gx = (groundAt(p.x + e, p.z) - groundAt(p.x - e, p.z)) / (2 * e);
+        const gz = (groundAt(p.x, p.z + e) - groundAt(p.x, p.z - e)) / (2 * e);
+        // 地形的邊上（旁邊沒有高度）不算
+        if (Number.isFinite(gx) && Number.isFinite(gz))
+          steep = (Math.atan(Math.hypot(gx, gz)) * 180) / Math.PI > maxSlope;
+      }
+      if (hit || steep) g.setWalkable(c, r, false);
     }
   return withWalkable(file, g.walkable);
 }

@@ -1,0 +1,43 @@
+<Scene format="hero-scene" version="1">
+  <SceneUI src="ui/scene.xml"/>
+  <!-- 地形在地形編輯器編輯（/terrain-editor.html?file=island），存檔後開著的遊戲自動更新；
+       玩家、AI、球、挖坑在 src/main.ts -->
+  <Settings background="#9fc4e8">
+    <fog color="#9fc4e8" near="120" far="300"/>
+  </Settings>
+  <Entity id="camera" name="攝影機（跟著玩家）">
+    <Transform position="6 17 38" rotation="-26.565 0 0"/>
+    <Camera fov="55" near="0.1" far="600"/>
+  </Entity>
+  <Entity id="sky-light" name="天空光">
+    <Transform position="0 1 0"/>
+    <Light kind="hemisphere" color="#d6ebff" intensity="0.9" groundColor="#4d6b3a"/>
+  </Entity>
+  <Entity id="sun" name="太陽">
+    <Transform position="45 90 60" rotation="-56.309932 22.588539 29.949082"/>
+    <Light intensity="2.6" castShadow="true" shadowArea="130" shadowMapSize="2048"/>
+  </Entity>
+  <Entity id="island" name="島">
+    <Transform/>
+    <Terrain src="terrain/island.terrain.json" castShadow="true"/>
+  </Entity>
+  <Entity id="sea" name="海">
+    <Transform position="0 0 0"/>
+    <MeshRenderer receiveShadow="true">
+      <geometry plane="600" rotation="-1.5707963 0 0"/>
+      <material>
+        <standard color="#2f6f96" roughness="0.15" metalness="0.1" opacity="0.82"/>
+      </material>
+    </MeshRenderer>
+  </Entity>
+  <Entity id="player" name="玩家">
+    <Transform position="6 5 14"/>
+    <MeshRenderer castShadow="true">
+      <geometry capsule="0.45 0.9"/>
+      <material>
+        <standard color="#ffcc33" roughness="0.5"/>
+      </material>
+    </MeshRenderer>
+    <StickToTerrain offset="0.9"/>
+  </Entity>
+</Scene>

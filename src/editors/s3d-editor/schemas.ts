@@ -15,6 +15,7 @@ import { AudioSource } from '../../audio';
 import { Text3D } from '../../text3d';
 import { UIPanel3D } from '../../ui3d';
 import { Brain, PathFollower, SteeringAgent } from '../../ai';
+import { StickToTerrain, Terrain } from '../../terrain';
 
 export type FieldKind =
   | 'number'
@@ -31,7 +32,7 @@ export type FieldKind =
   | 'duration';
 
 /** 文字欄位的建議清單：模型網址、音效網址、模型裡的動畫片段、粒子特效檔、行為樹檔案 */
-export type SuggestKind = 'models' | 'sounds' | 'clips' | 'particles' | 'behaviors' | 'anims' | 'animevs';
+export type SuggestKind = 'models' | 'sounds' | 'clips' | 'particles' | 'behaviors' | 'anims' | 'animevs' | 'terrains';
 
 export interface FieldDef {
   key: string;
@@ -402,6 +403,33 @@ export const SCHEMAS: readonly ComponentSchema[] = [
     ],
   },
   {
+    name: 'Terrain',
+    label: '地形',
+    type: Terrain,
+    fields: [
+      {
+        key: 'src',
+        label: '地形檔',
+        kind: 'text',
+        suggest: 'terrains',
+        placeholder: 'terrain/island.terrain.json',
+        hint: '地形編輯器（/terrain-editor）存的檔案，相對於專案的 public/；地形的中心在物件的位置',
+      },
+      { key: 'castShadow', label: '投射陰影', kind: 'bool', hint: '山擋住光時才需要' },
+      { key: 'receiveShadow', label: '接收陰影', kind: 'bool' },
+      { key: 'collider', label: '碰撞體', kind: 'bool', hint: '有物理時自動加上高度場的碰撞體（試玩時角色站在上面）' },
+    ],
+  },
+  {
+    name: 'StickToTerrain',
+    label: '貼著地形',
+    type: StickToTerrain,
+    fields: [
+      { key: 'offset', label: '離地高度', kind: 'number', step: 0.05, hint: '例如膠囊的中心在半身高' },
+      { key: 'enabled', label: '啟用', kind: 'bool' },
+    ],
+  },
+  {
     name: 'Brain',
     label: 'AI 大腦',
     type: Brain,
@@ -708,6 +736,8 @@ export const NEW_COMPONENT: Record<string, unknown> = {
   ParticleEmitter: {},
   ParticleFx: {},
   Brain: {},
+  Terrain: {},
+  StickToTerrain: {},
   SteeringAgent: { maxSpeed: 2.5 },
   PathFollower: {},
   AudioSource: { loop: true, playing: true },

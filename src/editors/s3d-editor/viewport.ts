@@ -42,6 +42,7 @@ import { AudioSource } from '../../audio';
 import { ParticleEmitter, ParticleFx } from '../../particles';
 import { Collider } from '../../physics/components';
 import { Text3DPlugin } from '../../text3d';
+import { TerrainPlugin, terrain } from '../../terrain';
 import { ShaderPlugin } from '../../shaders';
 import { UI3DPlugin } from '../../ui3d';
 import { colliderGeometry } from './colliders';
@@ -169,6 +170,7 @@ export class SceneViewport {
       .use(this.scene)
       .use(this.render)
       .use(new AssetPlugin())
+      .use(new TerrainPlugin()) // 地形（地形編輯器存檔後自動更新；試玩時有物理就有碰撞體）
       .use(new AnimationPlugin())
       .use(new ParticlePlugin())
       .use(new ShaderPlugin()) // 材質描述 { shaderGraph }：節點圖檔（著色器編輯器存檔後自動更新）
@@ -336,6 +338,11 @@ export class SceneViewport {
   }
 
   /** 所有碰撞體的世界範圍（從碰撞體產生尋路格子用） */
+  /** 世界座標 (x, z) 底下的地形高度（所有地形裡最高的；沒有地形時 NaN）：產生尋路格子用 */
+  groundAt(x: number, z: number): number {
+    return terrain.groundAt(this.world, x, z);
+  }
+
   colliderBoxes(): THREE.Box3[] {
     const out: THREE.Box3[] = [];
     for (const [, e] of this.sync.entries()) {

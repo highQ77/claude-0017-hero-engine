@@ -184,6 +184,8 @@ export class OrbitController {
         s.spherical.setFromVector3(_offset.copy(t.position).sub(s.target));
         return;
       }
+      // 遊戲程式在操作中移動了 target（例如跟著玩家）：從新的位置繼續轉
+      if (c.target) s.target.copy(c.target);
       const k = c.damping > 0 ? 1 - Math.exp(-dt / c.damping) : 1;
       const sp = s.spherical;
       sp.theta += s.theta * k;

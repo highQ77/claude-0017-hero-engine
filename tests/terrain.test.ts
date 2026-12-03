@@ -7,6 +7,7 @@ import { RenderPlugin, SceneObject } from '../src/render';
 import {
   ChannelMap,
   Heightmap,
+  StickToTerrain,
   Terrain,
   TerrainKey,
   TerrainPlugin,
@@ -580,5 +581,92 @@ describe('植被', () => {
     clock.frame(16);
     physics.flush();
     expect(physics.overlapSphere({ x: 0, y: 0, z: 0 }, 1000).length).toBe(0);
+  });
+});
+
+describe('貼著地形、場景編輯器', () => {
+  function setup() {
+    const clock = fakeScheduler();
+    const ecs = new EcsPlugin();
+    const fakeRenderer = {
+      domElement: { parentElement: null, remove() {} },
+      shadowMap: {},
+      setPixelRatio() {},
+      setSize() {},
+      render() {},
+      clear() {},
+      dispose() {},
+    } as unknown as import('three/webgpu').WebGPURenderer;
+    const engine = new Engine({ scheduler: clock.scheduler, pauseOnHidden: false });
+    engine
+      .use(ecs)
+      .use(new ScenePlugin())
+      .use(new RenderPlugin({ renderer: fakeRenderer, size: { width: 10, height: 10 } }))
+      .use(new TerrainPlugin());
+    engine.start();
+    return { world: ecs.world, frame: () => clock.frame(16) };
+  }
+
+  test('StickToTerrain：每幀貼著腳下的地形（兩塊地形取高的）；地形外面不動；關掉時不動', () => {
+    const { world, frame } = setup();
+    const low = createTerrainData(FILE, 21);
+    low.heights.data.fill(2);
+    const high = createTerrainData({ ...FILE, size: [10, 10] }, 11);
+    high.heights.data.fill(5);
+    world.spawn(Transform, Terrain.with({ data: low }));
+    world.spawn(Transform.at(20, 0, 0), Terrain.with({ data: high }));
+    const a = world.spawn(Transform.at(0, 50, 0), StickToTerrain.with({ offset: 0.6 }));
+    const b = world.spawn(Transform.at(20, 50, 0), StickToTerrain);
+    const c = world.spawn(Transform.at(500, 50, 0), StickToTerrain);
+    // 第一幀：新實體的世界矩陣在這一幀的最後才算好
+    frame();
+    frame();
+    expect(world.get(a, Transform)!.position.y).toBeCloseTo(2.6, 5);
+    expect(world.get(b, Transform)!.position.y).toBeCloseTo(5, 5);
+    expect(world.get(c, Transform)!.position.y).toBe(50);
+    expect(terrain.groundAt(world, 500, 0)).toBeNaN();
+    world.get(a, StickToTerrain)!.enabled = false;
+    world.get(a, Transform)!.position.y = 9;
+    frame();
+    expect(world.get(a, Transform)!.position.y).toBe(9);
+  });
+
+  test('元件被整個換成預設值再套用欄位（場景編輯器改欄位）：地形資料保留，不重新載入', () => {
+    const { world, frame } = setup();
+    const data = createTerrainData(FILE, 21);
+    data.heights.data.fill(3);
+    const e = world.spawn(Transform, Terrain.with({ data }));
+    frame();
+    const mesh = world.get(e, SceneObject)!.object;
+    // 場景編輯器的同步：Object.assign(existing, create(), 檔案裡的欄位)
+    Object.assign(world.get(e, Terrain)!, Terrain.create(), { castShadow: true });
+    frame();
+    const t = world.get(e, Terrain)!;
+    expect(t.status).toBe('ready');
+    expect(t.data).toBe(data);
+    expect(world.get(e, SceneObject)!.object).toBe(mesh);
+    expect((mesh as THREE.Mesh).castShadow).toBe(true);
+    expect(terrain.heightAt(world, e, 0, 0)).toBeCloseTo(3, 5);
+  });
+});
+
+describe('r16 高度圖', () => {
+  test('decodeR16：little-endian、正方形，給 heightmapFromPng 換成高度；大小不對時說明原因', async () => {
+    const { decodeR16, parseTerrainFile } = await import('../src/terrain');
+    const { heightmapFromPng } = await import('../src/terrain/terrainData');
+    const bytes = new Uint8Array(3 * 3 * 2);
+    const view = new DataView(bytes.buffer);
+    for (let i = 0; i < 9; i++) view.setUint16(i * 2, (i * 65535) / 8, true);
+    const img = decodeR16(bytes);
+    expect(img).toMatchObject({ width: 3, height: 3, channels: 1, depth: 16 });
+    const hm = heightmapFromPng(
+      img,
+      parseTerrainFile({ format: 'hero-terrain', version: 1, size: [10, 10], height: [0, 8] }),
+    );
+    // 寫入時 65535 × i / 8 取整數，讀回來誤差在 1/65535 × 8 公尺以內
+    for (let i = 0; i < 9; i++) expect(hm.data[i]).toBeCloseTo(i, 3);
+    expect(decodeR16(new Uint8Array(4 * 2 * 2), 4)).toMatchObject({ width: 4, height: 2 });
+    expect(() => decodeR16(new Uint8Array(10))).toThrow('不是正方形');
+    expect(() => decodeR16(new Uint8Array(12), 4)).toThrow('對不上');
   });
 });

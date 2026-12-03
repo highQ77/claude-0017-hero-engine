@@ -426,3 +426,46 @@ for (const o of [smooth, rough]) {
   console.log(o.octaves, '層：', hm.range().map((h) => h.toFixed(2)));
 }
 ```
+
+## StickToTerrain
+貼著地形：每幀把實體的高度設成腳下地形的高度（加上 `offset`）。給沒有物理的角色、AI（轉向移動只在水平面上）用。這裡一顆球在山丘上來回走。
+
+```ts
+const ground = world.spawn(Transform, Terrain.with({ src: 'terrain/hills.terrain.json' }));
+const ball = spawn.mesh(world, { geometry: { sphere: 0.8 }, material: '#ffaa33', position: [0, 30, 0] });
+world.add(ball, StickToTerrain, { offset: 0.8 });
+spawn.defaultLights(world);
+spawn.camera(world, { position: [0, 40, 55], target: [0, 5, 0] });
+engine.start();
+engine.timers.every(0, () => {
+  world.require(ball, Transform).position.x = Math.sin(engine.time.elapsed * 0.4) * 30;
+});
+console.log('地形：', world.has(ground, Terrain));
+```
+
+## StickToTerrainData
+StickToTerrain 的欄位：離地面的高度、啟用。
+
+```ts
+const d: StickToTerrainData = StickToTerrain.create();
+console.log('預設：offset', d.offset, '，enabled', d.enabled);
+```
+
+## stickToTerrainCodec
+StickToTerrain 的場景檔存讀規則（TerrainPlugin 安裝時登記）：`<StickToTerrain offset="0.6"/>`。
+
+```ts
+console.log('元件名稱：', stickToTerrainCodec.type.name);
+```
+
+## decodeR16
+讀 r16（`.r16`、`.raw`）高度圖：沒有檔頭的 16 位元灰階、little-endian，World Machine、Gaea、Unity 匯出的格式。回傳的影像和 `decodePng` 一樣，可以給 `heightmapFromPng`（地形編輯器的「匯入高度圖」就是這樣做的）。這裡自己做一個 4×4 的斜坡。
+
+```ts
+const bytes = new Uint8Array(4 * 4 * 2);
+const view = new DataView(bytes.buffer);
+for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) view.setUint16((r * 4 + c) * 2, (c / 3) * 65535, true);
+const img = decodeR16(bytes);
+console.log('大小：', img.width, '×', img.height, '，', img.depth, '位元');
+console.log('第一列：', Array.from(img.data.slice(0, 4)).join(', '));
+```

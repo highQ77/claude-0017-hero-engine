@@ -1,0 +1,16 @@
+<!--
+  介面檔：可以用 UI 編輯器（/ui-editor.html）編輯。按鈕的 onClick 對應 src/main.ts 的 ui.setHandlers
+-->
+<UI width="auto" height="auto" padding="18" gap="8" align="start">
+  <UILabel fontSize="24" fontWeight="bold" color="#ffffff">地形：島</UILabel>
+  <UILabel fontSize="13" color="#e8efe0" width="380">WASD 走路（太陡、太深的水走不過去），拖曳轉動視角、滾輪拉近。三隻狐狸用尋路格子跟著你，會繞過陡坡與海。</UILabel>
+  <UILayout dir="h" gap="6" align="center">
+    <UILabel fontSize="13" color="#c8f07a">點地面：</UILabel>
+    <UIButton id="tool-ball" text="丟球" onClick="toolBall"/>
+    <UIButton id="tool-dig" text="挖坑" onClick="toolDig"/>
+    <UIButton id="tool-raise" text="堆土" onClick="toolRaise"/>
+  </UILayout>
+  <UIToggle id="showGrid" text="顯示尋路格子（紅色：擋住）"/>
+  <UILabel id="info" fontSize="13" color="#ffffff" width="380">載入中…</UILabel>
+  <UILabel id="foliage" fontSize="12" color="#ffffff" width="380"></UILabel>
+</UI>

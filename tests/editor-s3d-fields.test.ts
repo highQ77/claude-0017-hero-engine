@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { stickToTerrainCodec, terrainCodec } from '../src/terrain';
 import { evalNumber } from '../src/editors/s3d-editor/fields/number';
 import {
   defaultGeometry,
@@ -88,6 +89,8 @@ describe('3D 場景編輯器：欄位說明', () => {
       Brain: brainCodec,
       SteeringAgent: steeringAgentCodec,
       PathFollower: pathFollowerCodec,
+      Terrain: terrainCodec,
+      StickToTerrain: stickToTerrainCodec,
     } as const;
     for (const schema of SCHEMAS) {
       const codec = codecs[schema.name as keyof typeof codecs];

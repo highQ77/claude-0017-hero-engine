@@ -160,6 +160,7 @@ engine.use(new RenderPlugin({ shadows: true }));
 | `official-demo-009-web3d`         | 3D 網頁面板：iframe 網頁、HTML 表單放進 3D 場景 |
 | `official-demo-010-particles`     | 粒子特效：粒子編輯器做的特效檔放進場景（ParticleFx）、點地面產生爆炸 |
 | `official-demo-011-animodel`      | 3D 模型動畫：有骨架的 glb 片段、動畫編輯器的狀態機檔案（混合樹、上半身圖層）、腳步事件、行為樹控制動畫 |
+| `official-demo-012-terrain`       | 地形：地形編輯器做的島（四層貼圖、樹、松樹、草、石頭）、玩家貼著地面走、AI 用地形烘焙的尋路格子繞過陡坡與海、球沿著高度場碰撞體滾下山、遊戲中挖坑堆土 |
 | `hero-racing`                     | 賽車：程式生成賽道與車身（不用 3D 建模軟體）、HDR 天空反射、跟著車子的陰影、環境光遮蔽、電影感後製（暗角、顆粒、景深）、程式合成的音效（引擎換檔、輪胎尖叫、撞牆、倒數）、街機操控與甩尾、軟牆碰撞、3 輛 AI、計圈與名次 |
 | `hero-webos`                      | Hero WebOS：網頁桌面（毛玻璃視窗、工作列、開始選單、內建應用程式） |
 

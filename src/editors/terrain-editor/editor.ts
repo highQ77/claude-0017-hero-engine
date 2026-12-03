@@ -10,7 +10,7 @@
  */
 import { ChannelMap, Heightmap, applyHeightBrush, fillNoise, paintChannel, type HeightTool } from '../../terrain';
 import { decodePng } from '../../terrain/png';
-import { autoPaint, createTerrainData, fitHeightRange, heightmapFromPng } from '../../terrain/terrainData';
+import { autoPaint, createTerrainData, decodeR16, fitHeightRange, heightmapFromPng } from '../../terrain/terrainData';
 import { FOLIAGE_SHAPE_COLORS } from '../../terrain/foliage';
 import {
   MAX_TERRAIN_FOLIAGE,
@@ -1000,7 +1000,9 @@ async function importHeightmap(f: File): Promise<void> {
   if (!file || !data) return;
   let img: Awaited<ReturnType<typeof decodePng>>;
   try {
-    img = await decodePng(new Uint8Array(await f.arrayBuffer()));
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    // .r16、.raw：沒有檔頭的 16 位元高度圖（正方形）；其他當成 PNG
+    img = /\.(r16|raw)$/i.test(f.name) ? decodeR16(bytes) : await decodePng(bytes);
   } catch (e) {
     await showAlert(`讀取 ${f.name} 失敗：${(e as Error).message}`);
     return;

@@ -17,6 +17,7 @@
  *   --api-todo   列出所有沒有範例的 API（預設列 30 個）
  *   --run-api    另外用 Chrome 實際執行 API 參考的每個範例（很多，要幾十分鐘）
  *   --api-only   只檢查 API 參考（略過章節的範例）
+ *   --chapter=terrain,physics  只執行這些章節的 TypeScript 範例（搭配 --run；章節名稱是檔名去掉編號）
  *   --api-module=core,scene   只執行這些模組的 API 範例（搭配 --run-api）
  *   --api-name=UI2D,UIPanel   只執行這些 API 的範例（搭配 --run-api）
  *
@@ -265,7 +266,10 @@ async function runInBrowser(list) {
     };
 
     // TypeScript：在 runner.html 直接執行
-    const ts = process.argv.includes('--api-only') ? [] : list.filter((e) => e.lang === 'ts' && e.runnable);
+    const onlyChapters = process.argv.find((a) => a.startsWith('--chapter='))?.slice(10).split(',');
+    const ts = process.argv.includes('--api-only')
+      ? []
+      : list.filter((e) => e.lang === 'ts' && e.runnable && (!onlyChapters || onlyChapters.includes(e.chapter)));
     // --run-api：另外執行 API 參考的每個範例（只看輸出的範例等短一點）
     const api = process.argv.includes('--run-api')
       ? apiGuides().list.map((g, index) => ({

@@ -132,8 +132,8 @@
           <div class="row"><label>格點數</label><select id="resolution" title="高度圖每邊的格點數（改了會重新取樣）"></select></div>
           <div class="row"><label>高度</label><span id="heightInfo" class="hint" style="margin:0"></span></div>
           <div class="btns">
-            <button id="importBtn" title="匯入 16 位元灰階的 PNG 高度圖（World Machine、Gaea 等匯出的）">匯入高度圖</button>
-            <input id="importFile" type="file" accept="image/png" hidden />
+            <button id="importBtn" title="匯入高度圖：16 位元灰階的 PNG，或 r16（.r16、.raw：沒有檔頭的 16 位元、正方形；World Machine、Gaea、Unity 等匯出的）">匯入高度圖</button>
+            <input id="importFile" type="file" accept="image/png,.png,.r16,.raw" hidden />
           </div>
           <div class="row" style="margin-top:10px"><label>產生起伏</label><div class="pair"><input id="noiseHeight" type="number" min="0" step="1" title="最高的起伏（公尺）" /><input id="noiseScale" type="number" min="1" step="1" title="一個山丘大約多寬（公尺）" /><input id="noiseSeed" type="number" min="0" step="1" title="種子" /></div></div>
           <div class="btns"><button id="noiseBtn" title="整塊地形換成雜訊產生的起伏（可以復原）">產生</button><button id="flatBtn" title="整塊地形變成平地（可以復原）">變平</button></div>

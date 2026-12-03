@@ -80,6 +80,10 @@ export interface InspectorHooks {
   openAnim(src: string, id: string): void;
   /** 動畫狀態機目前的狀態與輸入的值（畫面上的物件；沒有時是 null） */
   animState(id: string): AnimStateView | null;
+  /** 用地形編輯器打開地形檔案（空字串：新增） */
+  openTerrain(src: string): void;
+  /** 地形的載入狀態（畫面上的物件；沒有時是 null） */
+  terrainState(id: string): { status: string; error: string | null } | null;
   /** 開始（傳函式）或結束（null）在畫面上點選位置 */
   pickPoints(onPoint: ((point: number[]) => void) | null): void;
   /** 畫面上的位置標記（AI 大腦的巡邏點等） */
@@ -360,6 +364,7 @@ export class Inspector {
       section = this.schemaSection(id, body, schema, data, change);
       if (name === 'Brain') section = this.brainSection(id, body, data, change, section);
       if (name === 'AnimationStateMachine') section = this.animSection(id, body, data, section);
+      if (name === 'Terrain') section = this.terrainSection(id, body, data, section);
     } else section = json();
     this.sections.push(section);
     return box;
@@ -555,6 +560,49 @@ export class Inspector {
         for (const r of rows) r.field.set(full[r.def.key] as never);
         applyWhen();
         return true;
+      },
+    };
+  }
+
+  /** 地形：在地形編輯器打開、載入狀態（錯誤時顯示原因） */
+  private terrainSection(id: string, body: HTMLElement, data: unknown, fields: Section): Section {
+    let given = (data ?? {}) as Json;
+    const tools = h('div', 'insp-actions');
+    const openBtn = h('button', 'small-btn');
+    openBtn.addEventListener('click', () => this.hooks.openTerrain(String(given.src ?? '')));
+    tools.append(openBtn);
+    const note = h('div', 'comp-note');
+    body.append(tools, note);
+    let last = '';
+    const update = () => {
+      const src = String(given.src ?? '');
+      openBtn.textContent = src ? '在地形編輯器打開' : '在地形編輯器新增…';
+      openBtn.title = src ? `打開 ${src}` : '打開地形編輯器新增一個地形，存檔後回來選檔案';
+      const s = src ? this.hooks.terrainState(id) : null;
+      const text = !src
+        ? '選一個地形檔案（素材面板的「地形」也可以直接拖到畫面上）。'
+        : s?.status === 'loading'
+          ? '載入中…'
+          : s?.status === 'error'
+            ? `載入失敗：${s.error ?? ''}`
+            : '';
+      const key = `${src}|${text}`;
+      if (key === last) return;
+      last = key;
+      note.textContent = text;
+      note.hidden = !text;
+    };
+    update();
+    const timer = setInterval(() => {
+      if (!body.isConnected) clearInterval(timer);
+      else update();
+    }, 300);
+    return {
+      name: fields.name,
+      update: (d) => {
+        given = (d ?? {}) as Json;
+        update();
+        return fields.update(d);
       },
     };
   }

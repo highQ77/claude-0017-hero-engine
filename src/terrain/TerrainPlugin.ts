@@ -3,7 +3,7 @@ import type { EcsPlugin, World } from '../ecs';
 import { HeightfieldKey } from '../scene/keys';
 import { registerSceneCodecs } from '../scene/SceneFile';
 import { TerrainKey } from './keys';
-import { TerrainController, terrainCodec } from './Terrain';
+import { StickToTerrain, TerrainController, stickToTerrain, stickToTerrainCodec, terrainCodec } from './Terrain';
 export { TerrainKey } from './keys';
 
 /** 套用地形載入結果的優先度（update 階段前面，和模型一樣） */
@@ -39,14 +39,24 @@ export class TerrainPlugin implements Plugin {
     ecs.world.setResource(TerrainKey, controller);
     // 物理的 heightfield 碰撞體用地形的高度
     ecs.world.setResource(HeightfieldKey, { heightfieldOf: (e) => controller.viewOf(e)?.data.heights ?? null });
-    this.offCodecs = registerSceneCodecs(ecs.world, [terrainCodec as never]);
+    this.offCodecs = registerSceneCodecs(ecs.world, [terrainCodec as never, stickToTerrainCodec as never]);
     ecs.addSystem({ name: 'terrain', priority: TERRAIN_PRIORITY, run: () => controller.update() });
+    // 貼著地面：在移動（AI、腳本）之後
+    const world = ecs.world;
+    ecs.addSystem({
+      name: 'terrain-stick',
+      phase: 'lateUpdate',
+      run: () => {
+        if (world.query([StickToTerrain]).entities.length) stickToTerrain(world);
+      },
+    });
   }
 
   uninstall(): void {
     this.offCodecs();
     this.offCodecs = () => {};
     this.ecs?.removeSystem('terrain');
+    this.ecs?.removeSystem('terrain-stick');
     this._controller?.dispose();
     if (this.world?.getResource(TerrainKey) === this._controller) this.world?.removeResource(TerrainKey);
     this.world?.removeResource(HeightfieldKey);

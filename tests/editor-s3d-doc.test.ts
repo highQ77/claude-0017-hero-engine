@@ -235,4 +235,24 @@ describe('3D 場景編輯器：尋路格子', () => {
     expect(navGridStats(bakeFromBoxes(base, [floor, crate]))).toEqual({ cols: 4, rows: 4, blocked: 1 });
     expect(navGridStats(bakeFromBoxes(base, [floor, crate], { margin: 0.8 })).blocked).toBe(9);
   });
+
+  test('從碰撞體與地形產生：高度從地形算起，太陡的地方擋住，地形外面照常', async () => {
+    const THREE = await import('three');
+    const { bakeFromBoxes, decodeWalkable } = await import('../src/editors/s3d-editor/navgrid');
+    const base = { min: [0, 0] as [number, number], max: [6, 2] as [number, number], cellSize: 1 };
+    // 地形在 x < 5：x < 2 是 10 公尺高的平台，2～3 是 60° 的斜坡，3～5 又是平的；x ≥ 5 沒有地形
+    const groundAt = (x: number, _z: number) =>
+      x >= 5 ? Number.NaN : 10 + Math.min(Math.max(x - 2, 0), 1) * Math.tan(Math.PI / 3);
+    // 平台上的箱子（10～11 公尺）擋住；地面上的箱子（0～1 公尺）在平台底下，不算
+    const onTop = new THREE.Box3(new THREE.Vector3(0, 10, 0), new THREE.Vector3(1, 11, 1));
+    const below = new THREE.Box3(new THREE.Vector3(0, 0, 1), new THREE.Vector3(1, 1, 2));
+    const file = bakeFromBoxes(base, [onTop, below], { groundAt, maxSlope: 35, margin: 0.2 });
+    const w = decodeWalkable(file.walkable!, 12);
+    const at = (c: number, r: number) => w[r * 6 + c];
+    expect(at(0, 0)).toBe(0); // 平台上的箱子
+    expect(at(0, 1)).toBe(1); // 平台底下的箱子不算
+    expect(at(2, 0)).toBe(0); // 斜坡
+    expect(at(3, 1)).toBe(1); // 坡頂後面平的（邊上算出來的坡度也不陡）
+    expect(at(5, 0)).toBe(1); // 地形外面
+  });
 });

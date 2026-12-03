@@ -20,7 +20,7 @@ import type { Entity, World } from '../ecs';
 import { defineComponent } from '../ecs/Component';
 import { SceneObject } from '../render/components';
 import { RenderKey } from '../render/keys';
-import { Transform } from '../scene';
+import { Parent, Transform } from '../scene';
 import { type ComponentCodec, plainCodec } from '../scene/SceneFile';
 import {
   createFoliageMeshes,
@@ -237,6 +237,11 @@ export class TerrainController {
     for (const apply of this.results.splice(0)) apply();
     this.world.query([Terrain]).each((e, t) => {
       const tr = this.tracked.get(e);
+      // 欄位被整個換掉（例如場景編輯器改了陰影）：data、status 回到預設，換回已經建立好的
+      if (tr?.view && tr.src === t.src && t.data === null && t.status === 'idle') {
+        t.data = tr.data;
+        t.status = 'ready';
+      }
       if (!tr || tr.src !== t.src || (!t.src && t.data !== tr.data)) {
         if (tr) this.stop(e, false);
         this.start(e, t);
@@ -648,4 +653,56 @@ export function terrainNormalAt(world: World, e: Entity, x: number, z: number, o
   // 法線用反轉置矩陣換到世界座標（縮放不一樣時方向才對）
   out.set(_n[0], _n[1], _n[2]).transformDirection(_inv.transpose());
   return true;
+}
+
+// ───────── 貼著地面 ─────────
+
+/** StickToTerrain 元件的資料 */
+export interface StickToTerrainData {
+  /** 離地面的高度（公尺；例如膠囊的中心在半身高） */
+  offset: number;
+  /** 啟用 */
+  enabled: boolean;
+}
+
+/**
+ * 貼著地形：每幀把實體的高度設成腳下地形的高度（加上 offset）。
+ * 給沒有物理的角色、AI（轉向移動只在水平面上動）用；有動態剛體的角色由碰撞體處理，不需要。
+ * 實體要沒有父節點；腳下沒有地形時不動。
+ */
+export const StickToTerrain = defineComponent<StickToTerrainData>('StickToTerrain', () => ({
+  offset: 0,
+  enabled: true,
+}));
+
+/** StickToTerrain 的場景檔存讀規則 */
+export const stickToTerrainCodec: ComponentCodec<StickToTerrainData> = plainCodec(StickToTerrain);
+
+/**
+ * 世界座標 (x, z) 底下的地形高度：所有地形裡最高的那個（沒有地形時 NaN）
+ * @param world ECS 世界
+ * @param x 世界座標的 x
+ * @param z 世界座標的 z
+ * @example
+ * const y = terrainGroundAt(world, player.x, player.z);
+ */
+export function terrainGroundAt(world: World, x: number, z: number): number {
+  let best = Number.NaN;
+  world.query([Terrain]).each((e) => {
+    const h = terrainHeightAt(world, e, x, z);
+    if (Number.isFinite(h) && !(h <= best)) best = h;
+  });
+  return best;
+}
+
+/**
+ * 每幀讓有 StickToTerrain 的實體貼著地面（TerrainPlugin 在 lateUpdate 呼叫）
+ * @param world ECS 世界
+ */
+export function stickToTerrain(world: World): void {
+  world.query([StickToTerrain, Transform]).each((e, s, t) => {
+    if (!s.enabled || world.has(e, Parent)) return;
+    const h = terrainGroundAt(world, t.position.x, t.position.z);
+    if (Number.isFinite(h)) t.position.y = h + s.offset;
+  });
 }

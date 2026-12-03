@@ -2,7 +2,8 @@
  * 素材面板：列出預製物件（public/prefabs）、模型與貼圖（public 底下）。
  * 拖到畫面上：模型、預製物件放在滑鼠下的位置；貼圖放到滑鼠下的物件材質上；音效加在滑鼠下的物件上
  * （空白處則新增一個音效物件）；節點圖（public/shaders/*.shader.json）拖到物件上當材質；
- * 粒子特效（public/particles/*.particle.json）放在滑鼠下的位置（拖到物件上時加在那個物件上）。
+ * 粒子特效（public/particles/*.particle.json）放在滑鼠下的位置（拖到物件上時加在那個物件上）；
+ * 地形（public/terrain/*.terrain.json）新增一個地形物件（雙擊用地形編輯器打開）。
  * 雙擊：打開預覽小視窗（assetPreview.ts），視窗裡的按鈕放在畫面中央（貼圖、音效、節點圖用選取的物件）。
  */
 import { h } from './fields';
@@ -17,7 +18,8 @@ export type AssetKind =
   | 'particle'
   | 'behavior'
   | 'anim'
-  | 'animev';
+  | 'animev'
+  | 'terrain';
 
 /** 拖曳時放在 dataTransfer 裡的資料型別 */
 export const ASSET_MIME = 'application/x-s3d-asset';
@@ -36,6 +38,9 @@ const PARTICLE = /\.particle\.json$/i;
 const BEHAVIOR = /\.bt\.json$/i;
 const ANIM = /\.animsm\.json$/i;
 const ANIMEV = /\.animev\.json$/i;
+const TERRAIN = /\.terrain\.json$/i;
+/** 地形旁邊的圖（高度圖、貼圖混合、植被密度）不是貼圖 */
+const TERRAIN_IMAGE = /\.(height|splat|foliage)\.png$/i;
 const GROUPS: [AssetKind, string, string][] = [
   ['prefab', '預製物件', '📦'],
   ['model', '模型', '▲'],
@@ -46,6 +51,7 @@ const GROUPS: [AssetKind, string, string][] = [
   ['behavior', '行為樹（AI）', '🧠'],
   ['anim', '動畫狀態機', '🏃'],
   ['animev', '動畫事件', '⏱'],
+  ['terrain', '地形', '⛰'],
 ];
 
 export class AssetPanel {
@@ -65,13 +71,16 @@ export class AssetPanel {
       this.items = [
         ...prefabs.map((f): AssetRef => ({ kind: 'prefab', path: `${FOLDER.prefab}/${f.name}` })),
         ...assets.filter((a) => MODEL.test(a.path)).map((a): AssetRef => ({ kind: 'model', path: a.path })),
-        ...assets.filter((a) => TEXTURE.test(a.path)).map((a): AssetRef => ({ kind: 'texture', path: a.path })),
+        ...assets
+          .filter((a) => TEXTURE.test(a.path) && !TERRAIN_IMAGE.test(a.path))
+          .map((a): AssetRef => ({ kind: 'texture', path: a.path })),
         ...assets.filter((a) => AUDIO.test(a.path)).map((a): AssetRef => ({ kind: 'audio', path: a.path })),
         ...assets.filter((a) => SHADER.test(a.path)).map((a): AssetRef => ({ kind: 'shader', path: a.path })),
         ...assets.filter((a) => PARTICLE.test(a.path)).map((a): AssetRef => ({ kind: 'particle', path: a.path })),
         ...assets.filter((a) => BEHAVIOR.test(a.path)).map((a): AssetRef => ({ kind: 'behavior', path: a.path })),
         ...assets.filter((a) => ANIM.test(a.path)).map((a): AssetRef => ({ kind: 'anim', path: a.path })),
         ...assets.filter((a) => ANIMEV.test(a.path)).map((a): AssetRef => ({ kind: 'animev', path: a.path })),
+        ...assets.filter((a) => TERRAIN.test(a.path)).map((a): AssetRef => ({ kind: 'terrain', path: a.path })),
       ];
     } catch (error) {
       this.el.innerHTML = '';
@@ -115,7 +124,9 @@ export class AssetPanel {
                       ? `${item.path}\n拖到有模型的物件上：讓它用這個動畫狀態機（沒有動畫元件時一起加上）；雙擊用動畫編輯器打開`
                       : kind === 'animev'
                         ? `${item.path}\n拖到有模型的物件上：播到標記的時間點時發出動畫事件（沒有動畫元件時一起加上）；雙擊用動畫編輯器打開`
-                        : `${item.path}\n拖到畫面上放置；雙擊預覽`;
+                        : kind === 'terrain'
+                          ? `${item.path}\n拖到畫面上：新增一個地形物件（放在原點）；雙擊用地形編輯器打開`
+                          : `${item.path}\n拖到畫面上放置；雙擊預覽`;
         if (kind === 'texture') {
           const img = h('img', 'asset-thumb');
           img.src = item.path;

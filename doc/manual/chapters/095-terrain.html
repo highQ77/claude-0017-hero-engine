@@ -1,0 +1,103 @@
+<!-- group: 遊戲邏輯 -->
+<h1>地形</h1>
+<p class="lead">地形是一塊有高度的格子：山丘、山谷、平原。用<a href="#/terrain-editor">地形編輯器</a>畫好存成 <code>public/terrain/名稱.terrain.json</code>（旁邊是高度圖、貼圖混合、植被密度的 PNG），遊戲裡加上 <code>Terrain</code> 元件就會建立網格、依權重混合好幾層貼圖、散佈樹和草；有物理時自動有碰撞體，角色站得住、球滾得下來。比起用 3D 軟體做好的地形模型，地形檔案可以邊玩邊修、查任何位置的高度與坡度、讓 AI 避開太陡的地方。</p>
+
+<div class="tip">完整的範例在 <code>projects/official-demo-012-terrain</code>：一座島（沙灘、草地、岩石、山頂的雪，樹林、草、石頭），玩家貼著地面走、太陡的地方上不去，三隻狐狸用從地形烘焙的尋路格子跟著玩家，點地面丟球（沿著山坡滾）、挖坑、堆土（網格、碰撞體、植被、尋路格子一起更新）。</div>
+
+<h2>安裝</h2>
+<p><code>TerrainPlugin</code> 放在 <code>engine.ts</code> 的 <code>RenderPlugin</code>（與 <code>AssetPlugin</code>）之後：</p>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="engine.ts">
+import { TerrainPlugin } from '@engine/terrain';
+
+/** 地形：Terrain 元件、高度查詢、植被（有物理時自動有碰撞體） */
+export const terrainPlugin = use(new TerrainPlugin());
+</script>
+
+<h2>放一塊地形</h2>
+<p>場景檔：</p>
+<pre><code>&lt;Entity id="ground"&gt;
+  &lt;Transform/&gt;
+  &lt;Terrain src="terrain/island.terrain.json" castShadow="true"/&gt;
+&lt;/Entity&gt;</code></pre>
+<p>或在程式裡 <code>world.spawn(Transform, Terrain.with({ src: 'terrain/island.terrain.json' }))</code>。地形的中心在實體的位置，可以移動、繞上方向旋轉、縮放（不要繞 x、z 軸傾斜）。<code>Terrain</code> 的欄位：</p>
+<table>
+  <tr><th>欄位</th><th>說明</th></tr>
+  <tr><td><code>src</code></td><td>地形檔案的網址；改了就換地形。開發時在地形編輯器存檔，執行中的遊戲自動換上新的內容</td></tr>
+  <tr><td><code>castShadow</code>、<code>receiveShadow</code></td><td>投射、接收陰影（預設只接收；山擋住光時才需要投射）</td></tr>
+  <tr><td><code>collider</code></td><td>有 <code>PhysicsPlugin</code> 時自動加上高度場的碰撞體（預設 <code>true</code>）</td></tr>
+  <tr><td><code>status</code>、<code>error</code>、<code>data</code></td><td>系統填寫：載入狀態（<code>loading</code>、<code>ready</code>、<code>error</code>）、錯誤、地形資料（高度圖、貼圖混合、植被密度）</td></tr>
+</table>
+
+<h2>範例：山丘、樹、會滾下山的球</h2>
+<p>手冊附的 <code>terrain/hills.terrain.json</code>：80 × 80 公尺，四層貼圖依高度、坡度自動上色，有樹、松樹、草、石頭。點畫面從那裡丟一顆球（物理的高度場碰撞體讓它沿著山坡滾）；黃色的小人用 <code>StickToTerrain</code> 貼著地面繞圈走。</p>
+<script type="text/plain" class="example" data-lang="ts" data-title="地形範例" data-height="420">
+import { Vector3 } from '@engine/math';
+import { Transform } from '@engine/scene';
+import { OrbitControl, spawn } from '@engine/render';
+import { Collider, RigidBody } from '@engine/physics';
+import { StickToTerrain, Terrain, terrain } from '@engine/terrain';
+import { engine, input, render, world } from './engine';
+
+const ground = world.spawn(Transform, Terrain.with({ src: 'terrain/hills.terrain.json', castShadow: true }));
+spawn.light(world, { kind: 'hemisphere', color: 0xd6ebff, groundColor: 0x4d6b3a, intensity: 0.8 });
+spawn.light(world, { intensity: 2.5, castShadow: true, shadowArea: 60, position: [30, 50, 20], target: [0, 0, 0] });
+const cam = spawn.camera(world, { position: [0, 35, 55], target: [0, 5, 0] });
+world.add(cam, OrbitControl, { target: new Vector3(0, 5, 0), maxDistance: 160 });
+
+// 貼著地面走的小人（沒有物理：每幀把高度設成地面）
+const walker = spawn.mesh(world, { geometry: { capsule: [0.4, 0.8] }, material: '#ffcc33', castShadow: true });
+world.add(walker, StickToTerrain, { offset: 0.8 });
+
+// 點畫面：在那裡的上方丟一顆球；小人繞圈走
+engine.on('update', () => {
+  const t = engine.time.elapsed * 0.25;
+  const p = world.require(walker, Transform).position;
+  p.x = Math.cos(t) * 18;
+  p.z = Math.sin(t) * 18;
+  if (!input.mouse.wasPressed('Left')) return;
+  const hit = render.pick(input.pointer.ndcX, input.pointer.ndcY);
+  if (!hit) return;
+  const ball = spawn.mesh(world, {
+    geometry: { sphere: 0.6 },
+    material: '#ff7744',
+    castShadow: true,
+    position: [hit.point.x, hit.point.y + 6, hit.point.z],
+  });
+  world.add(ball, RigidBody, { angularDamping: 0.2 });
+  world.add(ball, Collider, { shape: 'sphere', radius: 0.6, friction: 0.6 });
+  engine.timers.after(12, () => world.destroy(ball));
+});
+engine.timers.after(1.5, () => console.log('中心的高度：', terrain.heightAt(world, ground, 0, 0).toFixed(2), '公尺'));
+engine.start();
+</script>
+
+<h2>查高度、法線、坡度</h2>
+<p>用世界座標查（地形移動、旋轉過也對）；不在地形上或還沒載入時是 <code>NaN</code>：</p>
+<ul>
+  <li><code>terrain.heightAt(world, 地形, x, z)</code>：那一點的地面高度。把角色、道具、特效放在地面上。</li>
+  <li><code>terrain.groundAt(world, x, z)</code>：所有地形裡最高的地面（不用知道是哪個地形實體）。</li>
+  <li><code>terrain.normalAt(world, 地形, x, z, out)</code>：地面的法線（朝上的方向）。讓車子、箱子順著坡面傾斜。坡度是 <code>Math.acos(out.y)</code>。</li>
+</ul>
+
+<h2>角色、碰撞、尋路</h2>
+<ul>
+  <li><b>有物理的角色</b>（動態剛體＋碰撞體）：直接站在地形的碰撞體上，什麼都不用做。地形的高度改了（編輯器存檔、程式改高度後 <code>refresh</code>），碰撞體自動重建。</li>
+  <li><b>沒有物理的角色、AI</b>：加上 <code>StickToTerrain</code>（<code>offset</code> 是離地高度，例如膠囊的中心在半身高），每幀貼著腳下的地面。AI 的轉向移動只在水平面上，在地形上要加這個。3D 場景編輯器把行為樹拖到有地形的場景時會自動加上。</li>
+  <li><b>尋路格子</b>：3D 場景編輯器的「從碰撞體與地形產生」會把太陡（超過 35°）的地方標成擋住，碰撞體的高度從地形算起。程式裡用 <code>grid.bakeFromHeights((x, z) =&gt; terrain.heightAt(world, 地形, x, z), { maxSlope: 30, minHeight: 0.5 })</code>：太陡、太低（水面下）的格子擋住，找到的路徑點貼著地面。</li>
+</ul>
+
+<h2>植被</h2>
+<p>每塊地形最多 4 種植被（樹、草、石頭…），在地形編輯器畫上密度。位置由密度圖與種子決定（同一張圖、同一個種子結果一樣），坡度、高度範圍以外不長。內建低多邊形的 <code>tree</code>、<code>pine</code>、<code>bush</code>、<code>grass</code>、<code>rock</code>，也可以用專案的 glb 模型。植被用 instancing 畫，地形切成 32 公尺的區塊：看不到的區塊不畫，設了「顯示距離」的（草）遠處的區塊隱藏。勾「碰撞」的種類在有物理時每一棵都有固定的碰撞體（樹幹、石頭）。</p>
+<p>遊戲想知道樹在哪裡（撿樹枝、砍樹）時用 <code>scatterFoliage</code>：回傳每一棵的矩陣（地形的區域座標），和畫面上的位置一樣。</p>
+
+<h2>用程式產生、修改地形</h2>
+<p>不用檔案也可以：<code>createTerrainData(file, 解析度)</code> 建立平地，<code>fillNoise</code> 產生起伏，<code>terrain.autoPaint</code> 依高度、坡度上色，再給 <code>Terrain.with({ data })</code>。遊戲中也可以改高度（爆炸的坑、挖地）：用 <code>applyHeightBrush</code>（升高、降低、平滑、整平、雜訊）改 <code>data.heights</code>，再呼叫 <code>terrainPlugin.controller.refresh(地形, 改到的範圍)</code>；改了植被密度呼叫 <code>refreshFoliage</code>。這些都是地形編輯器用的同一份程式，詳細用法見 API 參考的 terrain 模組。</p>
+
+<h2>檔案</h2>
+<ul>
+  <li><code>名稱.terrain.json</code>：大小（公尺）、高度範圍、貼圖層（名稱、顏色、貼圖、重複次數）、自動上色的規則、植被種類。</li>
+  <li><code>名稱.height.png</code>：16 位元灰階的高度圖（0 和 65535 對應 JSON 裡的高度範圍）。World Machine、Gaea 這類軟體匯出的高度圖（PNG 或 r16）可以在地形編輯器匯入；程式裡讀 r16 用 <code>decodeR16</code>。</li>
+  <li><code>名稱.splat.png</code>：貼圖混合，RGBA 各是一層的比例（只有一層貼圖時沒有這個檔）。</li>
+  <li><code>名稱.foliage.png</code>：植被密度，RGBA 各是一種植被（沒有植被時沒有這個檔）。</li>
+</ul>
+<p>這些檔案都在 <code>public/</code> 裡，會照常發佈；遊戲執行時才建立網格與材質，不需要另外的工具。</p>

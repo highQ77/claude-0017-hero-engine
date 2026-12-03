@@ -20,6 +20,10 @@ export interface SettingsHooks {
   setPaintMode(on: boolean): void;
   /** 所有碰撞體的世界範圍（從碰撞體產生用） */
   colliderBoxes(): THREE.Box3[];
+  /** 世界座標 (x, z) 底下的地形高度（沒有地形時 NaN） */
+  groundAt(x: number, z: number): number;
+  /** 場景裡有沒有地形 */
+  hasTerrain(): boolean;
   /** 顯示訊息 */
   status(message: string, kind?: 'info' | 'warn' | 'error'): void;
   /** public/ui 裡所有的介面檔（遊戲裡的網址） */
@@ -402,12 +406,16 @@ export class SettingsPanel {
       this.signature = '';
       this.render();
     });
-    const bake = h('button', 'small-btn', '從碰撞體產生');
-    bake.title = '碰撞體擋住的地方（地板除外，高度 1.8 以內）標成擋住，會取代目前畫的內容';
+    const terrain = this.hooks.hasTerrain();
+    const bake = h('button', 'small-btn', terrain ? '從碰撞體與地形產生' : '從碰撞體產生');
+    bake.title = terrain
+      ? '碰撞體擋住的地方（從地面算起高度 1.8 以內）與地形太陡（超過 35°）的地方標成擋住，會取代目前畫的內容'
+      : '碰撞體擋住的地方（地板除外，高度 1.8 以內）標成擋住，會取代目前畫的內容';
     bake.addEventListener('click', () => {
       const boxes = this.hooks.colliderBoxes();
-      this.set('navGrid', bakeFromBoxes(current(), boxes), true, 'bake');
-      this.hooks.status(`依 ${boxes.length} 個碰撞體產生了尋路格子`);
+      const groundAt = terrain ? (x: number, z: number) => this.hooks.groundAt(x, z) : undefined;
+      this.set('navGrid', bakeFromBoxes(current(), boxes, { groundAt }), true, 'bake');
+      this.hooks.status(`依 ${boxes.length} 個碰撞體${terrain ? '與地形的坡度' : ''}產生了尋路格子`);
     });
     const clear = h('button', 'small-btn', '全部可走');
     clear.addEventListener('click', () => this.set('navGrid', clearCells(current()), true, 'clear'));

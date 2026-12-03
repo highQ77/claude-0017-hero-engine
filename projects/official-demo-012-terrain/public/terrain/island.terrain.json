@@ -1,0 +1,126 @@
+{
+  "format": "hero-terrain",
+  "version": 1,
+  "size": [
+    160,
+    160
+  ],
+  "height": [
+    -8,
+    30
+  ],
+  "layers": [
+    {
+      "name": "沙灘",
+      "color": "#d2bd86",
+      "tile": 30
+    },
+    {
+      "name": "草地",
+      "color": "#5d8a34",
+      "tile": 40
+    },
+    {
+      "name": "岩石",
+      "color": "#7a746a",
+      "tile": 24
+    },
+    {
+      "name": "雪",
+      "color": "#f2f4f8",
+      "tile": 16
+    }
+  ],
+  "autoPaint": [
+    {
+      "layer": 1,
+      "height": [
+        1.6,
+        99
+      ],
+      "blend": 1
+    },
+    {
+      "layer": 2,
+      "slope": [
+        30,
+        90
+      ],
+      "blend": 8
+    },
+    {
+      "layer": 3,
+      "height": [
+        19,
+        99
+      ],
+      "blend": 2.5
+    }
+  ],
+  "foliage": [
+    {
+      "name": "樹",
+      "density": 6,
+      "scale": [
+        0.9,
+        1.4
+      ],
+      "align": 0,
+      "maxSlope": 26,
+      "seed": 11,
+      "shape": "tree",
+      "collider": true,
+      "height": [
+        2,
+        13
+      ]
+    },
+    {
+      "name": "松樹",
+      "density": 6,
+      "scale": [
+        0.9,
+        1.5
+      ],
+      "align": 0,
+      "maxSlope": 34,
+      "seed": 12,
+      "shape": "pine",
+      "collider": true,
+      "height": [
+        7,
+        19
+      ]
+    },
+    {
+      "name": "草",
+      "density": 110,
+      "scale": [
+        0.7,
+        1.3
+      ],
+      "align": 1,
+      "maxSlope": 30,
+      "seed": 13,
+      "shape": "grass",
+      "height": [
+        1.8,
+        15
+      ],
+      "distance": 70
+    },
+    {
+      "name": "石頭",
+      "density": 1.6,
+      "scale": [
+        0.5,
+        1.8
+      ],
+      "align": 0.7,
+      "maxSlope": 60,
+      "seed": 14,
+      "shape": "rock",
+      "collider": true
+    }
+  ]
+}

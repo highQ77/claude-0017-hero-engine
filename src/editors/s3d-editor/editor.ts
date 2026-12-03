@@ -18,6 +18,7 @@
  */
 import { Model } from '../../assets';
 import { AnimationStateMachine } from '../../animation';
+import { Terrain } from '../../terrain';
 import * as THREE from 'three';
 import { Collider, type ColliderShape } from '../../physics';
 import {
@@ -183,8 +184,21 @@ const assets = new AssetPanel($('assets'), (asset) =>
     ? openBehavior(asset.path)
     : asset.kind === 'anim' || asset.kind === 'animev'
       ? openAnimEditor(asset.path)
-      : assetPreview.open(asset),
+      : asset.kind === 'terrain'
+        ? openTerrainEditor(asset.path)
+        : assetPreview.open(asset),
 );
+
+/** 用地形編輯器打開地形檔案（terrain/island.terrain.json；空字串：打開編輯器新增一個） */
+function openTerrainEditor(url: string): void {
+  let q = '';
+  if (url.trim()) {
+    const m = /^\/?terrain\/([^/]+)\.terrain\.json$/.exec(url.trim());
+    if (!m) return showStatus('地形編輯器只能打開 public/terrain/ 裡的 .terrain.json', 'warn');
+    q = `?file=${encodeURIComponent(m[1])}`;
+  }
+  window.open(`/terrain-editor.html${q}`, 'hero-terrain-editor');
+}
 
 /** 用行為樹編輯器打開行為樹檔案（ai/guard.bt.json） */
 function openBehavior(url: string): void {
@@ -234,6 +248,8 @@ const settingsPanel = new SettingsPanel($('props'), doc, {
     if (on) showStatus('畫尋路格子：左鍵拖曳畫擋住的地方，按住 Shift 擦掉；右鍵拖曳平移攝影機', 'info', 6000);
   },
   colliderBoxes: () => viewport.colliderBoxes(),
+  groundAt: (x, z) => viewport.groundAt(x, z),
+  hasTerrain: () => viewport.world.query([Terrain]).entities.length > 0,
   status: (m, kind) => showStatus(m, kind),
   uiFiles: () => listUIFiles(),
   openUI: (url) => openUIEditor(url),
@@ -249,6 +265,7 @@ const inspector = new Inspector($('props'), doc, {
     if (kind === 'behaviors') return assets.paths('behavior');
     if (kind === 'anims') return assets.paths('anim');
     if (kind === 'animevs') return assets.paths('animev');
+    if (kind === 'terrains') return assets.paths('terrain');
     const e = viewport.sync.entityOf(id);
     return (e !== undefined ? viewport.world.get(e, Model)?.animations : undefined)?.map((c) => c.name) ?? [];
   },
@@ -276,6 +293,12 @@ const inspector = new Inspector($('props'), doc, {
   behaviorFile: (src) => behaviorFile(src),
   openBehavior: (src) => openBehavior(src),
   openAnim: (src, id) => openAnimEditor(src, id),
+  openTerrain: (src) => openTerrainEditor(src),
+  terrainState: (id) => {
+    const e = viewport.sync.entityOf(id);
+    const t = e !== undefined ? viewport.world.get(e, Terrain) : undefined;
+    return t ? { status: t.status, error: t.error?.message ?? null } : null;
+  },
   animState: (id) => {
     const e = viewport.sync.entityOf(id);
     const sm = e !== undefined ? viewport.world.get(e, AnimationStateMachine) : undefined;
@@ -695,6 +718,8 @@ function placeAsset(asset: AssetRef, at: { point: number[]; id: string | null } 
           Brain: { src: asset.path },
           SteeringAgent: { maxSpeed: 2.5 },
           PathFollower: {},
+          // 場景裡有地形：轉向移動只在水平面上，貼著地面走
+          ...(viewport.world.query([Terrain]).entities.length ? { StickToTerrain: { offset: 0.6 } } : {}),
         },
       });
   } else if (asset.kind === 'anim') {
@@ -711,6 +736,10 @@ function placeAsset(asset: AssetRef, at: { point: number[]; id: string | null } 
       });
     });
     select(hit);
+  } else if (asset.kind === 'terrain') {
+    // 新增一個地形物件，放在原點（地形的中心在物件的位置；之後可以移動）
+    const name = baseName(asset.path).replace(/\.terrain$/, '');
+    addEntity('地形', { id: name, name, components: { Transform: {}, Terrain: { src: asset.path } } });
   } else if (asset.kind === 'animev') {
     // 拖到有模型的物件上：動畫元件用這個事件檔案（沒有動畫元件時加上）
     const hit = at ? at.id : primary();
