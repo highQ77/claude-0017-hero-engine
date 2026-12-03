@@ -3,7 +3,7 @@
 <p class="lead">行為樹編輯器是開發時使用的網頁工具，用來做 AI 的行為（守衛巡邏、看到玩家就追、膽小的動物逃跑…）：把節點排成一棵樹，旁邊的預覽用引擎本身（<code>AIPlugin</code> 的找路與轉向移動）實際執行，每個節點依這一次的結果亮起來。每棵樹存成 <code>public/ai/名稱.bt.json</code>，遊戲用 <code>loadBehaviorTree</code> 載入，或在場景檔寫 <code>&lt;Brain src="…"/&gt;</code>。它只在 <code>node hero dev</code> 時提供。</p>
 
 <h2>開啟</h2>
-<p>執行 <code>node hero dev</code> 後打開 <code>/bt-editor.html</code>，或按任何一個編輯器頁首切換列的「AI」。網址加上 <code>?file=名稱</code> 會直接開啟那棵樹。</p>
+<p>執行 <code>node hero dev</code> 後打開 <code>/bt-editor.html</code>，或在任何一個編輯器頁首按「工具」，選「AI」。網址加上 <code>?file=名稱</code> 會直接開啟那棵樹。</p>
 
 <h2>畫面配置</h2>
 <ul>

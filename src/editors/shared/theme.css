@@ -4,7 +4,7 @@
  * 在頁面自己的 <style> 之前：各編輯器只寫自己特有的部分，需要時可以覆蓋這裡。
  *
  * 色票：深色中性底 + yellowgreen 強調色。元件：按鈕、輸入框、下拉選單、分段按鈕、面板標題、分頁、
- * 檔名標籤、快速鍵、捲軸，以及頁首的標誌與編輯器切換列。
+ * 檔名標籤、快速鍵、捲軸，以及頁首的標誌與「工具」按鈕、視窗。
  */
 
 /* ───────── 色票 ───────── */
@@ -181,37 +181,270 @@ header h1 {
   white-space: nowrap;
 }
 
-/* 編輯器切換列：UI／3D 場景／著色器（目前的編輯器亮起來） */
+/* ───────── 工具：頁首的「工具」按鈕與毛玻璃視窗（shared/toolLauncher.ts，工具清單在 shared/tools.ts） ───────── */
 .editor-nav {
-  display: inline-flex;
-  gap: 2px;
-  padding: 2px;
+  display: flex;
   flex: none;
-  background: var(--field);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
 }
-.editor-nav a {
-  padding: 3px 10px;
-  border-radius: var(--radius-sm);
+.tl-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px 0 9px;
+  font-weight: 600;
+}
+.tl-button-icon {
+  width: 15px;
+  height: 15px;
+  fill: currentColor;
+  stroke: none;
+  opacity: 0.85;
+}
+.tl-button[aria-expanded="true"] {
+  background: var(--raise-hi);
+  border-color: var(--accent-a40);
+  color: var(--accent-hi);
+}
+/* 背景：只變暗一點，不模糊（模糊交給視窗本身） */
+.tl-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  background: rgba(6, 8, 5, 0.32);
+  animation: dlg-fade 0.14s var(--ease);
+}
+.tl-window {
+  position: fixed;
+  z-index: 901;
+  top: max(56px, 9vh);
+  left: 50%;
+  translate: -50% 0;
+  width: min(640px, calc(100vw - 32px));
+  max-height: calc(100vh - max(56px, 9vh) - 24px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  background: linear-gradient(180deg, rgba(48, 55, 44, 0.62), rgba(26, 30, 24, 0.66));
+  backdrop-filter: blur(28px) saturate(170%);
+  -webkit-backdrop-filter: blur(28px) saturate(170%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow:
+    0 30px 80px rgba(0, 0, 0, 0.55),
+    0 2px 8px rgba(0, 0, 0, 0.3),
+    0 1px 0 rgba(255, 255, 255, 0.08) inset;
+  overflow: hidden;
+  animation: tl-in 0.2s var(--ease);
+}
+.tl-backdrop.closing,
+.tl-window.closing {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.13s var(--ease);
+}
+.tl-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 14px 14px 4px 20px;
+}
+.tl-title {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.tl-sub {
+  flex: 1;
   color: var(--muted);
+  font-size: 12px;
+}
+.tl-close {
+  align-self: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.06);
+  border-color: transparent;
+}
+.tl-close:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+.tl-close-icon {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+.tl-body {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  padding: 10px 14px 16px;
+  overflow-y: auto;
+}
+.tl-cat {
+  padding: 10px 6px 8px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+.tl-cat-name {
+  margin: 0 0 6px 8px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.tl-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+}
+/* 一個工具：App 圖示＋名稱 */
+.tl-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 4px 7px;
+  border-radius: 12px;
+  color: var(--text2);
   text-decoration: none;
+  outline: none;
+  transition: background 0.15s var(--ease);
+}
+.tl-tile:hover,
+.tl-tile:focus-visible {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text);
+}
+.tl-tile:focus-visible .tl-icon {
+  box-shadow:
+    0 0 0 2px var(--bg),
+    0 0 0 4px var(--accent),
+    0 6px 16px rgba(0, 0, 0, 0.35);
+}
+.tl-icon {
+  position: relative;
+  width: 54px;
+  height: 54px;
+  border-radius: 14px; /* App 圖示的圓角（約 26%） */
+  display: grid;
+  place-items: center;
+  background: linear-gradient(160deg, var(--c1), var(--c2));
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.35) inset,
+    0 -1px 0 rgba(0, 0, 0, 0.18) inset,
+    0 6px 16px rgba(0, 0, 0, 0.35);
+  transition:
+    transform 0.18s var(--ease),
+    box-shadow 0.18s var(--ease);
+}
+/* 上半部的光澤 */
+.tl-icon::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0) 52%);
+  pointer-events: none;
+}
+.tl-tile:hover .tl-icon {
+  transform: translateY(-2px) scale(1.04);
+}
+.tl-tile:active .tl-icon {
+  transform: scale(0.96);
+}
+.tl-glyph {
+  width: 28px;
+  height: 28px;
+  fill: none;
+  stroke: #fff;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.28));
+}
+.tl-name {
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
-  transition:
-    background 0.15s var(--ease),
-    color 0.15s var(--ease);
 }
-.editor-nav a:hover {
-  background: var(--raise);
+/* 目前的頁面：名稱下面一個亮點 */
+.tl-tile.current {
+  color: var(--accent-hi);
+}
+.tl-tile.current .tl-name::after {
+  content: "";
+  display: block;
+  width: 4px;
+  height: 4px;
+  margin: 3px auto 0;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 6px var(--accent);
+}
+/* 提示框：說明工具的用途 */
+.tl-tip {
+  position: fixed;
+  z-index: 902;
+  left: 0;
+  top: 0;
+  width: max-content;
+  max-width: 260px;
+  padding: 9px 12px 8px;
+  border-radius: 10px;
+  background: rgba(16, 19, 15, 0.94);
+  border: 1px solid var(--line-hi);
+  box-shadow: var(--shadow-md);
+  pointer-events: none;
+  opacity: 0;
+  translate: 0 3px;
+  transition:
+    opacity 0.12s var(--ease),
+    translate 0.12s var(--ease);
+}
+.tl-tip[data-side="above"] {
+  translate: 0 -3px;
+}
+.tl-tip.shown {
+  opacity: 1;
+  translate: 0 0;
+}
+.tl-tip-title {
+  font-size: 13px;
+  font-weight: 700;
   color: var(--text);
 }
-.editor-nav a[aria-current="page"] {
-  background: var(--raise-hi);
-  color: var(--accent-hi);
-  box-shadow: var(--shadow-sm);
-  pointer-events: none;
+.tl-tip-desc {
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text2);
+}
+.tl-tip-files {
+  margin-top: 6px;
+  font: 11px / 1.4 var(--mono);
+  color: #ffd166;
+}
+.tl-tip-foot {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+@keyframes tl-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+}
+@media (max-width: 560px) {
+  .tl-body {
+    grid-template-columns: 1fr;
+  }
 }
 @media (max-width: 1100px) {
   header h1 {

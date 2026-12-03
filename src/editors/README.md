@@ -32,15 +32,16 @@ OpenBone 預覽器用引擎的 `src/openbone`（骨架、IK、網格、動畫、
 
 UI 編輯器和 3D 場景編輯器開在同一個瀏覽器時會即時同步：UI 編輯器的每個修改（還沒存檔也會）都會顯示在 3D 場景編輯器的 UI 層（`ui-sync.ts`、`s3d-editor/uilayer.ts`）。3D 場景編輯器的「編輯 UI」用 `/ui-editor.html?file=檔名` 打開指定的介面檔。
 
-所有編輯器（含入口頁）的外觀一致：共用的色票、按鈕、輸入框、下拉選單、分段按鈕、面板標題、分頁、捲軸，以及頁首的標誌與編輯器切換列（專案／UI／3D 場景／著色器／音效／粒子／AI／骨骼／發布；「專案」回到入口頁）都在 `shared/theme.css`。開發伺服器把它放進每個頁面的 `<!-- editor-theme -->` 位置（在頁面自己的 `<style>` 之前），各編輯器的 `index.html` 只寫自己特有的樣式。共用的程式小工具（`h`、`request`、`storage`…）也在 `shared/`。
+所有編輯器（含入口頁）的外觀一致：共用的色票、按鈕、輸入框、下拉選單、分段按鈕、面板標題、分頁、捲軸，以及頁首的標誌與「工具」按鈕都在 `shared/theme.css`。「工具」按鈕打開毛玻璃視窗，依分類（場景與介面、材質特效與聲音、角色與動畫、專案）列出所有編輯器、入口頁與使用手冊，滑鼠移過顯示用途與存成的檔案；工具清單在 `shared/tools.ts`，視窗在 `shared/toolLauncher.ts`（開發伺服器在每個頁面的入口前面載入它，把頁面裡空的 `<nav class="editor-nav">` 換成按鈕）。開發伺服器把 `shared/theme.css` 放進每個頁面的 `<!-- editor-theme -->` 位置（在頁面自己的 `<style>` 之前），各編輯器的 `index.html` 只寫自己特有的樣式。共用的程式小工具（`h`、`request`、`storage`…）也在 `shared/`。
 
 不要用瀏覽器原生的 `alert`／`confirm`／`prompt`：改用 `shared/dialog.ts` 的 `showAlert`、`showConfirm`、`showPrompt`（外觀一致；`showPrompt` 可以傳 `validate` 在框裡直接顯示錯誤；危險動作傳 `danger: true`）。
 
 新增編輯器：
 
 1. 在這裡建立資料夾，例如 `scene-editor/`：頁面是 `scene-editor/index.html`，程式入口是 `scene-editor/editor.ts`（頁面用 `<script type="module" src="./editor.ts">` 載入）。
-   頁面的 `<head>` 裡要有 `<!-- editor-theme -->`（共用外觀放在這裡），頁首放 `.brand`（標誌）與 `.editor-nav`（切換列）。
-2. 在 `tools/project.ts` 的 `EDITORS` 加上資料夾名稱，每個專案的開發伺服器就會有這個頁面（例如 `/scene-editor.html`）。
+   頁面的 `<head>` 裡要有 `<!-- editor-theme -->`（共用外觀放在這裡），頁首放 `.brand`（標誌）與空的 `<nav class="editor-nav" aria-label="工具"></nav>`（「工具」按鈕會放在這裡）。
+2. 在 `tools/project.ts` 的 `EDITORS` 加上資料夾名稱，每個專案的開發伺服器就會有這個頁面（例如 `/scene-editor.html`）；
+   在 `shared/tools.ts` 的 `TOOLS` 加上一項（分類、名稱、說明、存成的檔案、圖示與顏色），「工具」視窗才會有它（測試會檢查）。
    要讀寫專案檔案時，比照 `tools/ui-files-plugin.ts`、`tools/scene-files-plugin.ts` 寫一個開發伺服器外掛（共用的小工具在 `tools/dev-http.ts`）。
 3. 編輯器的面板、輸入欄位自己用 DOM 寫，不使用 lil-gui（lil-gui 只用在遊戲執行時的除錯面板）。
 

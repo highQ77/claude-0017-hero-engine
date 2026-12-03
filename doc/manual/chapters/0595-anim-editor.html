@@ -3,7 +3,7 @@
 <p class="lead">動畫編輯器是開發時使用的網頁工具，用來決定角色<b>什麼時候、怎麼播</b>哪個動作：待機、走路、跑步、攻擊之間怎麼切換，切換時混合多久；也可以在片段上標<b>事件</b>（播到某一格時通知遊戲、播腳步聲）。動作本身（骨架、關鍵影格）在 Blender 這類 3D 軟體做好、匯出成 glb；這裡不編輯關鍵影格。做好的狀態機存成 <code>public/anims/名稱.animsm.json</code>，場景檔寫 <code>&lt;AnimationStateMachine src="…"/&gt;</code> 就會載入；事件存成同一個名稱的 <code>名稱.animev.json</code>。它只在 <code>node hero dev</code> 時提供。</p>
 
 <h2>開啟</h2>
-<p>執行 <code>node hero dev</code> 後打開 <code>/anim-editor.html</code>，或按任何一個編輯器頁首切換列的「動畫」。網址加上 <code>?file=名稱</code> 直接開啟那個檔案，<code>?model=models/角色.glb</code> 指定預覽的模型（不改檔案），<code>?mode=events</code> 直接進事件模式。<a href="#/scene-editor">3D 場景編輯器</a>屬性面板的「在動畫編輯器打開」會把這兩個都帶過來。</p>
+<p>執行 <code>node hero dev</code> 後打開 <code>/anim-editor.html</code>，或在任何一個編輯器頁首按「工具」，選「動畫」。網址加上 <code>?file=名稱</code> 直接開啟那個檔案，<code>?model=models/角色.glb</code> 指定預覽的模型（不改檔案），<code>?mode=events</code> 直接進事件模式。<a href="#/scene-editor">3D 場景編輯器</a>屬性面板的「在動畫編輯器打開」會把這兩個都帶過來。</p>
 <div class="tip">完整的範例在 <code>projects/official-demo-011-animodel</code>：用 <code>models/Soldier.glb</code> 示範播放片段、混合樹（<code>anims/soldier.animsm.json</code>）、上半身圖層與骨骼遮罩（<code>anims/soldier-upper.animsm.json</code>）、腳步事件與腳印（<code>anims/soldier.animev.json</code>）、行為樹的動畫節點（<code>ai/soldier.bt.json</code>）。這些檔案都可以用這個編輯器打開修改，存檔後開著的遊戲會自動更新。程式寫的補間、時間軸與狀態機在 <code>official-demo-001-animation</code>。</div>
 
 <h2>概念</h2>

@@ -6,7 +6,7 @@
     <title>Hero Engine 入口</title>
     <!-- editor-theme -->
     <style>
-      /* 共用的色票、按鈕、標誌、編輯器切換列在 shared/theme.css；這裡只放入口頁自己的 */
+      /* 共用的色票、按鈕、標誌、「工具」按鈕在 shared/theme.css；這裡只放入口頁自己的 */
       body { display: block; background: radial-gradient(120% 90% at 50% 40%, #20261d 0%, var(--bg) 55%, #0e100d 100%); }
 
       /* ───────── 背景：3D 幾何物件 ───────── */
@@ -118,7 +118,6 @@
       @keyframes spin { to { transform: rotate(360deg); } }
 
       .dlg-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 14px 24px 18px; border-top: 1px solid rgba(255, 255, 255, 0.07); background: rgba(0, 0, 0, 0.12); }
-      .dlg-foot .editor-nav { background: rgba(0, 0, 0, 0.25); border-color: rgba(255, 255, 255, 0.07); }
       .dlg-foot a.primary { display: inline-flex; align-items: center; height: var(--control-h); padding: 0 14px; border-radius: var(--radius-sm); text-decoration: none; font-weight: 650; color: var(--accent-ink); background: linear-gradient(180deg, var(--accent-hi), var(--accent)); border: 1px solid var(--accent-lo); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.25) inset, 0 2px 12px rgba(154, 205, 50, 0.25); }
       .dlg-foot a.primary:hover { background: var(--accent-hi); }
       .dlg-head code { font-family: var(--mono); font-size: 11.5px; color: var(--text2); }
@@ -163,19 +162,7 @@
         <div class="dlg-foot">
           <a class="primary" href="/" title="開啟目前專案的遊戲畫面">開啟遊戲 →</a>
           <span class="spacer"></span>
-          <nav class="editor-nav" aria-label="編輯器">
-            <a href="/ui-editor.html" target="hero-ui-editor" title="UI 編輯器（另一個分頁）">UI</a>
-            <a href="/s3d-editor.html" target="hero-s3d-editor" title="3D 場景編輯器（另一個分頁）">3D 場景</a>
-            <a href="/shader-editor.html" target="hero-shader-editor" title="著色器編輯器（另一個分頁）">著色器</a>
-            <a href="/se-editor.html" target="hero-se-editor" title="音效編輯器（另一個分頁）">音效</a>
-            <a href="/p-editor.html" target="hero-p-editor" title="粒子編輯器（另一個分頁）">粒子</a>
-            <a href="/bt-editor.html" target="hero-bt-editor" title="行為樹編輯器：AI 的行為（另一個分頁）">AI</a>
-            <a href="/anim-editor.html" target="hero-anim-editor" title="動畫編輯器：動畫狀態機（另一個分頁）">動畫</a>
-            <a href="/terrain-editor.html" target="hero-terrain-editor" title="地形編輯器：高度、貼圖混合（另一個分頁）">地形</a>
-            <a href="/obone-viewer.html" target="hero-obone-viewer" title="OpenBone 預覽器：骨骼動畫（.obonb）放在 UI2D、UI3D 裡的樣子（另一個分頁）">骨骼</a>
-            <a href="/build-editor.html" target="hero-build-editor" title="建置與發布設定：App 名稱、版本號、圖示、啟動畫面、各平台設定，也可以打包（另一個分頁）">發布</a>
-            <a href="/doc/" target="hero-doc" title="使用手冊與 API 參考（另一個分頁）">文件</a>
-          </nav>
+          <nav class="editor-nav" aria-label="工具"></nav>
         </div>
       </section>
     </div>

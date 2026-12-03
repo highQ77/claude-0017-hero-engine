@@ -337,7 +337,7 @@ const EDITOR_THEME = join(ENGINE_SRC, 'editors', 'shared', 'theme.css');
 const THEME_SLOT = '<!-- editor-theme -->';
 
 /**
- * 讀取引擎的編輯器頁面：放進共用外觀（shared/theme.css），入口改成透過 @engine 別名引用
+ * 讀取引擎的編輯器頁面：放進共用外觀（shared/theme.css），入口改成透過 @engine 別名引用、前面加上「工具」按鈕（shared/toolLauncher.ts）
  * （專案資料夾裡不用放一份編輯器）
  */
 async function editorHtml(name: string): Promise<string> {
@@ -348,7 +348,11 @@ async function editorHtml(name: string): Promise<string> {
   const theme = await fs.readFile(EDITOR_THEME, 'utf8');
   return html
     .replace(THEME_SLOT, () => `<style data-editor-theme>\n${theme}</style>`)
-    .replace(EDITOR_ENTRY, `<script type="module">import '@engine/editors/${name}/editor.ts';</script>`);
+    .replace(
+      EDITOR_ENTRY,
+      // 「工具」按鈕與視窗（shared/toolLauncher.ts）先載入：每個頁面都有，各編輯器不用自己引用
+      `<script type="module">import '@engine/editors/shared/toolLauncher.ts';\nimport '@engine/editors/${name}/editor.ts';</script>`,
+    );
 }
 
 /**

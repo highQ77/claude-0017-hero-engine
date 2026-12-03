@@ -3,7 +3,7 @@
 <p class="lead">地形編輯器是開發時使用的網頁工具，用筆刷畫出地形：堆山、挖谷、整平道路，畫上草地、岩石、沙灘的貼圖，種樹、長草、放石頭。存成 <code>public/terrain/名稱.terrain.json</code> 與旁邊的 PNG，遊戲加上 <code>Terrain</code> 元件就會載入（見<a href="#/terrain">地形</a>）。畫面用引擎本身繪製，看到的和遊戲裡一樣。它只在 <code>node hero dev</code> 時提供。</p>
 
 <h2>開啟</h2>
-<p>執行 <code>node hero dev</code> 後打開 <code>/terrain-editor.html</code>，或按任何一個編輯器頁首切換列的「地形」。網址加上 <code>?file=名稱</code> 直接開啟那個地形。<a href="#/scene-editor">3D 場景編輯器</a>素材面板的「地形」雙擊、或屬性面板的「在地形編輯器打開」也會開到這裡。</p>
+<p>執行 <code>node hero dev</code> 後打開 <code>/terrain-editor.html</code>，或在任何一個編輯器頁首按「工具」，選「地形」。網址加上 <code>?file=名稱</code> 直接開啟那個地形。<a href="#/scene-editor">3D 場景編輯器</a>素材面板的「地形」雙擊、或屬性面板的「在地形編輯器打開」也會開到這裡。</p>
 <div class="tip">完整的範例在 <code>projects/official-demo-012-terrain</code>：一座島（沙灘、草地、岩石、山頂的雪，樹林、草、石頭），角色在上面跑、AI 避開陡坡找路、球滾下山坡。地形檔案可以用這個編輯器打開修改，存檔後開著的遊戲會自動更新。</div>
 
 <h2>畫面配置</h2>
