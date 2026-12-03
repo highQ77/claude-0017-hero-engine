@@ -1,22 +1,15 @@
 <!--
   official-demo-001-animation 的介面：左邊是說明面板（四個分頁），右邊透明、讓滑鼠操作 3D 畫面。
   可以用 UI 編輯器（/ui-editor.html）編輯。程式在 src/main.ts（onClick、onChange 的處理函式）。
+  共用的樣式（配色、字級、面板、分頁、程式碼…）在 ui/demo-theme.xml，所有官方範例都一樣；這裡只寫這個範例自己的。
 -->
 <UI width="auto" height="auto" dir="h">
-  <UISkin for="UIButton" radius="8" padding="7 12" background="#2a3124" hoverBackground="#37402f" color="#e9f6d2" fontSize="13"/>
-  <UISkin for="UISlider" width="100%"/>
-  <UISkin for="UIToggle" fontSize="13" color="#e9f6d2"/>
-  <UIStyle name="tab" flex="1" padding="8 4" activeBackground="#9acd32" activeColor="#141a07" fontWeight="bold"/>
-  <UIStyle name="title" fontSize="17" fontWeight="bold" color="#c8f07a"/>
-  <UIStyle name="text" fontSize="13" color="#c6cdbb" lineHeight="1.5"/>
-  <UIStyle name="hint" fontSize="12" color="#8f9884" lineHeight="1.5"/>
-  <UIStyle name="field" fontSize="12" color="#e9f6d2"/>
-  <UIStyle name="code" fontSize="12" color="#ffd166" fontFamily="monospace" padding="6 8" background="rgba(0,0,0,0.35)" radius="6"/>
+  <UIImport src="demo-theme.xml"/>
 
-  <UILayout id="panel" width="340" padding="16" gap="12" background="rgba(14,17,12,0.9)">
+  <UILayout id="panel" style="panel">
     <UILayout gap="2">
-      <UILabel fontSize="11" color="#8f9884">OFFICIAL DEMO 001</UILabel>
-      <UILabel fontSize="22" fontWeight="bold" color="#ffffff">動畫介紹</UILabel>
+      <UILabel style="eyebrow">OFFICIAL DEMO 001</UILabel>
+      <UILabel style="heading">動畫介紹</UILabel>
     </UILayout>
 
     <UILayout dir="h" gap="4">
@@ -116,7 +109,7 @@
         </UILayout>
         <UILayout dir="h" gap="8" align="center">
           <UILabel style="hint">目前的狀態</UILabel>
-          <UILabel id="state" fontSize="20" fontWeight="bold" color="#ffd166">idle</UILabel>
+          <UILabel id="state" style="stat">idle</UILabel>
         </UILayout>
         <UILabel id="stateFrom" style="hint"> </UILabel>
       </UIScrollView>

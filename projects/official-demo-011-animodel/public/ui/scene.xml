@@ -1,24 +1,15 @@
 <!--
   official-demo-011-animodel 的介面：左邊是說明面板（五個分頁），右邊透明、讓滑鼠操作 3D 畫面。
   可以用 UI 編輯器（/ui-editor.html）編輯。程式在 src/main.ts（onClick、onChange 的處理函式）。
+  共用的樣式（配色、字級、面板、分頁、程式碼…）在 ui/demo-theme.xml，所有官方範例都一樣；這裡只寫這個範例自己的。
 -->
 <UI width="auto" height="auto" dir="h">
-  <UISkin for="UIButton" radius="8" padding="7 12" background="#2a3124" hoverBackground="#37402f" color="#e9f6d2" fontSize="13"/>
-  <UISkin for="UISlider" width="100%"/>
-  <UISkin for="UIToggle" fontSize="13" color="#e9f6d2"/>
-  <UIStyle name="tab" flex="1" padding="8 2" fontSize="12" activeBackground="#9acd32" activeColor="#141a07" fontWeight="bold"/>
-  <UIStyle name="title" fontSize="17" fontWeight="bold" color="#c8f07a"/>
-  <UIStyle name="text" fontSize="13" color="#c6cdbb" lineHeight="1.5"/>
-  <UIStyle name="hint" fontSize="12" color="#8f9884" lineHeight="1.5"/>
-  <UIStyle name="field" fontSize="12" color="#e9f6d2"/>
-  <UIStyle name="code" fontSize="12" color="#ffd166" fontFamily="monospace" padding="6 8" background="rgba(0,0,0,0.35)" radius="6"/>
-  <UIStyle name="box" gap="4" padding="10" background="rgba(255,255,255,0.04)" radius="8"/>
-  <UIStyle name="big" fontSize="18" fontWeight="bold" color="#ffd166"/>
+  <UIImport src="demo-theme.xml"/>
 
-  <UILayout id="panel" width="350" padding="16" gap="12" background="rgba(14,17,12,0.9)">
+  <UILayout id="panel" style="panel">
     <UILayout gap="2">
-      <UILabel fontSize="11" color="#8f9884">OFFICIAL DEMO 011</UILabel>
-      <UILabel fontSize="22" fontWeight="bold" color="#ffffff">3D 模型動畫</UILabel>
+      <UILabel style="eyebrow">OFFICIAL DEMO 011</UILabel>
+      <UILabel style="heading">3D 模型動畫</UILabel>
       <UILabel style="hint">models/Soldier.glb：有骨架的 glTF，附帶 Idle、Walk、Run、TPose 四個片段</UILabel>
     </UILayout>
 
@@ -74,7 +65,7 @@
         <UIToggle id="blendPose" text="輸入 pose（任何狀態 → tpose）" onChange="blendPose"/>
         <UILayout dir="h" gap="8" align="center">
           <UILabel style="hint">目前的狀態</UILabel>
-          <UILabel id="blendState" style="big">move</UILabel>
+          <UILabel id="blendState" style="stat">move</UILabel>
         </UILayout>
         <UILabel style="hint">地面跟著速度往後捲，看起來像在跑步機上；也可以在動畫編輯器打開這個檔案，拖曳混合圖上的點試試看，存檔後這裡會自動更新。</UILabel>
       </UIScrollView>
@@ -130,7 +121,7 @@
         </UILayout>
         <UILayout dir="h" gap="8" align="center">
           <UILabel style="hint">狀態機</UILabel>
-          <UILabel id="btState" style="big">-</UILabel>
+          <UILabel id="btState" style="stat">-</UILabel>
           <UILabel id="btSpeed" style="hint"> </UILabel>
         </UILayout>
         <UILabel style="hint">三個士兵用同一個行為樹檔案，各自有自己的黑板：右邊兩個的走、跑速度（vars）不一樣。</UILabel>

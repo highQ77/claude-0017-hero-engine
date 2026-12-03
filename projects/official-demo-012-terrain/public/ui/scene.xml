@@ -1,16 +1,109 @@
 <!--
-  介面檔：可以用 UI 編輯器（/ui-editor.html）編輯。按鈕的 onClick 對應 src/main.ts 的 ui.setHandlers
+  official-demo-012-terrain 的介面：左邊是說明面板（四個分頁），右邊透明、讓滑鼠操作 3D 畫面。
+  可以用 UI 編輯器（/ui-editor.html）編輯。程式在 src/main.ts（onClick、onChange 的處理函式）。
+  共用的樣式（配色、字級、面板、分頁、程式碼…）在 ui/demo-theme.xml，所有官方範例都一樣；這裡只寫這個範例自己的。
 -->
-<UI width="auto" height="auto" padding="18" gap="8" align="start">
-  <UILabel fontSize="24" fontWeight="bold" color="#ffffff">地形：島</UILabel>
-  <UILabel fontSize="13" color="#e8efe0" width="380">WASD 走路（太陡、太深的水走不過去），拖曳轉動視角、滾輪拉近。三隻狐狸用尋路格子跟著你，會繞過陡坡與海。</UILabel>
-  <UILayout dir="h" gap="6" align="center">
-    <UILabel fontSize="13" color="#c8f07a">點地面：</UILabel>
-    <UIButton id="tool-ball" text="丟球" onClick="toolBall"/>
-    <UIButton id="tool-dig" text="挖坑" onClick="toolDig"/>
-    <UIButton id="tool-raise" text="堆土" onClick="toolRaise"/>
+<UI width="auto" height="auto" dir="h">
+  <UIImport src="demo-theme.xml"/>
+  <UISkin for="UIProgressBar" width="100%" height="6" animate="0"/>
+  <!-- 一列：名稱、長條、數字 -->
+  <UIStyle name="row" dir="h" gap="8" align="center"/>
+  <UIStyle name="rowName" fontSize="12" color="#e9f6d2" width="40"/>
+  <UIStyle name="rowValue" fontSize="12" color="#ffd166" width="44" textAlign="right"/>
+
+  <!-- ───────── 左：說明面板 ───────── -->
+  <UILayout id="panel" style="panel">
+    <UILayout gap="2">
+      <UILabel style="eyebrow">OFFICIAL DEMO 012</UILabel>
+      <UILabel style="heading">地形</UILabel>
+      <UILabel style="hint">terrain/island.terrain.json：160 公尺的島，用地形編輯器（/terrain-editor.html?file=island）修改</UILabel>
+    </UILayout>
+
+    <UILayout dir="h" gap="4">
+      <UIButton text="島" style="tab" select="pages:island"/>
+      <UIButton text="物理" style="tab" select="pages:physics"/>
+      <UIButton text="尋路" style="tab" select="pages:nav"/>
+      <UIButton text="改地形" style="tab" select="pages:sculpt"/>
+    </UILayout>
+
+    <UIStackView id="pages" flex="1" transition="fade" onChange="page">
+      <!-- ① 地形與植被 -->
+      <UIScrollView id="island" gap="10">
+        <UILabel style="title">地形檔案與植被</UILabel>
+        <UILabel style="text">場景檔的 Terrain 載入地形檔案與旁邊的高度圖、貼圖混合、植被密度 PNG，建立網格、混合四層貼圖（沙灘、草地、岩石、雪），散佈植被。查高度、坡度用世界座標。</UILabel>
+        <UILabel style="code">&lt;Terrain src="terrain/island.terrain.json"/&gt;</UILabel>
+        <UILabel style="text">玩家沒有物理，StickToTerrain 每幀把它貼在地面上；太陡、太深的水走不過去。</UILabel>
+        <UILayout style="codeBox">
+          <UILabel style="codeLine">terrain.heightAt(world, island, x, z)</UILabel>
+          <UILabel style="codeLine">terrain.normalAt(world, island, x, z, n)</UILabel>
+        </UILayout>
+        <UILayout style="box">
+          <UILabel style="hint">玩家腳下</UILabel>
+          <UILabel id="ground" style="stat">載入中…</UILabel>
+          <UILabel id="groundInfo" style="field"></UILabel>
+        </UILayout>
+        <UILabel style="section">植被（每一種的棵數）</UILabel>
+        <UILayout style="box" gap="6">
+          <UILayout style="row"><UILabel id="folName0" style="rowName">樹</UILabel><UIProgressBar id="fol0" flex="1" fill="#5d8a34"/><UILabel id="folCount0" style="rowValue">0</UILabel></UILayout>
+          <UILayout style="row"><UILabel id="folName1" style="rowName">松樹</UILabel><UIProgressBar id="fol1" flex="1" fill="#3f7a4a"/><UILabel id="folCount1" style="rowValue">0</UILabel></UILayout>
+          <UILayout style="row"><UILabel id="folName2" style="rowName">草</UILabel><UIProgressBar id="fol2" flex="1" fill="#9acd32"/><UILabel id="folCount2" style="rowValue">0</UILabel></UILayout>
+          <UILayout style="row"><UILabel id="folName3" style="rowName">石頭</UILabel><UIProgressBar id="fol3" flex="1" fill="#8f8a80"/><UILabel id="folCount3" style="rowValue">0</UILabel></UILayout>
+        </UILayout>
+        <UILabel style="hint">草設了顯示距離 70 公尺：拉遠時遠處的草不畫。在地形編輯器存檔，這裡會自動換上新的地形。</UILabel>
+      </UIScrollView>
+
+      <!-- ② 物理 -->
+      <UIScrollView id="physics" gap="10">
+        <UILabel style="title">高度場碰撞體</UILabel>
+        <UILabel style="text">有 PhysicsPlugin 時，Terrain 自動加上 heightfield 碰撞體（形狀和畫面上的網格一樣）；勾了「碰撞」的植被（樹、松樹、石頭）每一棵也有碰撞體。</UILabel>
+        <UILabel style="code">Terrain.with({ src, collider: true }) // 預設就是 true</UILabel>
+        <UILabel style="text">點地面，從那裡的上方丟一顆球：它會沿著山坡滾下去、撞到樹幹停下來、滾進海裡。</UILabel>
+        <UILayout style="box">
+          <UILabel style="hint">場上的球</UILabel>
+          <UILabel id="ballCount" style="stat">0 顆</UILabel>
+        </UILayout>
+        <UIButton text="清除所有的球" onClick="clearBalls"/>
+        <UILabel style="hint">最多同時 40 顆，掉到很深的海裡會移除。</UILabel>
+      </UIScrollView>
+
+      <!-- ③ 尋路 -->
+      <UIScrollView id="nav" gap="10">
+        <UILabel style="title">從地形烘焙尋路格子</UILabel>
+        <UILabel style="text">bakeFromHeights 把太陡（超過 30°）、太低（海面下）的格子標成擋住，找到的路徑點貼著地面。三隻狐狸用 PathFollower 跟著玩家，會繞過山壁與海。</UILabel>
+        <UILayout style="codeBox">
+          <UILabel style="codeLine">grid.bakeFromHeights((x, z) =&gt;</UILabel>
+          <UILabel style="codeLine">  terrain.heightAt(world, island, x, z),</UILabel>
+          <UILabel style="codeLine">  { maxSlope: 30, minHeight: 0.2 });</UILabel>
+        </UILayout>
+        <UIToggle id="showGrid" text="顯示尋路格子（紅色是擋住的）"/>
+        <UILayout style="box">
+          <UILabel style="hint">在玩家旁邊（6 公尺內）的狐狸</UILabel>
+          <UILabel id="foxNear" style="stat">0 / 3</UILabel>
+          <UILabel id="foxInfo" style="field"></UILabel>
+        </UILayout>
+        <UILabel style="hint">往山上或海邊走，狐狸會找繞過去的路；到不了的地方牠們會停下來。挖坑、堆土後格子會重新烘焙。</UILabel>
+      </UIScrollView>
+
+      <!-- ④ 改地形 -->
+      <UIScrollView id="sculpt" gap="10">
+        <UILabel style="title">遊戲中改地形</UILabel>
+        <UILabel style="text">applyHeightBrush 改高度圖，refresh 只更新改到的範圍：網格、碰撞體、植被（跟著新的地面高度）一起更新，再重新烘焙尋路格子。</UILabel>
+        <UILayout style="codeBox">
+          <UILabel style="codeLine">const rect = applyHeightBrush(data.heights,</UILabel>
+          <UILabel style="codeLine">  'lower', { x, z, radius, strength: 6 }, 0.5);</UILabel>
+          <UILabel style="codeLine">terrainPlugin.controller.refresh(island, rect);</UILabel>
+        </UILayout>
+        <UILabel style="field">點地面時</UILabel>
+        <UILayout dir="h" gap="16">
+          <UIRadioButton group="sculpt" value="dig" text="挖坑" checked="true" onChange="sculptTool"/>
+          <UIRadioButton group="sculpt" value="raise" text="堆土" onChange="sculptTool"/>
+        </UILayout>
+        <UILabel style="field">筆刷半徑</UILabel>
+        <UISlider id="brushRadius" min="2" max="12" step="0.5" value="5" showValue="true" suffix=" 公尺"/>
+        <UILabel style="hint">在這一頁點地面是挖坑或堆土；其他頁點地面是丟球。挖到海面以下就變成水池。</UILabel>
+      </UIScrollView>
+    </UIStackView>
+
+    <UILabel style="hint">WASD 走路　拖曳轉動視角　滾輪拉近</UILabel>
   </UILayout>
-  <UIToggle id="showGrid" text="顯示尋路格子（紅色：擋住）"/>
-  <UILabel id="info" fontSize="13" color="#ffffff" width="380">載入中…</UILabel>
-  <UILabel id="foliage" fontSize="12" color="#ffffff" width="380"></UILabel>
 </UI>

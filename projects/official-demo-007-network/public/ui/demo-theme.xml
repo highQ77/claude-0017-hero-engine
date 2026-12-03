@@ -1,0 +1,80 @@
+<!--
+  官方範例共用的介面主題：official-demo-001～012 的 ui/scene.xml 都用 <UIImport src="demo-theme.xml"/> 匯入。
+  每個範例專案各有一份（專案要能單獨複製出去），內容完全相同；改的時候全部一起改
+  （原稿在 tools/templates/demo/demo-theme.xml，測試會檢查每一份都一樣、scene.xml 沒有另外定義同名的樣式）。
+  被匯入時只取樣式（UIStyle）與外觀（UISkin）；用 UI 編輯器打開這個檔案可以看到預覽。
+
+  版面：左邊是說明面板（style="panel"，寬 340），右邊透明、讓滑鼠操作 3D 畫面
+  配色：強調 #9acd32（標題 #c8f07a、強調上的文字 #141a07）　文字 #e9f6d2／內文 #c6cdbb／說明 #8f9884
+        數值、程式碼 #ffd166　面板 rgba(14,17,12,0.92)　疊在畫面上的卡片 rgba(10,12,9,0.82)
+  字級：大標 22　標題 17　小標 13 粗　內文 13　欄位、說明、程式碼 12　編號 11
+  圓角：按鈕、區塊 8　程式碼 6　卡片 12
+-->
+<UI width="auto" height="auto" dir="h">
+  <!-- ───── 外觀：每種元件的預設樣子 ───── -->
+  <UISkin for="UIButton" radius="8" padding="7 12" background="#2a3124" hoverBackground="#37402f" color="#e9f6d2" fontSize="13"/>
+  <UISkin for="UISlider" width="100%" accent="#9acd32"/>
+  <UISkin for="UIToggle" fontSize="13" color="#e9f6d2" accent="#9acd32"/>
+  <UISkin for="UICheckBox" fontSize="13" color="#e9f6d2" accent="#9acd32"/>
+  <UISkin for="UIRadioButton" fontSize="13" color="#e9f6d2" accent="#9acd32"/>
+  <UISkin for="UISelect" accent="#9acd32"/>
+
+  <!-- ───── 說明面板 ───── -->
+  <UIStyle name="panel" width="340" padding="16" gap="12" background="rgba(14,17,12,0.92)"/>
+  <!-- 面板頂端：範例編號（OFFICIAL DEMO 001）與大標 -->
+  <UIStyle name="eyebrow" fontSize="11" color="#8f9884"/>
+  <UIStyle name="heading" fontSize="22" fontWeight="bold" color="#ffffff"/>
+  <!-- 分頁按鈕：<UIButton style="tab" select="pages:頁面 id"/> -->
+  <UIStyle name="tab" flex="1" padding="8 2" activeBackground="#9acd32" activeColor="#141a07" fontWeight="bold"/>
+
+  <!-- ───── 文字 ───── -->
+  <UIStyle name="title" fontSize="17" fontWeight="bold" color="#c8f07a"/>
+  <UIStyle name="section" fontSize="13" fontWeight="bold" color="#c8f07a" marginTop="4"/>
+  <UIStyle name="text" fontSize="13" color="#c6cdbb" lineHeight="1.5"/>
+  <UIStyle name="hint" fontSize="12" color="#8f9884" lineHeight="1.5"/>
+  <UIStyle name="field" fontSize="12" color="#e9f6d2"/>
+  <UIStyle name="stat" fontSize="18" fontWeight="bold" color="#ffd166"/>
+
+  <!-- ───── 程式碼：一行用 code；好幾行用 codeBox 包每行一個 codeLine（文字裡的換行會被合併成空格） ───── -->
+  <UIStyle name="code" fontSize="12" color="#ffd166" fontFamily="monospace" padding="6 8" background="rgba(0,0,0,0.35)" radius="6"/>
+  <UIStyle name="codeBox" gap="3" padding="6 8" background="rgba(0,0,0,0.35)" radius="6"/>
+  <UIStyle name="codeLine" fontSize="12" color="#ffd166" fontFamily="monospace"/>
+
+  <!-- ───── 區塊 ───── -->
+  <!-- 面板裡的一塊（狀態、數值） -->
+  <UIStyle name="box" gap="4" padding="10" background="rgba(255,255,255,0.04)" radius="8"/>
+  <!-- 疊在 3D 畫面上的一層：填滿右邊，本身沒有背景（滑鼠穿透） -->
+  <UIStyle name="layer" position="absolute" left="0" top="0" right="0" bottom="0" padding="16"/>
+  <!-- 疊在 3D 畫面上的卡片（狀態、提示） -->
+  <UIStyle name="hudCard" gap="4" padding="10 14" background="rgba(10,12,9,0.82)" radius="12" border="1 rgba(154,205,50,0.25)"/>
+
+  <!-- ───── 預覽（UI 編輯器打開這個檔案時看到的樣子；匯入時不會用到） ───── -->
+  <UILayout style="panel">
+    <UILayout gap="2">
+      <UILabel style="eyebrow">OFFICIAL DEMO 000</UILabel>
+      <UILabel style="heading">範例名稱</UILabel>
+    </UILayout>
+    <UILayout dir="h" gap="4">
+      <UIButton text="第一頁" style="tab" background="#9acd32" color="#141a07"/>
+      <UIButton text="第二頁" style="tab"/>
+      <UIButton text="第三頁" style="tab"/>
+    </UILayout>
+    <UILabel style="title">標題</UILabel>
+    <UILabel style="text">內文：說明這一頁在示範什麼。</UILabel>
+    <UILabel style="code">world.spawn(Transform, Terrain.with({ src }))</UILabel>
+    <UILabel style="section">小標</UILabel>
+    <UILabel style="field">欄位</UILabel>
+    <UISlider value="40" showValue="true"/>
+    <UIToggle text="開關" checked="true"/>
+    <UILayout style="box">
+      <UILabel style="hint">數值</UILabel>
+      <UILabel style="stat">123</UILabel>
+    </UILayout>
+    <UILabel style="hint">說明：比較不重要的補充。</UILabel>
+  </UILayout>
+  <UILayout flex="1" padding="16">
+    <UILayout style="hudCard">
+      <UILabel style="field">疊在畫面上的卡片</UILabel>
+    </UILayout>
+  </UILayout>
+</UI>

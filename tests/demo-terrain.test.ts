@@ -82,9 +82,16 @@ describe('official-demo-012-terrain', () => {
     const scene = text('public/scenes/main.xml');
     const uiIds = new Set([...ui.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
     for (const [, id] of main.matchAll(/(?:require|get)<\w+>\('([^']+)'\)/g)) expect(uiIds.has(id), id).toBe(true);
-    for (const t of ['ball', 'dig', 'raise']) expect(uiIds.has(`tool-${t}`), t).toBe(true);
-    const handlers = [...main.matchAll(/^\s*(\w+): \(\) => setTool/gm)].map((m) => m[1]);
-    for (const [, h] of ui.matchAll(/onClick="(\w+)"/g)) expect(handlers, h).toContain(h);
+    // 用樣板字串組的 id（植被的四列）
+    for (let i = 0; i < 4; i++)
+      for (const p of ['folName', 'fol', 'folCount']) expect(uiIds.has(`${p}${i}`), `${p}${i}`).toBe(true);
+    // 分頁的 id 與程式判斷的「改地形」分頁
+    for (const p of ['island', 'physics', 'nav', 'sculpt']) expect(ui).toContain(`select="pages:${p}"`);
+    expect(main).toContain("page === 'sculpt'");
+    // onClick、onChange 都有處理函式
+    const block = main.slice(main.indexOf('ui.setHandlers({'));
+    const handlers = [...block.slice(0, block.indexOf('});')).matchAll(/^\s*(\w+): /gm)].map((m) => m[1]);
+    for (const [, h] of ui.matchAll(/on(?:Click|Change)="(\w+)"/g)) expect(handlers, h).toContain(h);
     for (const [, id] of main.matchAll(/entities\.get\('([^']+)'\)/g)) expect(scene, id).toContain(`id="${id}"`);
     expect(scene).toContain('<Terrain src="terrain/island.terrain.json"');
     expect(text('src/engine.ts')).toMatch(/^export const terrainPlugin = use\(new TerrainPlugin\(\)\)/m);

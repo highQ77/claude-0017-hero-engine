@@ -15,7 +15,7 @@ import { OrbitControl, SceneObject, spawn } from '@engine/render';
 import { Collider, RigidBody } from '@engine/physics';
 import { NavGrid, PathFollower, SteeringAgent } from '@engine/ai';
 import { StickToTerrain, Terrain, applyHeightBrush, terrain } from '@engine/terrain';
-import type { UIButton, UILabel, UIToggle } from '@engine/ui2d';
+import type { UILabel, UIProgressBar, UISlider, UIStackView, UIToggle } from '@engine/ui2d';
 import { ai, engine, input, render, scenes, terrainPlugin, ui, world } from './engine';
 
 /** 走路的速度（公尺／秒） */
@@ -27,21 +27,10 @@ const MAX_WADE = 0.5;
 /** 最多同時幾顆球 */
 const MAX_BALLS = 40;
 
-type Tool = 'ball' | 'dig' | 'raise';
-const TOOL_NAMES: Record<Tool, string> = { ball: '丟球', dig: '挖坑', raise: '堆土' };
-let tool: Tool = 'ball';
-
-function setTool(t: Tool): void {
-  tool = t;
-  for (const k of Object.keys(TOOL_NAMES) as Tool[])
-    ui.get<UIButton>(`tool-${k}`)?.setText(k === t ? `● ${TOOL_NAMES[k]}` : TOOL_NAMES[k]);
-}
-ui.setHandlers({
-  toolBall: () => setTool('ball'),
-  toolDig: () => setTool('dig'),
-  toolRaise: () => setTool('raise'),
-});
-setTool('ball');
+/** 點地面做什麼：「改地形」分頁是挖坑或堆土（單選按鈕），其他分頁是丟球 */
+let page = 'island';
+let sculptTool: 'dig' | 'raise' = 'dig';
+const tool = () => (page === 'sculpt' ? sculptTool : 'ball');
 
 /** 地形上一點的坡度（度）；不在地形上時 NaN */
 const _n = new Vector3();
@@ -116,26 +105,37 @@ scenes.register(
         const rect = applyHeightBrush(
           data.heights,
           lower ? 'lower' : 'raise',
-          { x, z, radius: 5, strength: 6, falloff: 0.7 },
+          { x, z, radius: brushRadius.value, strength: 6, falloff: 0.7 },
           0.5,
         );
         terrainPlugin.controller.refresh(island, rect);
         bakeGrid();
       }
 
+      ui.setHandlers({
+        page: () => (page = ui.require<UIStackView>('pages').selectedPage?.id ?? 'island'),
+        sculptTool: (e) => (sculptTool = e.value === 'raise' ? 'raise' : 'dig'),
+        clearBalls: () => {
+          for (const b of balls) w.destroy(b);
+          balls.length = 0;
+        },
+      });
+
       // 點一下（不是拖曳視角）才算
       let downAt: { x: number; y: number } | null = null;
       let baked = false;
-      const info = ui.require<UILabel>('info');
-      const foliageLabel = ui.require<UILabel>('foliage');
+      const ground = ui.require<UILabel>('ground');
+      const groundInfo = ui.require<UILabel>('groundInfo');
       const showGrid = ui.require<UIToggle>('showGrid');
+      const brushRadius = ui.require<UISlider>('brushRadius');
       const move = new Vector3();
       const forward = new Vector3();
 
       engine.on('update', () => {
         const t = w.require(island, Terrain);
         if (t.status !== 'ready') {
-          info.setText(t.status === 'error' ? `地形載入失敗：${t.error}` : '載入地形中…');
+          ground.setText(t.status === 'error' ? '載入失敗' : '載入中…');
+          groundInfo.setText(t.status === 'error' ? String(t.error) : '');
           return;
         }
         if (!baked) {
@@ -182,8 +182,8 @@ scenes.register(
           const hit =
             moved < 6 ? render.pick(input.pointer.ndcX, input.pointer.ndcY, (h) => h.entity === island) : null;
           if (hit) {
-            if (tool === 'ball') dropBall(hit.point.x, hit.point.y, hit.point.z);
-            else sculpt(hit.point.x, hit.point.z, tool === 'dig');
+            if (tool() === 'ball') dropBall(hit.point.x, hit.point.y, hit.point.z);
+            else sculpt(hit.point.x, hit.point.z, tool() === 'dig');
           }
         }
         // 掉進海裡很深的球移除
@@ -191,16 +191,26 @@ scenes.register(
           if (w.require(balls[i], Transform).position.y < -12) w.destroy(balls.splice(i, 1)[0]);
         }
 
+        // ───────── 面板上的數值 ─────────
         const slope = slopeAt(island, pos.x, pos.z);
-        const near = foxes.filter((f) => w.require(f, Transform).position.distanceTo(pos) < 6).length;
-        info.setText(
-          `位置 (${pos.x.toFixed(1)}, ${pos.z.toFixed(1)})　高度 ${terrain.heightAt(w, island, pos.x, pos.z).toFixed(1)} 公尺　` +
-            `坡度 ${slope.toFixed(0)}°${blocked ? '（走不過去）' : ''}\n` +
-            `工具：${TOOL_NAMES[tool]}　球 ${balls.length} 顆　狐狸在旁邊：${near} 隻`,
+        ground.setText(`${terrain.heightAt(w, island, pos.x, pos.z).toFixed(1)} 公尺　坡度 ${slope.toFixed(0)}°`);
+        groundInfo.setText(
+          `位置 (${pos.x.toFixed(1)}, ${pos.z.toFixed(1)})${blocked ? '　前面太陡或水太深，走不過去' : ''}`,
         );
         const counts = terrainPlugin.controller.foliageCounts(island);
-        const names = t.data?.file.foliage.map((f) => f.name) ?? [];
-        foliageLabel.setText(`植被：${counts.map((n, i) => `${names[i]} ${n}`).join('、')}`);
+        const defs = t.data?.file.foliage ?? [];
+        const most = Math.max(1, ...counts);
+        for (let i = 0; i < 4; i++) {
+          ui.require<UILabel>(`folName${i}`).setText(defs[i]?.name ?? '—');
+          ui.require<UILabel>(`folCount${i}`).setText(String(counts[i] ?? 0));
+          // 草比樹多很多：長條用平方根，少的也看得出來
+          ui.require<UIProgressBar>(`fol${i}`).value = Math.sqrt((counts[i] ?? 0) / most) * 100;
+        }
+        ui.require<UILabel>('ballCount').setText(`${balls.length} 顆`);
+        const near = foxes.filter((f) => w.require(f, Transform).position.distanceTo(pos) < 6).length;
+        ui.require<UILabel>('foxNear').setText(`${near} / ${foxes.length}`);
+        const stuck = foxes.filter((f) => w.require(f, PathFollower).status === 'unreachable').length;
+        ui.require<UILabel>('foxInfo').setText(stuck ? `${stuck} 隻到不了你那裡（太陡或在水裡）` : '都找得到路');
       });
     },
   }),

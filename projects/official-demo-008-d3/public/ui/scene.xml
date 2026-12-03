@@ -1,26 +1,17 @@
 <!--
   official-demo-008-d3 的介面：左邊是說明面板（四個分頁），右邊展示 d3 圖表（2D 介面的兩張圖，與 3D 空間裡的看板）。
   <UID3Chart> 由 d3-chart 套件註冊（engine.ts 安裝），圖表內容在 src/main.ts 用 d3 畫。
+  共用的樣式（配色、字級、面板、分頁、程式碼…）在 ui/demo-theme.xml，所有官方範例都一樣；這裡只寫這個範例自己的。
 -->
 <UI width="auto" height="auto" dir="h">
-  <UISkin for="UIButton" radius="8" padding="7 12" background="#2a3124" hoverBackground="#37402f" color="#e9f6d2" fontSize="13"/>
-  <UIStyle name="tab" flex="1" padding="8 4" activeBackground="#9acd32" activeColor="#141a07" fontWeight="bold"/>
-  <UIStyle name="title" fontSize="17" fontWeight="bold" color="#c8f07a"/>
-  <UIStyle name="text" fontSize="13" color="#c6cdbb" lineHeight="1.5"/>
-  <UIStyle name="hint" fontSize="12" color="#8f9884" lineHeight="1.5"/>
-  <UIStyle name="field" fontSize="12" color="#e9f6d2"/>
-  <UIStyle name="codeBox" gap="3" padding="6 8" background="rgba(0,0,0,0.35)" radius="6"/>
-  <UIStyle name="codeLine" fontSize="12" color="#ffd166" fontFamily="monospace"/>
-  <UIStyle name="box" gap="4" padding="10" background="rgba(255,255,255,0.04)" radius="8"/>
-  <UIStyle name="stat" fontSize="18" fontWeight="bold" color="#ffd166"/>
-  <UIStyle name="hudCard" gap="8" padding="12 14" background="rgba(10,12,9,0.82)" radius="12" border="1 rgba(154,205,50,0.25)"/>
+  <UIImport src="demo-theme.xml"/>
   <UIStyle name="cardTitle" fontSize="14" fontWeight="bold" color="#ffffff"/>
 
   <!-- ───────── 左：說明面板 ───────── -->
-  <UILayout id="panel" width="340" padding="16" gap="12" background="rgba(14,17,12,0.92)">
+  <UILayout id="panel" style="panel">
     <UILayout gap="2">
-      <UILabel fontSize="11" color="#8f9884">OFFICIAL DEMO 008</UILabel>
-      <UILabel fontSize="22" fontWeight="bold" color="#ffffff">d3.js 互動圖表</UILabel>
+      <UILabel style="eyebrow">OFFICIAL DEMO 008</UILabel>
+      <UILabel style="heading">d3.js 互動圖表</UILabel>
     </UILayout>
 
     <UILayout gap="4">
@@ -216,7 +207,7 @@
   <UIStackView id="stage" flex="1" transition="fade">
     <!-- ① 折線圖 -->
     <UILayout padding="24" align="start">
-      <UILayout style="hudCard">
+      <UILayout style="hudCard" gap="8" padding="12 14">
         <UILayout dir="h" gap="12" align="center">
           <UILabel style="cardTitle">每日訪客與訂單</UILabel>
           <UILayout dir="h" gap="4" align="center">
@@ -233,7 +224,7 @@
     </UILayout>
     <!-- ② 長條圖 -->
     <UILayout padding="24" align="start">
-      <UILayout style="hudCard">
+      <UILayout style="hudCard" gap="8" padding="12 14">
         <UILayout dir="h" align="center">
           <UILabel style="cardTitle">各區銷售（萬）</UILabel>
           <UILayout flex="1"/>
@@ -276,7 +267,7 @@
       </UILayout>
     </UILayout>
     <UILayout padding="24" align="start">
-      <UILayout style="hudCard">
+      <UILayout style="hudCard" gap="8" padding="12 14">
         <UILayout dir="h" align="center">
           <UILabel style="cardTitle">三組玩家的分布</UILabel>
           <UILayout flex="1"/>
@@ -286,7 +277,7 @@
       </UILayout>
     </UILayout>
     <UILayout padding="24" align="start">
-      <UILayout style="hudCard">
+      <UILayout style="hudCard" gap="8" padding="12 14">
         <UILayout dir="h" align="center">
           <UILabel style="cardTitle">每小時活躍玩家</UILabel>
           <UILayout flex="1"/>
@@ -296,7 +287,7 @@
       </UILayout>
     </UILayout>
     <UILayout padding="24" align="start">
-      <UILayout style="hudCard">
+      <UILayout style="hudCard" gap="8" padding="12 14">
         <UILayout dir="h" align="center">
           <UILabel style="cardTitle">各類型遊戲營收（萬）</UILabel>
           <UILayout flex="1"/>
@@ -306,7 +297,7 @@
       </UILayout>
     </UILayout>
     <UILayout padding="24" align="start">
-      <UILayout style="hudCard">
+      <UILayout style="hudCard" gap="8" padding="12 14">
         <UILayout dir="h" align="center">
           <UILabel style="cardTitle">團隊協作網路</UILabel>
           <UILayout flex="1"/>
@@ -316,7 +307,7 @@
       </UILayout>
     </UILayout>
     <UILayout padding="24" align="start">
-      <UILayout style="hudCard">
+      <UILayout style="hudCard" gap="8" padding="12 14">
         <UILayout dir="h" align="center">
           <UILabel style="cardTitle">角色能力</UILabel>
           <UILayout flex="1"/>
@@ -326,7 +317,7 @@
       </UILayout>
     </UILayout>
     <UILayout padding="24" align="start">
-      <UILayout style="hudCard">
+      <UILayout style="hudCard" gap="8" padding="12 14">
         <UILayout dir="h" align="center">
           <UILabel style="cardTitle">各類型遊戲每週玩家（萬人）</UILabel>
           <UILayout flex="1"/>
@@ -336,7 +327,7 @@
       </UILayout>
     </UILayout>
     <UILayout padding="24" align="start">
-      <UILayout style="hudCard">
+      <UILayout style="hudCard" gap="8" padding="12 14">
         <UILayout dir="h" align="center">
           <UILabel style="cardTitle">玩家在遊戲類型之間的流動</UILabel>
           <UILayout flex="1"/>
@@ -346,7 +337,7 @@
       </UILayout>
     </UILayout>
     <UILayout padding="24" align="start">
-      <UILayout style="hudCard">
+      <UILayout style="hudCard" gap="8" padding="12 14">
         <UILayout dir="h" align="center">
           <UILabel style="cardTitle">玩家位置的密度</UILabel>
           <UILayout flex="1"/>

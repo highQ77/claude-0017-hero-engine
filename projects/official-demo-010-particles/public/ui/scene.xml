@@ -1,24 +1,18 @@
 <!--
   official-demo-010-particles 的介面：左邊是說明面板，右邊是 3D 畫面。
   可以用 UI 編輯器（/ui-editor.html）編輯。程式在 src/main.ts（onClick、onChange 的處理函式）。
+  共用的樣式（配色、字級、面板、分頁、程式碼…）在 ui/demo-theme.xml，所有官方範例都一樣；這裡只寫這個範例自己的。
 -->
 <UI width="auto" height="auto" dir="h">
-  <UISkin for="UIButton" radius="8" padding="7 12" background="#2a3124" hoverBackground="#37402f" color="#e9f6d2" fontSize="13"/>
-  <UISkin for="UIToggle" fontSize="13" color="#e9f6d2"/>
-  <UIStyle name="title" fontSize="17" fontWeight="bold" color="#c8f07a"/>
-  <UIStyle name="text" fontSize="13" color="#c6cdbb" lineHeight="1.5"/>
-  <UIStyle name="hint" fontSize="12" color="#8f9884" lineHeight="1.5"/>
-  <UIStyle name="field" fontSize="12" color="#e9f6d2"/>
-  <UIStyle name="section" fontSize="13" fontWeight="bold" color="#c8f07a" marginTop="4"/>
-  <UIStyle name="codeBox" gap="3" padding="6 8" background="rgba(0,0,0,0.35)" radius="6"/>
-  <UIStyle name="codeLine" fontSize="12" color="#ffd166" fontFamily="monospace"/>
-  <UIStyle name="item" fontSize="12.5" color="#c6cdbb" lineHeight="1.5"/>
+  <UIImport src="demo-theme.xml"/>
+  <!-- 清單的一項：和 text 一樣的顏色，字小一點 -->
+  <UIStyle name="item" fontSize="12" color="#c6cdbb" lineHeight="1.5"/>
 
   <!-- ───────── 左：說明面板 ───────── -->
-  <UILayout id="panel" width="330" padding="16" gap="12" background="rgba(14,17,12,0.92)">
+  <UILayout id="panel" style="panel">
     <UILayout gap="2">
-      <UILabel fontSize="11" color="#8f9884">OFFICIAL DEMO 010</UILabel>
-      <UILabel fontSize="22" fontWeight="bold" color="#ffffff">粒子特效</UILabel>
+      <UILabel style="eyebrow">OFFICIAL DEMO 010</UILabel>
+      <UILabel style="heading">粒子特效</UILabel>
     </UILayout>
 
     <UIScrollView flex="1" gap="9">
