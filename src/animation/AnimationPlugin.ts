@@ -9,10 +9,11 @@ import { AnimationEventsLoader } from './EventsLoader';
 import { updateStateMachines } from './StateMachine';
 import { StateMachineLoader } from './StateMachineLoader';
 import { TweenManager } from './Tween';
-import { TweensKey } from './keys';
+import { type AnimationControl, AnimationControlKey, TweensKey } from './keys';
+import { createAnimationControl } from './control';
 import { registerSceneCodecs } from '../scene/SceneFile';
 import { animationCodecs } from './sceneCodecs';
-export { TweensKey } from './keys';
+export { AnimationControlKey, TweensKey } from './keys';
 
 /** 補間在 update 階段的優先度（使用者系統預設 0，先執行） */
 export const TWEEN_PRIORITY = 100;
@@ -33,6 +34,7 @@ export class AnimationPlugin implements Plugin {
   private offCodecs: () => void = () => {};
   private _tweens: TweenManager | null = null;
   private _animators: AnimatorController | null = null;
+  private control: AnimationControl | null = null;
   private loader: StateMachineLoader | null = null;
   private eventsLoader: AnimationEventsLoader | null = null;
   private ecs: EcsPlugin | null = null;
@@ -62,6 +64,9 @@ export class AnimationPlugin implements Plugin {
 
     const tweens = (this._tweens = new TweenManager(world));
     world.setResource(TweensKey, tweens);
+    // 行為樹節點、腳本不用引用動畫模組就能控制動畫
+    const control = (this.control = createAnimationControl(world));
+    world.setResource(AnimationControlKey, control);
     this.offCodecs = registerSceneCodecs(ecs.world, animationCodecs);
 
     // 動畫根物件：優先用 SceneObject（模型），否則用網格
@@ -124,6 +129,9 @@ export class AnimationPlugin implements Plugin {
     this._tweens?.stopAll();
     this._animators?.dispose();
     if (this.world?.getResource(TweensKey) === this._tweens) this.world?.removeResource(TweensKey);
+    if (this.control && this.world?.getResource(AnimationControlKey) === this.control)
+      this.world?.removeResource(AnimationControlKey);
+    this.control = null;
     this._tweens = this._animators = null;
     this.ecs = this.world = null;
   }

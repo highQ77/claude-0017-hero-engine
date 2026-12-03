@@ -47,11 +47,13 @@ export type {
 } from './StateMachine';
 export {
   AnimationPlugin,
+  AnimationControlKey,
   TweensKey,
   TWEEN_PRIORITY,
   STATE_MACHINE_PRIORITY,
   ANIMATOR_PRIORITY,
 } from './AnimationPlugin';
+export type { AnimationControl, AnimationStatus } from './keys';
 
 // ───────── 小工具函式（依用途分類）─────────
 

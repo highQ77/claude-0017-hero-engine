@@ -55,7 +55,8 @@ const RULES: Record<string, { deps: string[]; keys?: string[]; files?: string[] 
   web3d: { deps: ['core', 'ecs', 'scene', 'render', 'ui2d'] },
   // OpenBone 骨骼動畫：介面元件 <UIOpenBone>（3D 面板也用同一個元件）；畫面圖層（OpenBonePlugin）用引擎的繪製器
   openbone: { deps: ['core', 'render', 'ui2d'] },
-  ai: { deps: ['core', 'ecs', 'scene', 'physics'] },
+  // 動畫的行為樹節點：只用 animation 的資源鍵（AnimationControlKey；有 AnimationPlugin 時才有作用）
+  ai: { deps: ['core', 'ecs', 'scene', 'physics'], keys: ['animation'] },
   scripts: { deps: ['core', 'ecs', 'scene'], keys: ['render', 'input', 'audio', 'physics', 'animation', 'assets'] },
   // 最上層：套件管理只需要資源鍵與註冊用的小檔案（完整的引擎 API 在 api.ts，由遊戲決定要不要用）
   plugins: { deps: ['core', 'ecs'], keys: ['assets', 'shaders'], files: ['ui2d/registry'] },

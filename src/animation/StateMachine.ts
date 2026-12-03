@@ -644,14 +644,16 @@ function runLayer(
     });
     world.events.emit(AnimationStateChanged, { entity, from, to: name, transition, layer });
   };
-  if (rt.state === null || !graph.states[rt.state]) enter(graph.initial, 0, null);
-  else {
+  // 剛開始：進入一開始的狀態，同一幀接著檢查轉換（之前送出的觸發器、已經成立的條件不用等一幀）
+  const starting = rt.state === null || !graph.states[rt.state];
+  if (starting) enter(graph.initial, 0, null);
+  if (rt.state !== null && graph.states[rt.state]) {
     const current = graph.states[rt.state];
     // 速度輸入每幀更新；先算這一幀播到哪裡，再判斷離開時間
     if (current.speedInput) target.speed = stateSpeed(sm, def, current);
     // 混合的權重每幀依輸入更新
     if (current.blend) target.blend = stateBlend(sm, def, current)!;
-    advance();
+    if (!starting) advance();
     for (const [index, t] of graph.transitions.entries()) {
       if (t.from !== '*' && t.from !== rt.state) continue;
       const triggers = t.conditions?.filter((c) => isTriggerInput(def, sm, c.input)).map((c) => c.input) ?? [];

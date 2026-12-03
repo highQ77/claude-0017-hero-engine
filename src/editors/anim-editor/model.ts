@@ -505,9 +505,19 @@ export function usageCode(file: AnimSMFile, path: string, model: string): string
   lines.push(
     '',
     '// 進入、離開狀態時做事（播音效、開關攻擊判定…）',
-    'world.events.on(AnimationStateChanged, ({ entity, from, to }) => {',
-    `  if (entity === 角色 && to === '${first}') console.log('從', from, '進入 ${first}');`,
+    'world.events.on(AnimationStateChanged, ({ entity, from, to, layer }) => {',
+    `  if (entity === 角色 && layer === 0 && to === '${first}') console.log('從', from, '進入 ${first}');`,
     '});',
+  );
+  const layers = file.layers ?? [];
+  if (layers.length) {
+    lines.push('', '// 圖層的目前狀態（AnimationStateChanged 的 layer：0 是基本的狀態，1 起是圖層）');
+    layers.forEach((l, i) => lines.push(`console.log(sm.layers[${i}].state); // ${l.name}`));
+  }
+  lines.push(
+    '',
+    '// 片段裡有根骨骼的移動（不是原地的動作）時，讓角色跟著走：',
+    '// <Animator rootMotion="apply"/>，或 rootMotion="delta" 再用 animator.rootDelta 交給角色控制器',
   );
   return lines.join('\n');
 }

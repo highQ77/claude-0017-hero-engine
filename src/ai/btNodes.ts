@@ -11,6 +11,7 @@
  * 同時有 PathFollower 而且有導航網格時用找路（會繞過牆），否則直線前往。
  */
 import * as THREE from 'three';
+import { type AnimationControl, AnimationControlKey } from '../animation/keys';
 import type { Entity, World } from '../ecs';
 import { defineEvent } from '../ecs/Events';
 import { Name, Parent, Transform } from '../scene';
@@ -244,6 +245,22 @@ function goTo(ctx: BTLeafContext, m: Mover, p: THREE.Vector3, stopDistance: numb
   m.agent.mode = 'arrive';
   return m.agent.arrived ? 'success' : 'running';
 }
+
+// ───────── 動畫 ─────────
+
+/** 動畫控制（需要 AnimationPlugin；沒有時警告一次） */
+function animOf(ctx: BTLeafContext): AnimationControl | null {
+  const c = ctx.world.getResource(AnimationControlKey);
+  if (!c) warnOnce(ctx, 'no-anim', '動畫類的節點需要 AnimationPlugin');
+  return c ?? null;
+}
+
+const animLayer: BTParamDef = {
+  type: 'string',
+  label: '圖層',
+  default: '',
+  hint: '狀態機的圖層名稱；留空是基本的狀態',
+};
 
 // ───────── 警告 ─────────
 
@@ -799,6 +816,157 @@ const BUILTIN_DEFS: BTNodeDef[] = [
     },
     tick(ctx) {
       ctx.world.events.emit(BTEvent, { entity: ctx.entity, name: ctx.params.event as string, value: ctx.params.value });
+    },
+  },
+  // ── 動畫 ──
+  {
+    type: 'animInput',
+    category: 'action',
+    title: '設定動畫輸入',
+    icon: '🎚',
+    description:
+      '設定動畫狀態機的輸入（數字或開關），例如追擊時 speed 設成 4。實體要有 AnimationStateMachine；觸發器請用「觸發動畫」。',
+    params: {
+      input: { type: 'string', label: '輸入', default: 'speed', hint: '動畫編輯器裡的輸入名稱' },
+      value: { type: 'value', label: '值', default: 0, hint: '數字、true／false，或 $黑板欄位' },
+    },
+    tick(ctx) {
+      const c = animOf(ctx);
+      const v = ctx.params.value;
+      if (!c) return 'failure';
+      if (typeof v !== 'number' && typeof v !== 'boolean') {
+        warnOnce(ctx, 'anim-value', `設定動畫輸入：值要是數字或 true／false（現在是 ${JSON.stringify(v)}）`);
+        return 'failure';
+      }
+      if (c.setInput(ctx.entity, ctx.params.input as string, v)) return 'success';
+      warnOnce(ctx, 'no-sm', '設定動畫輸入：實體沒有 AnimationStateMachine');
+      return 'failure';
+    },
+  },
+  {
+    type: 'animTrigger',
+    category: 'action',
+    title: '觸發動畫',
+    icon: '⚡',
+    description:
+      '觸發動畫狀態機的觸發器（攻擊、跳躍這類發生一次的事）。觸發後馬上成功；要等動作做完，後面接「等待動畫」。',
+    params: {
+      input: { type: 'string', label: '觸發器', default: 'attack', hint: '動畫編輯器裡 trigger 型別的輸入名稱' },
+    },
+    tick(ctx) {
+      const c = animOf(ctx);
+      if (!c) return 'failure';
+      if (c.fireTrigger(ctx.entity, ctx.params.input as string)) return 'success';
+      warnOnce(ctx, 'no-sm', '觸發動畫：實體沒有 AnimationStateMachine');
+      return 'failure';
+    },
+  },
+  {
+    type: 'animWait',
+    category: 'action',
+    title: '等待動畫',
+    icon: '⏳',
+    description:
+      '等動畫狀態機進入某個狀態、那個狀態的片段播完一次，或離開那個狀態。從下一幀開始看（前面的「觸發動畫」這時才換狀態），狀態留空是那時的狀態：「觸發動畫 → 等待動畫（播完一次）」就是等攻擊做完。超過時間限制就失敗。',
+    params: {
+      state: { type: 'string', label: '狀態', default: '', hint: '留空：下一幀的狀態（剛觸發的動作）' },
+      until: {
+        type: 'select',
+        label: '等到',
+        default: 'finish',
+        options: [
+          ['enter', '進入狀態'],
+          ['finish', '播完一次'],
+          ['leave', '離開狀態'],
+        ],
+      },
+      layer: animLayer,
+      timeout: num('時間限制', 5, { min: 0, step: 0.5, unit: '秒', hint: '0：不限' }),
+    },
+    tick(ctx) {
+      const c = animOf(ctx);
+      if (!c) return 'failure';
+      const { params: p, state } = ctx;
+      const st = c.status(ctx.entity, p.layer as string);
+      if (!st) {
+        warnOnce(ctx, 'no-sm', '等待動畫：實體沒有 Animator（或沒有這個圖層）');
+        return 'failure';
+      }
+      if (state.elapsed === undefined) {
+        // 第一次：狀態機還沒處理這一幀的觸發器、輸入（它在 lateUpdate），下一幀才開始看
+        state.elapsed = 0;
+        state.entered = false;
+        return 'running';
+      }
+      if (state.target === undefined) state.target = (p.state as string) || st.state;
+      state.elapsed = (state.elapsed as number) + ctx.dt;
+      const want = state.target as string | null;
+      const inState = st.state === want;
+      if (inState) state.entered = true;
+      const until = p.until as string;
+      if (until === 'enter' && inState) return 'success';
+      if (until === 'leave' && !inState && (state.entered || want === null)) return 'success';
+      if (until === 'finish') {
+        if (inState && (st.finished || (st.duration > 0 && st.stateTime >= st.duration))) return 'success';
+        // 進去過又離開了（被別的轉換換掉）也算結束
+        if (state.entered && !inState) return 'success';
+      }
+      const timeout = p.timeout as number;
+      return timeout > 0 && (state.elapsed as number) >= timeout ? 'failure' : 'running';
+    },
+  },
+  {
+    type: 'animState',
+    category: 'condition',
+    title: '動畫狀態是',
+    icon: '🎞',
+    description: '動畫狀態機目前在這個狀態（例如還在攻擊時不要移動）。',
+    params: {
+      state: { type: 'string', label: '狀態', default: 'idle' },
+      layer: animLayer,
+    },
+    tick(ctx) {
+      const st = animOf(ctx)?.status(ctx.entity, ctx.params.layer as string);
+      return st?.state === ctx.params.state;
+    },
+  },
+  {
+    type: 'animPlay',
+    category: 'action',
+    title: '播放動畫',
+    icon: '▶',
+    description: '直接播放模型的動畫片段（實體沒有動畫狀態機時用；有狀態機時請用輸入控制）。不循環時可以等播完才成功。',
+    params: {
+      clip: { type: 'string', label: '片段', default: '', hint: '模型裡的動畫片段名稱' },
+      loop: { type: 'boolean', label: '循環', default: false },
+      fade: num('淡入', 0.25, { min: 0, step: 0.05, unit: '秒' }),
+      wait: { type: 'boolean', label: '等播完', default: true, hint: '不循環時等片段播完才成功' },
+    },
+    tick(ctx) {
+      const c = animOf(ctx);
+      if (!c) return 'failure';
+      const { params: p, state } = ctx;
+      const clip = p.clip as string;
+      if (!state.started) {
+        if (!c.play(ctx.entity, clip, { loop: p.loop as boolean, fade: p.fade as number, restart: true })) {
+          warnOnce(ctx, 'no-animator', '播放動畫：實體沒有 Animator');
+          return 'failure';
+        }
+        state.started = true;
+        if (p.loop || !p.wait) return 'success';
+        return 'running';
+      }
+      const st = c.status(ctx.entity);
+      // 模型裡沒有這個片段（或模型還在載入）
+      if (!st || st.clip === null) {
+        state.waited = ((state.waited as number) ?? 0) + ctx.dt;
+        if ((state.waited as number) < 5) return 'running';
+        warnOnce(ctx, 'no-clip', `播放動畫：沒有片段「${clip}」`);
+        return 'failure';
+      }
+      // 被別的程式換掉片段也算結束
+      if (st.clip !== clip) return 'success';
+      return st.finished ? 'success' : 'running';
     },
   },
   {

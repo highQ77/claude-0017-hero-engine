@@ -55,7 +55,7 @@ import {
   writeAnimEventsFile,
   writeAnimSMFile,
 } from './files';
-import { GraphView, type Selection } from './graph';
+import { GraphView, type Selection, statesSelection } from './graph';
 import {
   ANY,
   type Issue,
@@ -206,6 +206,7 @@ function evToSave(): AnimEventsFile {
 const graph = new GraphView($('graph'), {
   select: (sel) => select(sel),
   moveNode: (name, x, y) => change(() => setPos(name, x, y), { keepProps: true }),
+  moveNodes: (moves) => change(() => moves.forEach(([n, x, y]) => setPos(n, x, y)), { keepProps: true }),
   connect: (from, to) => addTransition(from, to),
   addState: (x, y) => addState([x, y]),
   rename: (name) => promptRenameState(name),
@@ -276,6 +277,7 @@ function redo(): void {
 function validSelection(sel: Selection): Selection {
   if (!sel) return null;
   if (sel.kind === 'state') return g().states[sel.name] ? sel : null;
+  if (sel.kind === 'states') return statesSelection(sel.names.filter((n) => g().states[n]));
   if (sel.kind === 'transition') return g().transitions[sel.index] ? sel : null;
   if (sel.kind === 'event') return events.clips[sel.clip]?.[sel.index] ? sel : null;
   return file.inputs[sel.name] ? sel : null;
@@ -399,6 +401,19 @@ async function deleteSelected(): Promise<void> {
     if (n && !(await showConfirm(`刪除狀態「${sel.name}」和連到它的 ${n} 個轉換？`, { danger: true, ok: '刪除' })))
       return;
     change(() => deleteState(g(), sel.name));
+  } else if (sel.kind === 'states') {
+    const set = new Set(sel.names);
+    const n = g().transitions.filter((t) => set.has(t.from) || set.has(t.to)).length;
+    if (
+      !(await showConfirm(`刪除 ${set.size} 個狀態${n ? `和連到它們的 ${n} 個轉換` : ''}？`, {
+        danger: true,
+        ok: '刪除',
+      }))
+    )
+      return;
+    change(() => {
+      for (const name of set) deleteState(g(), name);
+    });
   } else if (sel.kind === 'transition') {
     change(() => void g().transitions.splice(sel.index, 1));
   } else if (sel.kind === 'event') {
@@ -439,6 +454,25 @@ function duplicateSelected(): void {
       })
     )
       select({ kind: 'state', name });
+  } else if (sel?.kind === 'states') {
+    // 複製好幾個狀態：它們之間的轉換一起複製
+    const map = new Map<string, string>();
+    if (
+      change(() => {
+        const v = g();
+        for (const n of sel.names) {
+          const name = uniqueName(n, [...Object.keys(v.states), ...map.values()]);
+          map.set(n, name);
+          v.states[name] = structuredClone(v.states[n]);
+          const pos = v.editor?.positions?.[n];
+          if (pos) setPos(name, pos[0] + 40, pos[1] + 40);
+        }
+        for (const t of [...v.transitions])
+          if (map.has(t.from) && map.has(t.to))
+            v.transitions.push({ ...structuredClone(t), from: map.get(t.from)!, to: map.get(t.to)! });
+      })
+    )
+      select(statesSelection([...map.values()]));
   } else if (sel?.kind === 'event') {
     const list = eventsOf(events, sel.clip);
     const copy = { ...list[sel.index], time: snapTime(list[sel.index].time + 2 / FPS) };
@@ -460,6 +494,30 @@ function duplicateSelected(): void {
     )
       select({ kind: 'transition', index });
   }
+}
+
+/** 選了好幾個狀態：清單、一開始的狀態、刪除、複製 */
+function renderStatesProps(names: string[]): void {
+  $('propsTitle').textContent = '狀態';
+  props.append(head(`${names.length} 個狀態`, '多選'));
+  props.append(
+    h('div', 'p-desc', '拖曳其中一個方塊一起移動；Shift+點加入或拿掉；Shift+拖曳空白處框選；⌘/Ctrl+A 全選。'),
+  );
+  const list = h('div', 't-list');
+  for (const n of names) {
+    const r = h('div', 't-row');
+    r.append(h('span', '', n), h('span', 'why', g().states[n]?.clip ?? ''));
+    r.title = '點一下只選這個狀態';
+    r.addEventListener('click', () => select({ kind: 'state', name: n }));
+    list.append(r);
+  }
+  props.append(list);
+  const actions = h('div', 'p-actions');
+  actions.append(
+    button('複製一份', duplicateSelected, '', '⌘/Ctrl+D：連同它們之間的轉換'),
+    button('刪除', () => void deleteSelected(), 'danger', 'Delete'),
+  );
+  props.append(actions);
 }
 
 // ───────── 小元件 ─────────
@@ -588,6 +646,7 @@ function renderProps(): void {
     else renderClipProps();
   } else if (!sel && layerIdx > 0) renderLayerProps();
   else if (sel?.kind === 'state') renderStateProps(sel.name);
+  else if (sel?.kind === 'states') renderStatesProps(sel.names);
   else if (sel?.kind === 'transition') renderTransitionProps(sel.index);
   else if (sel?.kind === 'input') renderInputProps(sel.name);
   else renderFileProps();
@@ -2534,6 +2593,9 @@ window.addEventListener('keydown', (e) => {
   } else if (mod && e.key.toLowerCase() === 'y') {
     e.preventDefault();
     redo();
+  } else if (mod && e.key.toLowerCase() === 'a' && mode === 'sm') {
+    e.preventDefault();
+    select(statesSelection(Object.keys(g().states)));
   } else if (mod && e.key.toLowerCase() === 'd') {
     e.preventDefault();
     duplicateSelected();

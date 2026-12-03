@@ -45,6 +45,8 @@ export interface AnimStateView {
   /** 檔案載入好了 */
   loaded: boolean;
   inputs: { name: string; type: string; value: unknown }[];
+  /** 圖層的狀態與權重 */
+  layers: { name: string; state: string | null; weight: number }[];
 }
 
 /** 屬性面板需要編輯器提供的東西 */
@@ -603,6 +605,12 @@ export class Inspector {
         return;
       }
       live.append(row('目前狀態', h('code', 'insp-id', v.state ?? '（還沒開始）'), '執行中的狀態（唯讀）'));
+      for (const l of v.layers) {
+        const w = l.weight < 1 ? `（${Math.round(l.weight * 100)}%）` : '';
+        live.append(
+          row(`圖層 ${l.name}`, h('code', 'insp-id', `${l.state ?? '—'}${w}`), '這個圖層目前的狀態與權重（唯讀）'),
+        );
+      }
       for (const input of v.inputs) {
         const text =
           input.type === 'trigger'

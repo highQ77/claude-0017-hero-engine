@@ -172,6 +172,11 @@ describe('動畫編輯器：資料處理', () => {
     expect(code).toContain("play.setInput(sm, 'speed', 3)");
     expect(code).toContain("play.setInput(sm, 'grounded', true)");
     expect(code).toContain("play.fireTrigger(sm, 'attack')");
+    expect(code).toContain('rootMotion="apply"');
+    expect(code).not.toContain('sm.layers');
+    const f = soldier();
+    f.layers = [{ name: 'upper', initial: 'none', states: { none: {} }, transitions: [] }];
+    expect(usageCode(f, 'a', 'b')).toContain('console.log(sm.layers[0].state); // upper');
   });
 
   it('混合樹：檢查、輸入改名與刪除、用到的地方、節點文字', () => {

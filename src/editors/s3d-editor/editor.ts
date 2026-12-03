@@ -289,6 +289,7 @@ const inspector = new Inspector($('props'), doc, {
         type: def.type,
         value: def.type === 'trigger' ? null : (sm.params[name] ?? null),
       })),
+      layers: sm.layers.map((l) => ({ name: l.name, state: l.state, weight: Math.round(l.weight * 100) / 100 })),
     };
   },
   pickPoints: (onPoint) => viewport.pickPoints(onPoint),

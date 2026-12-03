@@ -13,6 +13,8 @@ import { ANY, type Issue, NODE_H, NODE_W, blendText, nodePositions, transitionTe
 /** 選取的東西 */
 export type Selection =
   | { kind: 'state'; name: string }
+  /** 好幾個狀態（框選、Shift+點） */
+  | { kind: 'states'; names: string[] }
   | { kind: 'transition'; index: number }
   | { kind: 'input'; name: string }
   /** 事件模式：片段的第幾個事件 */
@@ -23,6 +25,8 @@ export interface GraphEvents {
   select(sel: Selection): void;
   /** 拖曳方塊放開（位置已經對齊格線） */
   moveNode(name: string, x: number, y: number): void;
+  /** 一起拖曳好幾個方塊放開 */
+  moveNodes(moves: [name: string, x: number, y: number][]): void;
   /** 從 from 拉一條轉換到 to */
   connect(from: string, to: string): void;
   /** 在這個位置新增狀態 */
@@ -34,6 +38,19 @@ export interface GraphEvents {
 const SVG = 'http://www.w3.org/2000/svg';
 const GRID = 10;
 const snap = (v: number) => Math.round(v / GRID) * GRID;
+
+/** 選取的狀態名稱 */
+export function selectedStates(sel: Selection): string[] {
+  if (sel?.kind === 'state') return [sel.name];
+  if (sel?.kind === 'states') return sel.names;
+  return [];
+}
+
+/** 狀態名稱清單 → 選取（0 個是 null、1 個是單一狀態） */
+export function statesSelection(names: readonly string[]): Selection {
+  if (!names.length) return null;
+  return names.length === 1 ? { kind: 'state', name: names[0] } : { kind: 'states', names: [...names] };
+}
 
 export class GraphView {
   /** 狀態沒有片段時節點上的文字（圖層的狀態可以不播） */
@@ -203,7 +220,7 @@ export class GraphView {
     el.style.top = `${y}px`;
     el.style.width = `${NODE_W}px`;
     el.style.height = `${NODE_H}px`;
-    if (this.selection?.kind === 'state' && this.selection.name === name) el.classList.add('selected');
+    if (selectedStates(this.selection).includes(name)) el.classList.add('selected');
     const level = issues.some((i) => i.level === 'error') ? 'error' : issues.length ? 'warn' : '';
     if (level) el.classList.add(`issue-${level}`);
     const head = h('div', 'sm-head');
@@ -334,7 +351,10 @@ export class GraphView {
     if (e.button !== 0 || (e.target as HTMLElement).classList.contains('sm-port')) return;
     e.stopPropagation();
     const el = this.nodes.get(name)!;
-    const start = this.positions.get(name)!;
+    const sel = selectedStates(this.selection);
+    // 拖曳選取中的方塊：選取的方塊一起移動
+    const group = sel.length > 1 && sel.includes(name) ? sel.filter((n) => this.nodes.has(n)) : [name];
+    const starts = new Map(group.map((n) => [n, this.positions.get(n)!]));
     const sx = e.clientX;
     const sy = e.clientY;
     let moved = false;
@@ -344,10 +364,13 @@ export class GraphView {
       const dy = (ev.clientY - sy) / this.zoom;
       if (!moved && Math.hypot(dx, dy) < 3) return;
       moved = true;
-      const p: [number, number] = [snap(start[0] + dx), snap(start[1] + dy)];
-      this.positions.set(name, p);
-      el.style.left = `${p[0]}px`;
-      el.style.top = `${p[1]}px`;
+      for (const [n, start] of starts) {
+        const p: [number, number] = [snap(start[0] + dx), snap(start[1] + dy)];
+        this.positions.set(n, p);
+        const nel = this.nodes.get(n)!;
+        nel.style.left = `${p[0]}px`;
+        nel.style.top = `${p[1]}px`;
+      }
       this.drawEdges();
     };
     const up = () => {
@@ -355,8 +378,14 @@ export class GraphView {
       el.removeEventListener('pointerup', up);
       el.removeEventListener('pointercancel', up);
       if (moved) {
-        const [x, y] = this.positions.get(name)!;
-        this.events.moveNode(name, x, y);
+        if (group.length === 1) {
+          const [x, y] = this.positions.get(name)!;
+          this.events.moveNode(name, x, y);
+        } else this.events.moveNodes(group.map((n) => [n, ...this.positions.get(n)!]));
+      } else if (name !== ANY && e.shiftKey) {
+        // Shift+點：加入或拿掉
+        const next = sel.includes(name) ? sel.filter((n) => n !== name) : [...sel, name];
+        this.events.select(statesSelection(next));
       } else if (name !== ANY) this.events.select({ kind: 'state', name });
     };
     el.addEventListener('pointermove', move);
@@ -398,6 +427,7 @@ export class GraphView {
   private bindPanZoom(): void {
     this.root.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 && e.button !== 1) return;
+      if (e.button === 0 && e.shiftKey) return this.boxSelect(e);
       const sx = e.clientX;
       const sy = e.clientY;
       const start = { ...this.pan };
@@ -437,6 +467,40 @@ export class GraphView {
       },
       { passive: false },
     );
+  }
+
+  /** Shift+拖曳空白處：框選狀態（加到目前選取的狀態上） */
+  private boxSelect(e: PointerEvent): void {
+    e.preventDefault();
+    const [x0, y0] = this.toWorld(e.clientX, e.clientY);
+    const before = selectedStates(this.selection);
+    const box = h('div', 'box-select');
+    this.world.append(box);
+    capture(this.root, e.pointerId);
+    let names: string[] = [];
+    const move = (ev: PointerEvent) => {
+      const [x1, y1] = this.toWorld(ev.clientX, ev.clientY);
+      const l = Math.min(x0, x1);
+      const t = Math.min(y0, y1);
+      const r = Math.max(x0, x1);
+      const b = Math.max(y0, y1);
+      Object.assign(box.style, { left: `${l}px`, top: `${t}px`, width: `${r - l}px`, height: `${b - t}px` });
+      names = [];
+      for (const [n, [px, py]] of this.positions)
+        if (n !== ANY && px < r && px + NODE_W > l && py < b && py + NODE_H > t) names.push(n);
+      for (const [n, el] of this.nodes) el.classList.toggle('boxed', names.includes(n));
+    };
+    const up = () => {
+      this.root.removeEventListener('pointermove', move);
+      this.root.removeEventListener('pointerup', up);
+      this.root.removeEventListener('pointercancel', up);
+      box.remove();
+      for (const el of this.nodes.values()) el.classList.remove('boxed');
+      this.events.select(statesSelection([...new Set([...before, ...names])]));
+    };
+    this.root.addEventListener('pointermove', move);
+    this.root.addEventListener('pointerup', up);
+    this.root.addEventListener('pointercancel', up);
   }
 
   private apply(): void {

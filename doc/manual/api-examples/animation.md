@@ -494,6 +494,38 @@ const velocity = animator.rootDelta.clone().divideScalar(1 / 60);
 console.log(velocity.length(), animator.rootYaw);
 ```
 
+## AnimationControlKey
+動畫控制的資源鍵：不引用整個動畫模組就能設定狀態機的輸入、觸發、看目前的狀態（行為樹的動畫節點、腳本用）。AnimationPlugin 安裝時提供，沒有安裝時拿到 undefined。
+
+```ts
+const world = new World();
+const control = world.getResource(AnimationControlKey);
+console.log(control ? '有動畫' : '沒有 AnimationPlugin');
+```
+
+## AnimationControl
+動畫控制：依實體設定輸入、觸發、讀目前的狀態，或直接播放片段。實體沒有狀態機（或 Animator）時回傳 false／null。
+
+```ts
+function attack(world: World, e: Entity): void {
+  const anim: AnimationControl | undefined = world.getResource(AnimationControlKey);
+  if (!anim) return;
+  anim.setInput(e, 'speed', 0);
+  anim.fireTrigger(e, 'attack');
+  console.log(anim.getInput(e, 'speed'), anim.status(e)?.state);
+}
+console.log(typeof attack);
+```
+
+## AnimationStatus
+`AnimationControl.status` 的結果：狀態機目前的狀態、進入狀態後的時間、目前的片段與播放進度、是否播完。
+
+```ts
+const s: AnimationStatus = { state: 'attack', stateTime: 0.3, clip: 'Attack', time: 0.3, duration: 0.6, finished: false };
+const progress = s.duration > 0 ? s.stateTime / s.duration : 0;
+console.log(`${s.state} ${Math.round(progress * 100)}%`);
+```
+
 ## AnimationStateMachineData
 狀態機元件的資料：狀態機檔案（`src`，自動載入成定義）或直接給的定義、輸入（參數）的目前值、目前與上一個狀態、進入目前狀態後片段播放的時間（`time`）。
 
