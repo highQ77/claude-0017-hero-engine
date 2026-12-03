@@ -1,0 +1,15 @@
+{
+  "format": "hero-animev",
+  "version": 1,
+  "clips": {
+    "Walk": [
+      { "time": 0.284, "name": "step", "string": "left", "sound": "sounds/step.wav", "volume": 0.5 },
+      { "time": 0.827, "name": "step", "string": "right", "sound": "sounds/step.wav", "volume": 0.5 }
+    ],
+    "Run": [
+      { "time": 0.257, "name": "step", "string": "left", "sound": "sounds/step.wav", "volume": 0.7 },
+      { "time": 0.618, "name": "step", "string": "right", "sound": "sounds/step.wav", "volume": 0.7 }
+    ]
+  },
+  "editor": { "model": "models/Soldier.glb" }
+}

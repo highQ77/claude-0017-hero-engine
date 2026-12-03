@@ -149,7 +149,7 @@ engine.use(new RenderPlugin({ shadows: true }));
 | 專案                              | 內容                           |
 | --------------------------------- | ------------------------------ |
 | `official-demo-000-start`         | 用到引擎所有功能的完整範例遊戲 |
-| `official-demo-001-animation`     | 動畫                           |
+| `official-demo-001-animation`     | 動畫：補間、時間軸、程式組的動作、程式裡定義的狀態機 |
 | `official-demo-002-physics`       | 物理                           |
 | `official-demo-003-ui2d-ui3d`     | 2D／3D 介面、UICanvas 畫布     |
 | `official-demo-004-transition`    | 場景轉場                       |
@@ -159,6 +159,7 @@ engine.use(new RenderPlugin({ shadows: true }));
 | `official-demo-008-d3`            | d3.js 互動圖表：12 種圖（2D 介面與 3D 看板） |
 | `official-demo-009-web3d`         | 3D 網頁面板：iframe 網頁、HTML 表單放進 3D 場景 |
 | `official-demo-010-particles`     | 粒子特效：粒子編輯器做的特效檔放進場景（ParticleFx）、點地面產生爆炸 |
+| `official-demo-011-animodel`      | 3D 模型動畫：有骨架的 glb 片段、動畫編輯器的狀態機檔案（混合樹、上半身圖層）、腳步事件、行為樹控制動畫 |
 | `hero-racing`                     | 賽車：程式生成賽道與車身（不用 3D 建模軟體）、HDR 天空反射、跟著車子的陰影、環境光遮蔽、電影感後製（暗角、顆粒、景深）、程式合成的音效（引擎換檔、輪胎尖叫、撞牆、倒數）、街機操控與甩尾、軟牆碰撞、3 輛 AI、計圈與名次 |
 | `hero-webos`                      | Hero WebOS：網頁桌面（毛玻璃視窗、工作列、開始選單、內建應用程式） |
 

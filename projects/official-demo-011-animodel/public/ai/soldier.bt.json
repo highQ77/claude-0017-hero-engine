@@ -1,0 +1,132 @@
+{
+  "format": "hero-bt",
+  "version": 1,
+  "blackboard": {
+    "walk": {
+      "type": "number",
+      "default": 1.7
+    },
+    "run": {
+      "type": "number",
+      "default": 4.3
+    }
+  },
+  "root": {
+    "type": "repeat",
+    "id": "n1",
+    "label": "一直重複",
+    "params": {
+      "times": 0
+    },
+    "children": [
+      {
+        "type": "sequence",
+        "id": "n2",
+        "label": "巡邏的一輪",
+        "children": [
+          {
+            "type": "animInput",
+            "id": "n3",
+            "label": "走路",
+            "params": {
+              "input": "speed",
+              "value": "$walk"
+            }
+          },
+          {
+            "type": "wait",
+            "id": "n4",
+            "params": {
+              "seconds": 3
+            }
+          },
+          {
+            "type": "animInput",
+            "id": "n5",
+            "label": "跑步",
+            "params": {
+              "input": "speed",
+              "value": "$run"
+            }
+          },
+          {
+            "type": "wait",
+            "id": "n6",
+            "params": {
+              "seconds": 2.5
+            }
+          },
+          {
+            "type": "animInput",
+            "id": "n7",
+            "label": "停下來",
+            "params": {
+              "input": "speed",
+              "value": 0
+            }
+          },
+          {
+            "type": "wait",
+            "id": "n8",
+            "params": {
+              "seconds": 1.5
+            }
+          },
+          {
+            "type": "animInput",
+            "id": "n9",
+            "label": "張開手臂",
+            "params": {
+              "input": "pose",
+              "value": true
+            }
+          },
+          {
+            "type": "animWait",
+            "id": "n10",
+            "label": "等到進入 tpose",
+            "params": {
+              "state": "tpose",
+              "until": "enter",
+              "timeout": 2
+            }
+          },
+          {
+            "type": "animState",
+            "id": "n11",
+            "label": "確認是 tpose",
+            "params": {
+              "state": "tpose"
+            }
+          },
+          {
+            "type": "wait",
+            "id": "n12",
+            "params": {
+              "seconds": 1.5
+            }
+          },
+          {
+            "type": "animInput",
+            "id": "n13",
+            "label": "放下",
+            "params": {
+              "input": "pose",
+              "value": false
+            }
+          },
+          {
+            "type": "animWait",
+            "id": "n14",
+            "label": "等到離開 tpose",
+            "params": {
+              "state": "tpose",
+              "until": "leave",
+              "timeout": 2
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

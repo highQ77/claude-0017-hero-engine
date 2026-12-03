@@ -1,0 +1,143 @@
+<!--
+  official-demo-011-animodel 的介面：左邊是說明面板（五個分頁），右邊透明、讓滑鼠操作 3D 畫面。
+  可以用 UI 編輯器（/ui-editor.html）編輯。程式在 src/main.ts（onClick、onChange 的處理函式）。
+-->
+<UI width="auto" height="auto" dir="h">
+  <UISkin for="UIButton" radius="8" padding="7 12" background="#2a3124" hoverBackground="#37402f" color="#e9f6d2" fontSize="13"/>
+  <UISkin for="UISlider" width="100%"/>
+  <UISkin for="UIToggle" fontSize="13" color="#e9f6d2"/>
+  <UIStyle name="tab" flex="1" padding="8 2" fontSize="12" activeBackground="#9acd32" activeColor="#141a07" fontWeight="bold"/>
+  <UIStyle name="title" fontSize="17" fontWeight="bold" color="#c8f07a"/>
+  <UIStyle name="text" fontSize="13" color="#c6cdbb" lineHeight="1.5"/>
+  <UIStyle name="hint" fontSize="12" color="#8f9884" lineHeight="1.5"/>
+  <UIStyle name="field" fontSize="12" color="#e9f6d2"/>
+  <UIStyle name="code" fontSize="12" color="#ffd166" fontFamily="monospace" padding="6 8" background="rgba(0,0,0,0.35)" radius="6"/>
+  <UIStyle name="box" gap="4" padding="10" background="rgba(255,255,255,0.04)" radius="8"/>
+  <UIStyle name="big" fontSize="18" fontWeight="bold" color="#ffd166"/>
+
+  <UILayout id="panel" width="350" padding="16" gap="12" background="rgba(14,17,12,0.9)">
+    <UILayout gap="2">
+      <UILabel fontSize="11" color="#8f9884">OFFICIAL DEMO 011</UILabel>
+      <UILabel fontSize="22" fontWeight="bold" color="#ffffff">3D 模型動畫</UILabel>
+      <UILabel style="hint">models/Soldier.glb：有骨架的 glTF，附帶 Idle、Walk、Run、TPose 四個片段</UILabel>
+    </UILayout>
+
+    <UILayout dir="h" gap="3">
+      <UIButton text="片段" style="tab" select="pages:clip"/>
+      <UIButton text="混合樹" style="tab" select="pages:blend"/>
+      <UIButton text="圖層" style="tab" select="pages:layer"/>
+      <UIButton text="移動事件" style="tab" select="pages:root"/>
+      <UIButton text="行為樹" style="tab" select="pages:bt"/>
+    </UILayout>
+
+    <UIStackView id="pages" flex="1" transition="fade" onChange="page">
+      <!-- ① 播放片段 -->
+      <UIScrollView id="clip" gap="10">
+        <UILabel style="title">播放模型的片段（Animator）</UILabel>
+        <UILabel style="text">Model 載入 .glb 時，模型附帶的動畫片段一起載入；同一個實體加上 Animator，指定片段名稱就會播放。換片段時用 fade 秒數交叉淡化。</UILabel>
+        <UILabel style="code">world.spawn(Model.with({ url: 'models/Soldier.glb' }), Animator.with({ play: 'Idle', fade: 0.3 }))</UILabel>
+        <UILabel style="field">片段（Animator.play）</UILabel>
+        <UISelect id="clipName" value="Idle" onChange="clipPlay">
+          <UIOption value="Idle">Idle：待機</UIOption>
+          <UIOption value="Walk">Walk：走路</UIOption>
+          <UIOption value="Run">Run：跑步</UIOption>
+          <UIOption value="TPose">TPose：張開手臂</UIOption>
+        </UISelect>
+        <UILabel style="field">速度（speed，負數倒著播）</UILabel>
+        <UISlider id="clipSpeed" min="-2" max="3" step="0.1" value="1" showValue="true" suffix="x" onInput="clipSpeed"/>
+        <UILabel style="field">交叉淡化（fade）</UILabel>
+        <UISlider id="clipFade" min="0" max="1.5" step="0.05" value="0.3" showValue="true" suffix=" 秒" onInput="clipFade"/>
+        <UILayout dir="h" gap="12" align="center">
+          <UIToggle id="clipLoop" text="循環（loop）" checked="true" onChange="clipLoop"/>
+          <UIToggle id="clipPaused" text="暫停" onChange="clipPause"/>
+        </UILayout>
+        <UILayout style="box">
+          <UILabel id="clipInfo" style="field">載入中…</UILabel>
+          <UIProgressBar id="clipProgress" width="100%" value="0" height="6" fill="#9acd32"/>
+        </UILayout>
+        <UILabel style="hint">左右兩個士兵同時播：左邊直接切換（fade 0），右邊用上面的 fade 交叉淡化，可以比較兩者的差別。</UILabel>
+      </UIScrollView>
+
+      <!-- ② 混合樹 -->
+      <UIScrollView id="blend" gap="10">
+        <UILabel style="title">狀態機檔案與混合樹</UILabel>
+        <UILabel style="text">動畫編輯器（/anim-editor.html）存的 anims/soldier.animsm.json：狀態 move 是一維混合樹，依輸入 speed 同時播 Idle、Walk、Run，權重隨速度連續變化，腳步自動對齊。</UILabel>
+        <UILabel style="code">AnimationStateMachine.with({ src: 'anims/soldier.animsm.json' }) play.setInput(sm, 'speed', 3)</UILabel>
+        <UILabel style="field">輸入 speed（公尺／秒；Walk 在 1.7、Run 在 4.3）</UILabel>
+        <UISlider id="blendSpeed" min="0" max="5" step="0.05" value="0" showValue="true" onInput="blendSpeed"/>
+        <UILayout style="box">
+          <UILabel style="hint">每個片段的權重（blendWeights）</UILabel>
+          <UILayout dir="h" gap="8" align="center"><UILabel style="field" width="44">Idle</UILabel><UIProgressBar id="wIdle" flex="1" value="100" height="8" fill="#9acd32"/></UILayout>
+          <UILayout dir="h" gap="8" align="center"><UILabel style="field" width="44">Walk</UILabel><UIProgressBar id="wWalk" flex="1" value="0" height="8" fill="#5fb3e0"/></UILayout>
+          <UILayout dir="h" gap="8" align="center"><UILabel style="field" width="44">Run</UILabel><UIProgressBar id="wRun" flex="1" value="0" height="8" fill="#ffb347"/></UILayout>
+        </UILayout>
+        <UIToggle id="blendPose" text="輸入 pose（任何狀態 → tpose）" onChange="blendPose"/>
+        <UILayout dir="h" gap="8" align="center">
+          <UILabel style="hint">目前的狀態</UILabel>
+          <UILabel id="blendState" style="big">move</UILabel>
+        </UILayout>
+        <UILabel style="hint">地面跟著速度往後捲，看起來像在跑步機上；也可以在動畫編輯器打開這個檔案，拖曳混合圖上的點試試看，存檔後這裡會自動更新。</UILabel>
+      </UIScrollView>
+
+      <!-- ③ 圖層 -->
+      <UIScrollView id="layer" gap="10">
+        <UILabel style="title">圖層與骨骼遮罩</UILabel>
+        <UILabel style="text">anims/soldier-upper.animsm.json 在基本的動作（走、跑）上面加了圖層 upper：遮罩只有 mixamorigSpine1 和它的子骨骼（上半身），所以腳繼續走路、手臂張開。</UILabel>
+        <UILabel style="code">"layers": [{ "name": "upper", "mask": ["mixamorigSpine1"], "weightInput": "arms", … }]</UILabel>
+        <UILabel style="field">基本的動作：輸入 speed</UILabel>
+        <UISlider id="layerSpeed" min="0" max="5" step="0.05" value="1.7" showValue="true" onInput="layerSpeed"/>
+        <UIToggle id="layerRaise" text="輸入 raise：upper 圖層進入 raise（TPose）" checked="true" onChange="layerRaise"/>
+        <UILabel style="field">圖層的權重（輸入 arms，0：不影響，1：完全蓋過）</UILabel>
+        <UISlider id="layerArms" min="0" max="1" step="0.05" value="1" showValue="true" onInput="layerArms"/>
+        <UILayout style="box">
+          <UILabel id="layerInfo" style="field">…</UILabel>
+        </UILayout>
+        <UILabel style="hint">左邊的士兵沒有圖層，只播基本的動作，可以對照。</UILabel>
+      </UIScrollView>
+
+      <!-- ④ 根骨骼位移與動畫事件 -->
+      <UIScrollView id="root" gap="10">
+        <UILabel style="title">移動與動畫事件</UILabel>
+        <UILabel style="text">Soldier 的片段是原地動作，所以由程式依輸入 speed 移動角色。混合樹的位置（Walk 1.7、Run 4.3）就是腳著地時的速度，移動速度等於 speed 時腳不會滑。anims/soldier.animev.json 在 Walk、Run 著地的那一格標了 step 事件：播放腳步聲，程式在腳的位置留下腳印。</UILabel>
+        <UILabel style="code">Animator.with({ events: 'anims/soldier.animev.json' }) world.events.on(AnimationClipEvent, …)</UILabel>
+        <UILayout style="box">
+          <UILabel style="field">W／↑ 加速、S／↓ 減速、A D／← → 轉彎</UILabel>
+          <UILabel style="hint">程式設定輸入 speed，並以同樣的速度往前移動</UILabel>
+        </UILayout>
+        <UIToggle id="rootOn" text="移動角色（關掉時原地踏步）" checked="true"/>
+        <UILabel id="rootInfo" style="field">…</UILabel>
+        <UILayout style="box">
+          <UILabel style="hint">事件紀錄（AnimationClipEvent）</UILabel>
+          <UILabel id="eventLog" style="field" fontFamily="monospace"> </UILabel>
+        </UILayout>
+        <UILabel style="hint">聲音要先點一下畫面或按鍵才會出來（瀏覽器的限制）。</UILabel>
+        <UILabel style="hint">片段本身會往前走時（Mixamo 下載時不勾 In Place），改用 Animator 的 rootMotion: 'apply'：片段裡 Hips 的水平移動自動搬到實體上，程式不用移動角色。</UILabel>
+      </UIScrollView>
+
+      <!-- ⑤ 行為樹 -->
+      <UIScrollView id="bt" gap="10">
+        <UILabel style="title">行為樹控制動畫</UILabel>
+        <UILabel style="text">ai/soldier.bt.json（行為樹編輯器 /bt-editor.html）用動畫節點驅動同一個狀態機：設定動畫輸入（走、跑、停）、等待動畫（進入／離開 tpose）、動畫狀態是。遊戲程式一行都不用寫。</UILabel>
+        <UILabel style="code">Brain.with({ src: 'ai/soldier.bt.json' })</UILabel>
+        <UILayout style="box">
+          <UILabel style="hint">巡邏的一輪（依順序，做完重來）</UILabel>
+          <UILabel id="bt0" style="field">🎚 speed = $walk（1.7），等 3 秒</UILabel>
+          <UILabel id="bt1" style="field">🎚 speed = $run（4.3），等 2.5 秒</UILabel>
+          <UILabel id="bt2" style="field">🎚 speed = 0，等 1.5 秒</UILabel>
+          <UILabel id="bt3" style="field">🎚 pose = true，⏳ 等到進入 tpose</UILabel>
+          <UILabel id="bt4" style="field">✓ 動畫狀態是 tpose，等 1.5 秒</UILabel>
+          <UILabel id="bt5" style="field">🎚 pose = false，⏳ 等到離開 tpose</UILabel>
+        </UILayout>
+        <UILayout dir="h" gap="8" align="center">
+          <UILabel style="hint">狀態機</UILabel>
+          <UILabel id="btState" style="big">-</UILabel>
+          <UILabel id="btSpeed" style="hint"> </UILabel>
+        </UILayout>
+        <UILabel style="hint">三個士兵用同一個行為樹檔案，各自有自己的黑板：右邊兩個的走、跑速度（vars）不一樣。</UILabel>
+      </UIScrollView>
+    </UIStackView>
+
+    <UILabel style="hint">拖曳畫面轉動視角，滾輪縮放（先點一下畫面）</UILabel>
+  </UILayout>
+  <UIToast placement="top"/>
+</UI>

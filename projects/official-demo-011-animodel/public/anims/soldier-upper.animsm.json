@@ -1,0 +1,37 @@
+{
+  "format": "hero-animsm",
+  "version": 1,
+  "initial": "move",
+  "inputs": {
+    "speed": { "type": "number", "default": 1.7 },
+    "raise": { "type": "bool", "default": true },
+    "arms": { "type": "number", "default": 1 }
+  },
+  "states": {
+    "move": {
+      "blend": {
+        "input": "speed",
+        "clips": [{ "clip": "Idle", "at": 0 }, { "clip": "Walk", "at": 1.7 }, { "clip": "Run", "at": 4.3 }]
+      }
+    }
+  },
+  "transitions": [],
+  "layers": [
+    {
+      "name": "upper",
+      "mask": ["mixamorigSpine1"],
+      "weightInput": "arms",
+      "initial": "none",
+      "states": { "none": {}, "raise": { "clip": "TPose" } },
+      "transitions": [
+        { "from": "none", "to": "raise", "conditions": [{ "input": "raise" }], "fade": 0.25 },
+        { "from": "raise", "to": "none", "conditions": [{ "input": "raise", "value": false }], "fade": 0.25 }
+      ]
+    }
+  ],
+  "editor": {
+    "model": "models/Soldier.glb",
+    "positions": { "*": [0, -140], "move": [0, 0] },
+    "layers": { "upper": { "*": [0, -140], "none": [0, 0], "raise": [300, 0] } }
+  }
+}

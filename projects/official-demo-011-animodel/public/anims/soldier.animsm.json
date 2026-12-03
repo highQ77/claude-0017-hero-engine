@@ -1,0 +1,26 @@
+{
+  "format": "hero-animsm",
+  "version": 1,
+  "initial": "move",
+  "inputs": {
+    "speed": { "type": "number", "default": 0 },
+    "pose": { "type": "bool", "default": false }
+  },
+  "states": {
+    "move": {
+      "blend": {
+        "input": "speed",
+        "clips": [{ "clip": "Idle", "at": 0 }, { "clip": "Walk", "at": 1.7 }, { "clip": "Run", "at": 4.3 }]
+      }
+    },
+    "tpose": { "clip": "TPose" }
+  },
+  "transitions": [
+    { "from": "*", "to": "tpose", "conditions": [{ "input": "pose" }], "fade": 0.3 },
+    { "from": "tpose", "to": "move", "conditions": [{ "input": "pose", "value": false }], "fade": 0.3 }
+  ],
+  "editor": {
+    "model": "models/Soldier.glb",
+    "positions": { "*": [0, -140], "move": [0, 0], "tpose": [300, 0] }
+  }
+}
