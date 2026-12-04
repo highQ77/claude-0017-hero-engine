@@ -23,7 +23,9 @@ HERO 遊戲引擎 = Threejs 繪圖引擎 x Claude 引擎實作 x William77 組�
 | `render`             | 繪製（WebGPU／WebGL）、陰影、動態解析度、繪製圖層                                       |
 | `postfx` / `shaders` | 後製效果、自訂著色器與節點圖材質                                                        |
 | `animation`          | 補間、時間軸、動畫狀態機                                                                |
+| `openbone`           | OpenBone 骨骼動畫（.obonb／.obon）：骨架、網格變形、IK、動畫狀態機，介面裡用 `<UIOpenBone>` |
 | `physics`            | 物理（[Rapier](https://rapier.rs/)）                                                    |
+| `terrain`            | 地形：高度圖、貼圖混合、植被，搭配物理的高度場碰撞體與尋路格子                          |
 | `particles`          | 粒子系統                                                                                |
 | `audio`              | 音效與 3D 音效                                                                          |
 | `input`              | 鍵盤、滑鼠、觸控、按鍵綁定                                                              |
