@@ -174,6 +174,47 @@ engine.start();
   <tr><td><code>neutral</code></td><td>坐好（以上都不是）；沒有人、還沒校正時是 <code>none</code></td></tr>
 </table>
 <p>標著 model 的只有 <code>detector: 'model'</code> 有（classic 看不出手在身體前面的位置）。<code>cam.lean</code> 是連續的傾斜量 -1～1（往玩家的右邊為正），直接當方向盤用；<code>cam.depth</code> 是連續的前後量 -1～1（往前靠為正，頭寬 ±25% 是 ±1），可以當油門、煞車。</p>
+
+<p>新增的姿勢在第二支範例影片 <code>'sampleGestures'</code>：7.8 秒往前靠、9.3 秒往後仰、15.3 秒指向左邊、16.9 秒指向右邊、23.5 秒雙手交叉、25.3 秒拉弓（左手拿弓）、27.1 秒摸頭、28.7 秒摸肩膀。這個範例用 model，四個 model 專屬的姿勢也看得到：</p>
+<script type="text/plain" class="example" data-lang="ts" data-title="指向、前後、交叉、拉弓、摸頭、摸肩" data-height="400">
+import { engineApi, PluginManager } from '@engine/plugins';
+import { spawn } from '@engine/render';
+import type { UILabel } from '@engine/ui2d';
+import camkit, { CamKitKey, type CamPose } from '@engine/packages/camkit';
+import { engine, ui, world } from './engine';
+
+spawn.camera(world);
+const plugins = new PluginManager(engine, { api: engineApi });
+// 交叉、拉弓、摸頭、摸肩膀只有 model 有；指向、前後 classic 也有
+await plugins.install(camkit, { source: 'sampleGestures', detector: 'model' });
+const cam = world.getResource(CamKitKey)!;
+ui.loadString(`<UI>
+  <UICamView overlay="debug"/>
+  <UILabel id="pose" position="absolute" left="16" top="12" fontSize="28" color="#ffffff"/>
+  <UILabel id="depth" position="absolute" left="16" bottom="12" fontSize="16" color="#ffffff"/>
+</UI>`);
+const NAME: Partial<Record<CamPose, string>> = {
+  pointLeft: '👈 指向左邊',
+  pointRight: '指向右邊 👉',
+  leanForward: '往前靠',
+  leanBack: '往後仰',
+  crossArms: '❌ 雙手交叉',
+  drawBowLeft: '🏹 拉弓（左手拿弓）',
+  drawBowRight: '🏹 拉弓（右手拿弓）',
+  touchHead: '摸頭',
+  touchShoulders: '摸肩膀',
+};
+cam.on('pose', (e) => {
+  ui.require<UILabel>('pose').setText(NAME[e.pose] ?? '');
+  console.log(`${cam.time.toFixed(1)} 秒（${cam.sampleLabel}）：${e.pose}`);
+  // 拉弓放開的那一刻放箭
+  if (e.previous.startsWith('drawBow')) console.log('　→ 放箭！');
+});
+// 往前靠、往後仰的連續值：-1～1，當油門、煞車
+engine.on('update', () => ui.require<UILabel>('depth').setText(`cam.depth = ${cam.depth.toFixed(2)}`));
+engine.start();
+</script>
+
 <h2>左右手</h2>
 <p><code>cam.hands.left</code>、<code>cam.hands.right</code> 分開追蹤玩家的左手、右手（膚色）：<code>found</code> 找到、<code>active</code> 舉到肩膀附近以上、<code>x</code>、<code>y</code> 畫面座標。左右和姿勢一樣以玩家為準。<code>overlay="debug"</code> 的偵錯圖層以畫面為準：畫面左邊的手綠色圈「左」、右邊的手紅色圈「右」（預設鏡像時就是玩家的左手、右手；<code>mirror: false</code> 時人面對鏡頭，畫面左邊是玩家的右手），手放下時淡一點；白點是游標（<code>cam.hand</code>，畫面右側的手）；停留按鈕游標、左手、右手都接受。</p>
 <script type="text/plain" class="example" data-lang="ts" data-title="左手綠色圈、右手紅色圈" data-height="400">
@@ -287,6 +328,53 @@ engine.on('update', () => {
   if (!input.actions.wasPressed('clap')) return;
   ui.require<UILabel>('claps').setText(`拍手 ${++claps} 下`);
   console.log(`${cam.time.toFixed(1)} 秒：拍手`);
+});
+engine.start();
+</script>
+
+<p>新增的手勢在第二支範例影片 <code>'sampleGestures'</code>：4 秒點頭、6 秒搖頭、11 秒往上滑（同時是舉起左手的那一刻）、13.2 秒往下滑、21.6 秒斜劈、30.3 秒出拳（左手，只有 model）。斜劈的 <code>direction</code> 是揮的方向，出拳的 <code>hand</code> 是哪一隻手；點頭、搖頭綁在動作上，當成「是」「否」：</p>
+<script type="text/plain" class="example" data-lang="ts" data-title="上下滑、斜劈、點頭、搖頭、舉手那一刻、出拳" data-height="400">
+import { engineApi, PluginManager } from '@engine/plugins';
+import { spawn } from '@engine/render';
+import type { UILabel } from '@engine/ui2d';
+import camkit, { CamKitKey, type CamGesture } from '@engine/packages/camkit';
+import { engine, input, ui, world } from './engine';
+
+spawn.camera(world);
+const plugins = new PluginManager(engine, { api: engineApi });
+// 出拳只有 model 有；其他 classic 也有
+await plugins.install(camkit, { source: 'sampleGestures', detector: 'model' });
+const cam = world.getResource(CamKitKey)!;
+ui.loadString(`<UI>
+  <UICamView overlay="debug"/>
+  <UILabel id="gesture" position="absolute" left="16" top="12" fontSize="28" color="#ffffff"/>
+</UI>`);
+const NAME: Partial<Record<CamGesture, string>> = {
+  swipeUp: '⬆ 往上滑',
+  swipeDown: '⬇ 往下滑',
+  slash: '⚔ 斜劈',
+  nod: '點頭',
+  shake: '搖頭',
+  raiseLeft: '舉起左手',
+  raiseRight: '舉起右手',
+  raiseBoth: '舉起雙手',
+  punch: '👊 出拳',
+};
+cam.on('gesture', (e) => {
+  let text = NAME[e.gesture];
+  if (!text) return; // 揮手、左右滑動、拍手見上面的範例
+  // 斜劈的方向：畫面座標的單位向量，換成角度（0 度是往右、90 度是往下）
+  if (e.direction) text += `（${Math.round((Math.atan2(e.direction.y, e.direction.x) * 180) / Math.PI)} 度）`;
+  if (e.hand) text += `（${e.hand === 'left' ? '左手' : '右手'}）`;
+  ui.require<UILabel>('gesture').setText(text);
+  console.log(`${cam.time.toFixed(1)} 秒（${cam.sampleLabel}）：${text}`);
+});
+// 點頭、搖頭當成是、否（鍵盤 Y、N 也可以）
+input.actions.bind('yes', ['KeyY', 'Cam:nod']);
+input.actions.bind('no', ['KeyN', 'Cam:shake']);
+engine.on('update', () => {
+  if (input.actions.wasPressed('yes')) console.log('　→ 回答：是');
+  if (input.actions.wasPressed('no')) console.log('　→ 回答：否');
 });
 engine.start();
 </script>

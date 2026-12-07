@@ -181,14 +181,15 @@ engine.start();
 ```
 
 ## CamPose
-持續的姿勢：要連續 0.2 秒（`holdTime`）才確認，換姿勢時觸發 `pose` 事件；每一幀也可以直接問 `cam.pose`。左右以玩家為準。`crossArms`、`drawBowLeft`／`drawBowRight`（拉弓，左右是拿弓的手）、`touchHead`、`touchShoulders` 要用身體關鍵點，只有 `detector: 'model'` 有。
+持續的姿勢：要連續 0.2 秒（`holdTime`）才確認，換姿勢時觸發 `pose` 事件；每一幀也可以直接問 `cam.pose`。左右以玩家為準。`crossArms`、`drawBowLeft`／`drawBowRight`（拉弓，左右是拿弓的手）、`touchHead`、`touchShoulders` 要用身體關鍵點，只有 `detector: 'model'` 有。第二支範例影片 `'sampleGestures'` 在 7.8 秒往前靠、9.3 秒往後仰、15.3 秒指向左邊、16.9 秒指向右邊、23.5 秒雙手交叉、25.3 秒拉弓、27.1 秒摸頭、28.7 秒摸肩膀。
 
 ```ts height=360
 import camkit, { CamKitKey, type CamPose } from '@engine/packages/camkit';
 
 spawn.camera(world);
 const plugins = new PluginManager(engine, { api: engineApi });
-await plugins.install(camkit, { source: 'sample' });
+// 第二支範例影片、model：指向、前後、交叉、拉弓、摸頭、摸肩膀都看得到（第一支 'sample' 是舉手、傾斜、低頭、張開雙臂）
+await plugins.install(camkit, { source: 'sampleGestures', detector: 'model' });
 const cam = world.getResource(CamKitKey)!;
 ui.loadString(`<UI><UICamView overlay="silhouette"/><UILabel id="pose" position="absolute" left="12" top="10" fontSize="28" color="#fff"/></UI>`);
 const text: Record<CamPose, string> = {
@@ -198,19 +199,23 @@ const text: Record<CamPose, string> = {
   crossArms: '雙手交叉', drawBowLeft: '拉弓（左手拿弓）', drawBowRight: '拉弓（右手拿弓）',
   touchHead: '摸頭', touchShoulders: '摸肩膀',
 };
-cam.on('pose', (e) => ui.require<UILabel>('pose').setText(text[e.pose]));
+cam.on('pose', (e) => {
+  ui.require<UILabel>('pose').setText(text[e.pose]);
+  console.log(`${cam.time.toFixed(1)} 秒（${cam.sampleLabel}）：${e.pose}`);
+});
 engine.start();
 ```
 
 ## CamGesture
-一次性的動作：`swipeLeft`、`swipeRight`、`swipeUp`、`swipeDown`、`slash`（斜劈，方向在 `direction`）、`wave`、`nod`（點頭）、`shake`（搖頭）、`duck`（從坐好低頭的那一刻）、`raiseLeft`／`raiseRight`／`raiseBoth`（舉手的那一刻）、`clap`（雙手拍掌，每拍一下一次；`x`、`y` 是兩手合起來的位置）、`punch`（出拳，只有 `detector: 'model'`）、`pinch`（拇指和食指捏一下，要 `fingers: true`）；`punch`、`pinch` 的 `hand` 是哪一隻手。範例影片在 4 秒舉左手，13.7、16.3 秒揮手，17.8 秒向右滑動，27.7～28.9 秒拍手三下；其他手勢在第二支範例影片 `'sampleGestures'`。
+一次性的動作：`swipeLeft`、`swipeRight`、`swipeUp`、`swipeDown`、`slash`（斜劈，方向在 `direction`）、`wave`、`nod`（點頭）、`shake`（搖頭）、`duck`（從坐好低頭的那一刻）、`raiseLeft`／`raiseRight`／`raiseBoth`（舉手的那一刻）、`clap`（雙手拍掌，每拍一下一次；`x`、`y` 是兩手合起來的位置）、`punch`（出拳，只有 `detector: 'model'`）、`pinch`（拇指和食指捏一下，要 `fingers: true`）；`punch`、`pinch` 的 `hand` 是哪一隻手。範例影片在 4 秒舉左手，13.7、16.3 秒揮手，17.8 秒向右滑動，27.7～28.9 秒拍手三下；其他手勢在第二支範例影片 `'sampleGestures'`（這個範例用它）：4 秒點頭、6 秒搖頭、11 秒往上滑、13.2 秒往下滑、21.6 秒斜劈、30.3 秒出拳、35.5 與 36 秒捏。
 
 ```ts height=360
 import camkit, { CamKitKey, type CamGesture } from '@engine/packages/camkit';
 
 spawn.camera(world);
 const plugins = new PluginManager(engine, { api: engineApi });
-await plugins.install(camkit, { source: 'sample' });
+// 第二支範例影片、model、手指：點頭、搖頭、上下滑、斜劈、出拳、捏都看得到
+await plugins.install(camkit, { source: 'sampleGestures', detector: 'model', fingers: true });
 const cam = world.getResource(CamKitKey)!;
 ui.loadString(`<UI><UICamView/></UI>`);
 const text: Record<CamGesture, string> = {
@@ -230,7 +235,14 @@ const text: Record<CamGesture, string> = {
   punch: '出拳',
   pinch: '捏',
 };
-cam.on('gesture', (e) => console.log(`${cam.time.toFixed(1)} 秒：${text[e.gesture]}（x = ${e.x?.toFixed(2)}）`));
+cam.on('gesture', (e) => {
+  const extra = [
+    e.x !== undefined ? `x = ${e.x.toFixed(2)}` : '',
+    e.hand ? `${e.hand === 'left' ? '左手' : '右手'}` : '',
+    e.direction ? `方向 (${e.direction.x.toFixed(2)}, ${e.direction.y.toFixed(2)})` : '',
+  ].filter(Boolean);
+  console.log(`${cam.time.toFixed(1)} 秒（${cam.sampleLabel}）：${text[e.gesture]}（${extra.join('，')}）`);
+});
 engine.start();
 ```
 
