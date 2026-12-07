@@ -79,6 +79,26 @@ cam.on('pose', (e) => console.log(`${cam.time.toFixed(1)} 秒：${e.pose}（手�
 engine.start();
 </script>
 
+<h3>什麼時候用哪一種</h3>
+<p>簡單的原則：<b>環境可以控制、動作簡單時用 classic；環境沒辦法控制、或要用到只有 model 才有的動作時用 model。</b>兩種方式遊戲程式都一樣，不確定時先用 classic 開發，再用 <code>setDetector()</code> 在攝影機前比較。</p>
+<table>
+  <tr><th></th><th>適合 classic（opencv.js）</th><th>適合 model（MediaPipe）</th></tr>
+  <tr><td>遊玩的地方</td><td>固定的書桌、背景不會動（牆、書櫃），光線穩定</td><td>背景會動（後面有人走過、寵物、電視）、窗戶旁邊陽光一直變、在不同地方玩</td></tr>
+  <tr><td>開始的流程</td><td>可以請玩家先離開座位 1～2 秒讓程式學背景</td><td>玩家已經坐在鏡頭前、不方便離開（展場、教室、直接開始的小遊戲）</td></tr>
+  <tr><td>玩家</td><td>短袖、露出手，一般的白光或日光燈</td><td>長袖、手套、暖色燈光（膚色不準），衣服顏色和背景接近</td></tr>
+  <tr><td>用到的動作</td><td>舉手、張開雙臂、指向、傾斜、前後、低頭、點頭搖頭、揮手、滑動、斜劈、拍手、方向盤、虛擬按鈕</td><td>再加上雙手交叉、拉弓、摸頭、摸肩膀、出拳；雙手交叉、手在臉前面也要分得出左右手</td></tr>
+  <tr><td>電腦</td><td>比較舊的電腦、沒有可用的 GPU：classic 每格很快</td><td>有 GPU 的電腦（每格幾毫秒）；只有 CPU 時每格 20～40 毫秒，要把 <code>rate</code> 降到 15～20</td></tr>
+  <tr><td>下載與載入</td><td>只有影像處理程式庫（約 10 MB）：網頁小遊戲、希望很快開始</td><td>另外約 21 MB（第一次用到時下載，之後瀏覽器有快取）：可以接受載入時間的遊戲</td></tr>
+  <tr><td>隱私</td><td>完全不傳資料：給兒童、學校、對隱私要求高的場合</td><td>MediaPipe 會傳使用統計（不含影像）給 Google，要在隱私權說明告知玩家</td></tr>
+</table>
+<p>幾種常見的做法：</p>
+<ul>
+  <li><b>預設 classic，設定頁可以換 model</b>（範例專案 official-demo-013-camkit 的做法）：大部分玩家不用下載模型；環境不好、辨識不穩時自己切換。模型載入失敗（<code>status</code> 是 <code>'error'</code>）時改回 classic。</li>
+  <li><b>預設 model</b>：遊戲要用雙手交叉、拉弓、出拳這些動作，或是在展場、教室這類沒辦法控制背景與光線的地方。記得在隱私權說明寫上使用統計，並準備載入中的畫面。</li>
+  <li><b>只用 classic</b>：動作只有舉手、傾斜、揮手、按鈕，而且不想讓遊戲變大或傳任何資料。</li>
+</ul>
+<p>手指（<code>fingers: true</code>）和偵測方式無關：classic、model 都可以開，但它一定會載入 MediaPipe 的手部模型（約 7.8 MB）並傳使用統計。model 模式的揮手、滑動、拍手照樣用前後格相減，所以兩種方式都會載入 opencv.js。</p>
+
 <h2>建議的遊玩環境</h2>
 <table>
   <tr><th>項目</th><th>建議</th></tr>
