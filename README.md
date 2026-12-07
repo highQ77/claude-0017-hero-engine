@@ -201,4 +201,4 @@ Hero Engine 是免費的開源軟體，採用 [MIT 授權](LICENSE)：
 
 軟體依「現狀」提供，不附帶任何保證。
 
-使用的第三方套件各有自己的授權（three.js、Rapier、Yoga、lil-gui 等），請參閱 `node_modules` 中各套件的授權檔。
+使用的第三方套件各有自己的授權（three.js、Rapier、Yoga、lil-gui 等），請參閱 `node_modules` 中各套件的授權檔。OpenBone 骨骼動畫（`@engine/openbone`）是引擎自己的程式（MIT）；opencv.js 與 MediaPipe（含姿勢模型）是 Apache License 2.0，發布用到它們的遊戲時要附上授權條文與 NOTICE；MediaPipe 會把使用統計（不含影像）傳給 Google，詳見使用手冊「簡介」的「授權」。

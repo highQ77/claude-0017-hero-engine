@@ -1,6 +1,6 @@
 <!-- group: 畫面與操作 -->
 <h1>體感（CamKit）</h1>
-<p class="lead">用一般的攝影機做體感遊戲：玩家坐在電腦前、離攝影機約 1 公尺，不用任何控制器，用上半身玩——舉手、張開雙臂、左右傾斜、低頭閃躲、揮手、滑動，還可以用手去「碰」畫面上的按鈕。CamKit 是一個套件（<code>@engine/packages/camkit</code>），遊戲只看到姿勢名稱、數字與事件；底下的影像處理（背景相減、剪影、膚色；選用的身體關鍵點模型）封裝在套件裡面（套件自己載入 opencv.js 與 MediaPipe），CamKit 的 API 不會用到它們。預設不需要模型檔；影像只在瀏覽器裡處理、不會上傳。</p>
+<p class="lead">用一般的攝影機做體感遊戲：玩家坐在電腦前、離攝影機約 1 公尺，不用任何控制器，用上半身玩——舉手、張開雙臂、左右傾斜、低頭閃躲、揮手、滑動，還可以用手去「碰」畫面上的按鈕。CamKit 是一個套件（<code>@engine/packages/camkit</code>），遊戲只看到姿勢名稱、數字與事件；底下的影像處理（背景相減、剪影、膚色；選用的身體關鍵點模型）封裝在套件裡面（套件自己載入 opencv.js 與 MediaPipe），CamKit 的 API 不會用到它們。預設不需要模型檔；影像只在瀏覽器裡處理、不會上傳（model 模式的 MediaPipe 會傳使用統計給 Google，見「偵測方式」）。</p>
 
 <div class="tip">完整的範例在 <code>projects/official-demo-013-camkit</code>：選單用體感按鈕（停留觸發）開始、揮手與滑動切換分頁；「碰泡泡」泡泡出現在玩家身邊手搆得到的地方；「閃避」左右傾斜移動、低頭閃過飛來的東西、舉手接星星。可以切換範例影片／攝影機、偵測方式（classic／model）、顯示偵錯畫面、重新學背景、重新校正。</div>
 
@@ -53,10 +53,11 @@ engine.start();
   <tr><td>開始時</td><td>倒數、離開座位、學背景</td><td>不用學背景，坐著也能直接開始</td></tr>
   <tr><td>光線、衣服</td><td>怕光線大變化（會自動處理一部分）、暖色燈光、長袖</td><td>不怕</td></tr>
   <tr><td>雙手交叉、手在臉前面</td><td>左右可能對調、找不到手</td><td>分得出左右</td></tr>
-  <tr><td>下載</td><td>只有影像處理程式庫（約 10 MB）</td><td>另外約 21 MB（模型 5.8 MB＋執行環境），第一次用到時才下載，跟著專案發布、不依賴外部網站</td></tr>
+  <tr><td>下載</td><td>只有影像處理程式庫（約 10 MB）</td><td>另外約 21 MB（模型 5.8 MB＋執行環境），第一次用到時才下載，跟著專案發布、不從外部網站下載</td></tr>
   <tr><td>速度</td><td>很快</td><td>模型一格比較久：有 GPU 時幾毫秒，只有 CPU 時 20～40 毫秒；先用 GPU，不能用（或讀不回人像遮罩）時自動改用 CPU</td></tr>
 </table>
 <p>載入模型時 <code>cam.status</code> 是 <code>'starting'</code>，提示「正在載入身體偵測模型…」；載入失敗時 <code>status</code> 是 <code>'error'</code>，可以 <code>setDetector('classic')</code> 改回來。<code>overlay="debug"</code> 的偵錯圖層多了紫色的骨架（頭、肩膀、手臂，圖層名稱 <code>skeleton</code>）。<code>relearn()</code> 在 model 模式只清掉辨識狀態，不倒數；光線處理（<code>lockExposure</code> 等）只用在 classic。</p>
+<p>授權與隱私：opencv.js、MediaPipe 與姿勢模型都是 Apache License 2.0，發布遊戲時要附上授權條文（見<a href="#/intro">簡介</a>的「授權」）。MediaPipe 處理影像都在玩家的電腦上，但會把效能與使用情形的統計傳給 Google（約每 60 秒一次，不含影像，沒有可以關掉的選項）：用 model 模式時請在遊戲的隱私權說明告知玩家。classic 模式不會傳任何資料。</p>
 <p>範例影片是程式畫的人形，模型認不出來，所以 model 模式播範例影片時用影片腳本的骨架代替模型（不下載模型），結果和 classic 幾乎一樣；要看模型真正的效果請用攝影機。</p>
 <script type="text/plain" class="example" data-lang="ts" data-title="model 模式（範例影片用腳本的骨架）" data-height="400">
 import { engineApi, PluginManager } from '@engine/plugins';
