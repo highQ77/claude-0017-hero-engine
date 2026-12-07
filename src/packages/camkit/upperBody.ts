@@ -1,0 +1,214 @@
+/**
+ * 半身：從「最大區塊」的遮罩找頭頂、頭的位置、頭兩側的最高點，坐好時記下基準（純函式與狀態，不用 opencv）。
+ * 座標是處理解析度的像素（W×H）；門檻用肩寬 S 表示。
+ * 照 kinect-gesture-half 的 createUpperBody。
+ */
+import type { CamAnchor, CamKitThresholds } from './types';
+
+/** 外框（像素） */
+export interface PxBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** 坐好時的基準（像素） */
+export interface PxBaseline {
+  /** 頭頂 y */
+  top: number;
+  /** 頭的位置 x */
+  hx: number;
+  /** 肩寬 S（外框寬） */
+  w: number;
+}
+
+/** 一格的量測結果（像素） */
+export interface PxBody {
+  box: PxBox;
+  top: number;
+  hx: number;
+  /** 頭的範圍（左右各幾個像素） */
+  half: number;
+  /** 頭兩側的最高點（沒有時是 H） */
+  leftTop: number;
+  rightTop: number;
+  seated: boolean;
+}
+
+/** UpperBody.update 的結果 */
+export interface UpperBodyResult {
+  /** 有坐著的人 */
+  found: boolean;
+  body: PxBody | null;
+  base: PxBaseline | null;
+  /** 這一格剛校正 */
+  calibrated: boolean;
+  /** 這一格剛判定人離開（清掉基準） */
+  left: boolean;
+}
+
+/** 校正時「幾乎不變」的範圍（480 寬時的像素：寬 6、頭頂 4），依處理解析度換算 */
+const STABLE_W = 6 / 480;
+const STABLE_TOP = 4 / 480;
+
+/**
+ * 在遮罩的某個水平範圍裡，從 y0 往下找第一個有剪影的列
+ * @returns 列號；沒有時是 H
+ */
+export function topIn(mask: Uint8Array, W: number, H: number, x0: number, x1: number, y0 = 0): number {
+  const a = Math.max(0, Math.round(x0));
+  const b = Math.min(W - 1, Math.round(x1));
+  for (let y = Math.max(0, y0); y < H; y++) {
+    const row = y * W;
+    for (let x = a; x <= b; x++) if (mask[row + x]) return y;
+  }
+  return H;
+}
+
+/**
+ * 半身追蹤：每一格給最大區塊的遮罩（沒有區塊時給 null），算出頭與基準。
+ * 狀態：基準、校正的穩定格數、上一格的頭、連續看不到人的格數。
+ */
+export class UpperBody {
+  base: PxBaseline | null = null;
+  private stable = 0;
+  private prev: { w: number; top: number } | null = null;
+  private missing = 0;
+  private hx = 0;
+  private lastTop = -1;
+
+  constructor(private readonly th: () => CamKitThresholds) {}
+
+  /** 重新校正：清掉基準 */
+  reset(): void {
+    this.base = null;
+    this.prev = null;
+    this.stable = 0;
+    this.lastTop = -1;
+  }
+
+  /** 這一格沒有坐著的人；連續 leaveFrames 格沒有就清掉基準（left：之前有人，現在判定離開） */
+  private lost(): UpperBodyResult {
+    let left = false;
+    if (++this.missing > this.th().leaveFrames && (this.base || this.prev)) {
+      left = true;
+      this.reset();
+    }
+    return { found: false, body: null, base: this.base, calibrated: false, left };
+  }
+
+  /**
+   * @param mask 只有最大區塊的遮罩（0／非 0），W×H；null：這一格沒有夠大的區塊
+   * @param W 寬
+   * @param H 高
+   * @param box 區塊的外框
+   */
+  update(mask: Uint8Array | null, W: number, H: number, box: PxBox | null): UpperBodyResult {
+    if (!mask || !box) return this.lost();
+    // 半身：腰以下在畫面外，剪影一定碰到底邊（沒碰到 = 有人走過、站著，不算）
+    if (box.y + box.height < H - 2) return this.lost();
+    this.missing = 0;
+    const th = this.th();
+    const base = this.base;
+
+    // 頭頂：只看上一格頭的正中央（左右各 headCore 個肩寬）最高的剪影點，舉起的手在頭旁邊，不會被當成頭頂。
+    // 一格之內往上跳很多 = 手伸到頭的正上方，沿用上一格的頭頂。還沒校正時，頭就是整個剪影的最高點
+    const S = base ? base.w : box.width;
+    const half = Math.round(th.headSide * S);
+    const core = Math.round(th.headCore * S);
+    if (!base) {
+      const y = topIn(mask, W, H, box.x, box.x + box.width - 1, box.y);
+      if (y < H) {
+        const row = y * W;
+        for (let x = box.x; x < box.x + box.width; x++)
+          if (mask[row + x]) {
+            this.hx = x;
+            break;
+          }
+      }
+    }
+    let top = topIn(mask, W, H, this.hx - core, this.hx + core, box.y);
+    if (base && this.lastTop >= 0 && top < this.lastTop - th.headJump * S) top = this.lastTop;
+    this.lastTop = top;
+    // 頭的中心：頭頂往下 0.25 個肩寬、左右各 headSide 個肩寬內的剪影像素平均（傾斜時跟著頭移動）
+    const x0 = Math.max(0, Math.round(this.hx - half));
+    const x1 = Math.min(W - 1, Math.round(this.hx + half));
+    let sx = 0;
+    let n = 0;
+    const yEnd = Math.min(H, top + 0.25 * S);
+    for (let y = top; y < yEnd; y++) {
+      const row = y * W;
+      for (let x = x0; x <= x1; x++)
+        if (mask[row + x]) {
+          sx += x;
+          n++;
+        }
+    }
+    if (n) this.hx = sx / n;
+    const hx = this.hx;
+
+    // 頭以外，左右兩側的最高點：舉起的手
+    let leftTop = H;
+    let rightTop = H;
+    for (let y = box.y; y < H && (leftTop === H || rightTop === H); y++) {
+      const row = y * W;
+      for (let x = box.x; x < box.x + box.width; x++) {
+        if (!mask[row + x]) continue;
+        if (x < hx - half && leftTop === H) leftTop = y;
+        if (x > hx + half && rightTop === H) rightTop = y;
+      }
+    }
+
+    // 校正：沒碰到左右邊、外框和頭頂連續 calibrateFrames 格幾乎不變，就記下坐好時的頭頂、頭的位置、肩寬
+    let calibrated = false;
+    if (!base) {
+      const inside = box.x > 2 && box.x + box.width < W - 2;
+      const prev = this.prev;
+      this.stable =
+        inside && prev && Math.abs(box.width - prev.w) < STABLE_W * W && Math.abs(top - prev.top) < STABLE_TOP * W
+          ? this.stable + 1
+          : 0;
+      this.prev = { w: box.width, top };
+      if (this.stable >= th.calibrateFrames) {
+        this.base = { top, hx, w: box.width };
+        calibrated = true;
+      }
+    }
+    return {
+      found: true,
+      body: { box, top, hx, half, leftTop, rightTop, seated: true },
+      base: this.base,
+      calibrated,
+      left: false,
+    };
+  }
+}
+
+/** anchor 的位置：頭的位置 + dx 個肩寬、頭頂 + dy 個肩寬 */
+const ANCHORS: Record<CamAnchor, [number, number]> = {
+  aboveLeft: [-0.75, -0.25],
+  aboveRight: [0.75, -0.25],
+  shoulderLeft: [-1.05, 0.55],
+  shoulderRight: [1.05, 0.55],
+  sideLeft: [-0.7, 0.1],
+  sideRight: [0.7, 0.1],
+};
+
+/** anchor 超出畫面時往內收，離邊緣至少這麼多（畫面的比例） */
+const ANCHOR_MARGIN = 0.05;
+
+/**
+ * 跟著玩家擺放的位置：依坐好時的頭和肩寬算出（畫面座標，超出畫面時往內收）
+ * @param name 位置名稱
+ * @param base 基準（像素）
+ * @param W 處理的寬
+ * @param H 處理的高
+ */
+export function anchorPosition(name: CamAnchor, base: PxBaseline, W: number, H: number): { x: number; y: number } {
+  const [dx, dy] = ANCHORS[name];
+  const x = (base.hx + dx * base.w) / W;
+  const y = (base.top + dy * base.w) / H;
+  const c = (v: number) => Math.max(ANCHOR_MARGIN, Math.min(1 - ANCHOR_MARGIN, v));
+  return { x: c(x), y: c(y) };
+}

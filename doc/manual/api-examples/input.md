@@ -38,6 +38,32 @@ keys.releaseAll();
 console.log('全部放開之後：', [...keys.held], '，A 剛放開？', keys.wasReleased('KeyA'));
 ```
 
+外部裝置（跳舞墊、自製控制器、體感套件的 `'Cam:'`）：`input.registerDevice(前綴, buttons)` 之後，綁定字串 `'前綴:名稱'` 就查這個 ButtonSet，ActionMap 不用改。按空白鍵或「踩上」都會跳。
+
+```ts
+world.remove(spawn.camera(world, { position: [0, 1, 5], target: [0, 0.5, 0] }), OrbitControl);
+spawn.defaultLights(world);
+const ball = spawn.mesh(world, { geometry: { sphere: 0.3 }, material: '#3dd6c6', position: [0, 0.3, 0] });
+const pad = new ButtonSet();
+input.registerDevice('Dance', pad);
+input.actions.bind('jump', ['Space', 'Dance:up']);
+ui.loadString(`<UI><UIButton text="踩上（Dance:up）" position="absolute" left="10" top="10" onClick="step"/></UI>`);
+ui.setHandlers({
+  step: () => {
+    pad.press('up');
+    pad.release('up');
+  },
+});
+let vy = 0;
+engine.on('update', (time) => {
+  const p = world.require(ball, Transform).position;
+  if (input.actions.wasPressed('jump') && p.y <= 0.31) vy = 5;
+  vy -= 12 * time.delta;
+  p.y = Math.max(0.3, p.y + vy * time.delta);
+});
+engine.start();
+```
+
 ## GamepadState
 一支手把的狀態：搖桿、板機、按鈕。接上手把按任意鍵就會顯示。
 

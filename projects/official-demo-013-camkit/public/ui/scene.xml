@@ -1,0 +1,166 @@
+<!--
+  official-demo-013-camkit 的介面：左邊是說明面板（四個分頁），右邊是攝影機畫面與體感按鈕。
+  <UICamView>、<UICamButton> 由 camkit 套件註冊（engine.ts 安裝）；程式在 src/main.ts。
+  共用的樣式（配色、字級、面板、分頁、程式碼…）在 ui/demo-theme.xml，所有官方範例都一樣；這裡只寫這個範例自己的。
+-->
+<UI width="auto" height="auto" dir="h">
+  <UIImport src="demo-theme.xml"/>
+  <!-- 疊在攝影機畫面上的泡泡與選單按鈕 -->
+  <UIStyle name="bubble" width="96" height="96" background="rgba(120,200,255,0.35)" hoverBackground="rgba(160,220,255,0.55)" border="3 rgba(220,245,255,0.9)"/>
+  <UIStyle name="menuButton" width="128" height="72" fontSize="18" fontWeight="bold"/>
+  <UIStyle name="two" dir="h" gap="16"/>
+
+  <!-- ───────── 左：說明面板 ───────── -->
+  <UILayout id="panel" style="panel">
+    <UILayout gap="2">
+      <UILabel style="eyebrow">OFFICIAL DEMO 013</UILabel>
+      <UILabel style="heading">體感（CamKit）</UILabel>
+      <UILabel style="hint">坐在攝影機前約 1 公尺，用上半身玩：舉手、傾斜、低頭、揮手、碰按鈕</UILabel>
+    </UILayout>
+
+    <UILayout dir="h" gap="4">
+      <UIButton text="選單" style="tab" select="pages:menu"/>
+      <UIButton text="碰泡泡" style="tab" select="pages:bubbles"/>
+      <UIButton text="閃避" style="tab" select="pages:dodge"/>
+      <UIButton text="設定" style="tab" select="pages:settings"/>
+    </UILayout>
+
+    <UIStackView id="pages" flex="1" transition="fade" onChange="page">
+      <!-- ① 選單 -->
+      <UIScrollView id="menu" gap="10">
+        <UILabel style="title">用身體按按鈕</UILabel>
+        <UILabel style="text">開始時先離開座位 1～2 秒讓程式學背景，再坐回中間不動，校正好後頭的兩側會出現「碰泡泡」「閃避」：把左手或右手伸過去停在按鈕上 1.2 秒（停留觸發）就開始；手臂只是經過、手舉在按鈕上方不算。</UILabel>
+        <UILayout style="codeBox">
+          <UILabel style="codeLine">&lt;UICamButton anchor="sideLeft"</UILabel>
+          <UILabel style="codeLine">  trigger="dwell" onPress="goBubbles"/&gt;</UILabel>
+        </UILayout>
+        <UILayout style="box">
+          <UILabel style="hint">狀態</UILabel>
+          <UILabel id="status" style="stat">—</UILabel>
+          <UILabel id="statusInfo" style="field"></UILabel>
+        </UILayout>
+        <UILayout style="box">
+          <UILayout style="two">
+            <UILayout gap="2" flex="1">
+              <UILabel style="hint">姿勢（cam.pose）</UILabel>
+              <UILabel id="pose" style="stat">—</UILabel>
+            </UILayout>
+            <UILayout gap="2" flex="1">
+              <UILabel style="hint">最後的手勢</UILabel>
+              <UILabel id="gesture" style="stat">—</UILabel>
+            </UILayout>
+          </UILayout>
+          <UILabel style="hint">傾斜（cam.lean）</UILabel>
+          <UIProgressBar id="lean" value="50" width="100%" height="6" animate="0"/>
+        </UILayout>
+        <UILabel style="section">手勢換分頁</UILabel>
+        <UILabel style="text">手在胸口以上往左滑：下一頁；往右滑：上一頁；在頭頂附近揮手：回到選單（遊戲進行中不換）。</UILabel>
+      </UIScrollView>
+
+      <!-- ② 碰泡泡 -->
+      <UIScrollView id="bubbles" gap="10">
+        <UILabel style="title">碰泡泡</UILabel>
+        <UILabel style="text">泡泡出現在你身邊手搆得到、頭碰不到的地方（頭頂斜上方、肩膀外側、頭的旁邊），用手（或身體）碰到就破。45 秒內碰越多越好，太久沒碰泡泡會換位置。</UILabel>
+        <UILayout style="codeBox">
+          <UILabel style="codeLine">&lt;UICamButton anchor="aboveLeft"</UILabel>
+          <UILabel style="codeLine">  shape="circle" trigger="touch"/&gt;</UILabel>
+        </UILayout>
+        <UILayout style="box">
+          <UILayout style="two">
+            <UILayout gap="2" flex="1">
+              <UILabel style="hint">分數</UILabel>
+              <UILabel id="bubbleScore" style="stat">0</UILabel>
+            </UILayout>
+            <UILayout gap="2" flex="1">
+              <UILabel style="hint">剩下</UILabel>
+              <UILabel id="bubbleTime" style="stat">45 秒</UILabel>
+            </UILayout>
+          </UILayout>
+          <UILabel id="bubbleBest" style="field">最高分 0</UILabel>
+        </UILayout>
+        <UIButton id="bubbleStart" text="開始" onClick="startBubbles"/>
+        <UILabel style="hint">按鈕的位置依校正時的頭與肩寬算出來，坐遠坐近都一樣好碰。</UILabel>
+      </UIScrollView>
+
+      <!-- ③ 閃避 -->
+      <UIScrollView id="dodge" gap="10">
+        <UILabel style="title">閃避</UILabel>
+        <UILabel style="text">左右傾斜移動躲開石頭，低頭鑽過橫桿，舉手接住星星。鍵盤也能玩：←→ 移動、↓ 低頭、↑ 舉手。</UILabel>
+        <UILayout style="codeBox">
+          <UILabel style="codeLine">x += (cam.lean + input.actions.axis('steer'))</UILabel>
+          <UILabel style="codeLine">input.actions.bind('duck', ['ArrowDown', 'Cam:duck'])</UILabel>
+          <UILabel style="codeLine">input.actions.bind('reach', ['ArrowUp', 'Cam:raiseBoth', …])</UILabel>
+        </UILayout>
+        <UILayout style="box">
+          <UILayout style="two">
+            <UILayout gap="2" flex="1">
+              <UILabel style="hint">距離</UILabel>
+              <UILabel id="dodgeScore" style="stat">0 公尺</UILabel>
+            </UILayout>
+            <UILayout gap="2" flex="1">
+              <UILabel style="hint">生命</UILabel>
+              <UILabel id="dodgeLives" style="stat">♥♥♥</UILabel>
+            </UILayout>
+          </UILayout>
+          <UILabel id="dodgeStars" style="field">星星 0</UILabel>
+        </UILayout>
+        <UIButton id="dodgeStart" text="開始" onClick="startDodge"/>
+        <UILabel style="hint">遊戲中攝影機畫面縮到右下角；人離開畫面時自動暫停。</UILabel>
+      </UIScrollView>
+
+      <!-- ④ 設定 -->
+      <UIScrollView id="settings" gap="10">
+        <UILabel style="title">影像來源與偵錯</UILabel>
+        <UILabel style="field">影像來源</UILabel>
+        <UILayout dir="h" gap="16">
+          <UIRadioButton id="srcCamera" group="source" value="camera" text="攝影機" checked="true" onChange="source"/>
+          <UIRadioButton id="srcSample" group="source" value="sample" text="範例影片" onChange="source"/>
+        </UILayout>
+        <UILabel style="hint">範例影片：書房、坐進來的玩家，33 秒一輪，沒有攝影機也能看每個動作。</UILabel>
+        <UIToggle id="showDebug" text="顯示偵錯圖層（頭、基準線、左手綠圈、右手紅圈）" onChange="debug"/>
+        <UILayout dir="h" gap="8">
+          <UIButton text="重新學背景" flex="1" onClick="relearn"/>
+          <UIButton text="重新校正" flex="1" onClick="recalibrate"/>
+        </UILayout>
+        <UILabel style="hint">光線慢慢變、整個畫面變亮變暗會自動處理；開關燈時會自動重新學背景（倒數 3 秒內離開座位）。攝影機被移動、效果變差時按「重新學背景」。換人、坐姿改變：「重新校正」。</UILabel>
+        <UILabel style="field">傾斜的門檻（肩寬）</UILabel>
+        <UISlider id="leanThreshold" min="0.1" max="0.4" step="0.02" value="0.22" showValue="true" onChange="leanThreshold"/>
+        <UILayout style="box">
+          <UILabel style="hint">每秒處理（cam.fps）</UILabel>
+          <UILabel id="fps" style="stat">0</UILabel>
+        </UILayout>
+      </UIScrollView>
+    </UIStackView>
+
+    <UILabel style="hint">影像只在瀏覽器裡處理，不會上傳</UILabel>
+  </UILayout>
+
+  <!-- ───────── 右：攝影機畫面、體感按鈕、遊戲的提示 ───────── -->
+  <UILayout id="stage" flex="1">
+    <UICamView id="camView" fit="contain" overlay="silhouette" dim="0.15"/>
+    <UICamView id="camMini" width="240" height="180" left="auto" top="auto" right="16" bottom="16" radius="10" hidden="true"/>
+
+    <!-- 選單：校正後出現在頭的兩側 -->
+    <UILayout id="menuLayer" style="layer">
+      <UICamButton id="goBubbles" style="menuButton" trigger="dwell" anchor="sideLeft" label="碰泡泡" onPress="goBubbles"/>
+      <UICamButton id="goDodge" style="menuButton" trigger="dwell" anchor="sideRight" label="閃避" onPress="goDodge"/>
+    </UILayout>
+
+    <!-- 碰泡泡：六個位置，程式決定哪幾個出現 -->
+    <UILayout id="bubbleLayer" style="layer" hidden="true">
+      <UICamButton id="bubble0" style="bubble" shape="circle" trigger="touch" hidden="true" anchor="aboveLeft" onPress="pop"/>
+      <UICamButton id="bubble1" style="bubble" shape="circle" trigger="touch" hidden="true" anchor="aboveRight" onPress="pop"/>
+      <UICamButton id="bubble2" style="bubble" shape="circle" trigger="touch" hidden="true" anchor="shoulderLeft" onPress="pop"/>
+      <UICamButton id="bubble3" style="bubble" shape="circle" trigger="touch" hidden="true" anchor="shoulderRight" onPress="pop"/>
+      <UICamButton id="bubble4" style="bubble" shape="circle" trigger="touch" hidden="true" anchor="sideLeft" onPress="pop"/>
+      <UICamButton id="bubble5" style="bubble" shape="circle" trigger="touch" hidden="true" anchor="sideRight" onPress="pop"/>
+    </UILayout>
+
+    <UILayout style="layer">
+      <UILayout style="hudCard" id="hud" hidden="true">
+        <UILabel id="hudTitle" style="field">碰泡泡</UILabel>
+        <UILabel id="hudText" style="stat">0</UILabel>
+      </UILayout>
+    </UILayout>
+  </UILayout>
+</UI>

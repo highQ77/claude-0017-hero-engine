@@ -64,6 +64,7 @@ const MOUSE_BUTTONS: readonly MouseButtonName[] = ['Left', 'Middle', 'Right', 'B
  * - 鍵盤：KeyboardEvent.code，例如 'KeyW'、'Space'、'ArrowLeft'、'ShiftLeft'
  * - 滑鼠：'Mouse:Left'、'Mouse:Right'、'Mouse:Middle'
  * - 手把：'Pad:A'（任一手把）、'Pad0:A'（指定第 0 支）
+ * - 外部裝置（input.registerDevice 註冊的）：'<前綴>:<名稱>'，例如體感套件的 'Cam:duck'、'Cam:button:start'
  * - 修飾鍵（不分左右）：'Ctrl'、'Shift'、'Alt'、'Meta'（Mac 的 Cmd、Windows 鍵）、'Mod'（Mac 是 Cmd，其他是 Ctrl）
  * - 組合鍵：修飾鍵 + 按鍵，例如 'Ctrl+KeyS'、'Mod+Shift+KeyZ'、'Shift+Mouse:Left'（手把不能組合）。
  *   組合鍵的修飾鍵要完全符合：'Ctrl+KeyS' 在按 Ctrl+Shift+S 時不成立。
@@ -308,6 +309,8 @@ export class Input {
   private primaryPointer: number | null = null;
   /** 解析過的綁定（也是「用過哪些組合鍵」的紀錄：瀏覽器的預設動作只擋這些） */
   private readonly parsed = new Map<string, ParsedBinding>();
+  /** 外部裝置：前綴 → 按鍵狀態 */
+  private readonly devices = new Map<string, ButtonSet>();
 
   /**
    * @param options 手把死區、讀取手把的函式、是否是 Mac（綁定裡的 Mod 對應 ⌘；預設從瀏覽器判斷）
@@ -376,6 +379,49 @@ export class Input {
   /** 第一支已連線的手把 */
   get gamepad(): GamepadState | undefined {
     return this.gamepads.find((p) => p.connected);
+  }
+
+  // ───────── 外部裝置 ─────────
+
+  /**
+   * 註冊外部裝置（體感、跳舞墊、自製控制器…）：綁定字串 '<前綴>:<名稱>' 查這個 ButtonSet，
+   * ActionMap、改鍵設定都不用改。裝置自己呼叫 buttons.press(名稱)、buttons.release(名稱)，每幀由 update() 結算。
+   * 同一個前綴再註冊會取代。
+   * @param prefix 前綴（英文字母開頭，例如 'Cam'；不能用 Mouse、Pad、Pad0…）
+   * @param buttons 裝置的按鍵狀態
+   * @returns 取消註冊的函式
+   * @example
+   * const dance = new ButtonSet();
+   * input.registerDevice('Dance', dance);
+   * input.actions.bind('jump', ['Space', 'Dance:up']);
+   * dance.press('up'); // 裝置收到訊號時
+   */
+  registerDevice(prefix: string, buttons: ButtonSet): () => void {
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(prefix) || prefix === 'Mouse' || /^Pad\d*$/.test(prefix))
+      throw new Error(`外部裝置的前綴「${prefix}」不能用：要英文字母開頭，而且不是 Mouse、Pad`);
+    this.devices.set(prefix, buttons);
+    return () => {
+      if (this.devices.get(prefix) === buttons) this.unregisterDevice(prefix);
+    };
+  }
+
+  /**
+   * 取消註冊外部裝置（按著的按鍵都放開）
+   * @param prefix 前綴
+   */
+  unregisterDevice(prefix: string): void {
+    const set = this.devices.get(prefix);
+    if (!set) return;
+    set.releaseAll();
+    this.devices.delete(prefix);
+  }
+
+  /**
+   * 外部裝置的按鍵狀態；沒有註冊時 undefined
+   * @param prefix 前綴
+   */
+  device(prefix: string): ButtonSet | undefined {
+    return this.devices.get(prefix);
   }
 
   // ───────── 事件輸入（由 InputPlugin 呼叫，測試時也可以直接呼叫） ─────────
@@ -476,6 +522,7 @@ export class Input {
     this.keyboard._commit();
     this.mouse._commit();
     this.pointer._commit();
+    for (const d of this.devices.values()) d._commit();
     const pads = this.getGamepads();
     for (let i = 0; i < Math.max(pads.length, this.gamepads.length); i++) {
       (this.gamepads[i] ??= new GamepadState())._poll(pads[i] ?? null, this.deadzone);
@@ -557,6 +604,12 @@ export class Input {
       const id = String(index);
       if (pad[1] !== '') return check(this.gamepads[Number(pad[1])]?.buttons ?? EMPTY, id);
       return this.gamepads.some((p) => p.connected && check(p.buttons, id));
+    }
+    const colon = binding.indexOf(':');
+    if (colon > 0) {
+      // 外部裝置（沒註冊時當成沒按：例如套件還沒安裝）
+      const device = this.devices.get(binding.slice(0, colon));
+      return device ? check(device, binding.slice(colon + 1)) : false;
     }
     return check(this.keyboard, binding);
   }

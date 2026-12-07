@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { Engine } from '../src/core';
 import { EcsPlugin } from '../src/ecs';
-import { GamepadAxis, Input, InputKey, InputPlugin } from '../src/input';
+import { ButtonSet, GamepadAxis, Input, InputKey, InputPlugin } from '../src/input';
 import { fakeScheduler } from './helpers';
 
 /** 假手把 */
@@ -296,5 +296,57 @@ describe('InputPlugin', () => {
     expect(seen).toEqual([true, false]);
     engine.removePlugin('input');
     expect(ecs.world.getResource(InputKey)).toBeUndefined();
+  });
+});
+
+describe('外部裝置（registerDevice）', () => {
+  test("'<前綴>:<名稱>' 查裝置的 ButtonSet；每幀由 update() 結算", () => {
+    const input = new Input({ getGamepads: () => [] });
+    const cam = new ButtonSet();
+    input.registerDevice('Cam', cam);
+    expect(input.device('Cam')).toBe(cam);
+    cam.press('duck');
+    input.update();
+    expect([input.isDown('Cam:duck'), input.wasPressed('Cam:duck')]).toEqual([true, true]);
+    input.update();
+    expect([input.isDown('Cam:duck'), input.wasPressed('Cam:duck')]).toEqual([true, false]);
+    cam.release('duck');
+    input.update();
+    expect([input.isDown('Cam:duck'), input.wasReleased('Cam:duck')]).toEqual([false, true]);
+    // 名稱裡可以再有冒號
+    cam.press('button:start');
+    cam.release('button:start');
+    input.update();
+    expect([input.wasPressed('Cam:button:start'), input.isDown('Cam:button:start')]).toEqual([true, false]);
+  });
+
+  test('ActionMap 可以把鍵盤、手把、外部裝置綁在同一個動作', () => {
+    const input = new Input({ getGamepads: () => [] });
+    const cam = new ButtonSet();
+    input.registerDevice('Cam', cam);
+    input.actions.bind('duck', ['ArrowDown', 'Pad:Down', 'Cam:duck']);
+    cam.press('duck');
+    input.update();
+    expect(input.actions.wasPressed('duck')).toBe(true);
+    cam.release('duck');
+    input.keyDown('ArrowDown');
+    input.update();
+    expect(input.actions.isDown('duck')).toBe(true);
+  });
+
+  test('沒有註冊的前綴當成沒按；取消註冊時按著的放開；不能用 Mouse、Pad 當前綴', () => {
+    const input = new Input({ getGamepads: () => [] });
+    expect(input.isDown('Cam:duck')).toBe(false);
+    const cam = new ButtonSet();
+    const off = input.registerDevice('Cam', cam);
+    cam.press('duck');
+    input.update();
+    off();
+    expect(input.device('Cam')).toBeUndefined();
+    expect(cam.isDown('duck')).toBe(false);
+    expect(input.isDown('Cam:duck')).toBe(false);
+    expect(() => input.registerDevice('Mouse', new ButtonSet())).toThrow(/Mouse/);
+    expect(() => input.registerDevice('Pad1', new ButtonSet())).toThrow(/Pad/);
+    expect(() => input.registerDevice('1x', new ButtonSet())).toThrow();
   });
 });

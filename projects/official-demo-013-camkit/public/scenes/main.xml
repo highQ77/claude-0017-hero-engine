@@ -1,0 +1,37 @@
+<Scene format="hero-scene" version="1">
+  <SceneUI src="ui/scene.xml"/>
+  <!-- 「閃避」的 3D 場景：一條路、玩家；飛來的橫桿、石頭、星星在 src/main.ts 產生 -->
+  <Settings background="#1b2230">
+    <fog color="#1b2230" near="18" far="46"/>
+  </Settings>
+  <Entity id="camera" name="攝影機（玩家後上方；往左偏，路在說明面板右邊的畫面中間）">
+    <Transform position="-1.7 3.2 7" rotation="-14 0 0"/>
+    <Camera fov="55" near="0.1" far="200"/>
+  </Entity>
+  <Entity id="sky-light" name="天空光">
+    <Transform position="0 1 0"/>
+    <Light kind="hemisphere" color="#cfe0ff" intensity="0.8" groundColor="#2a3040"/>
+  </Entity>
+  <Entity id="sun" name="太陽">
+    <Transform position="4 10 6" rotation="-50 20 0"/>
+    <Light intensity="2.2" castShadow="true" shadowArea="30"/>
+  </Entity>
+  <Entity id="road" name="路">
+    <Transform position="0 0 -20"/>
+    <MeshRenderer receiveShadow="true">
+      <geometry box="6.6 0.2 60"/>
+      <material>
+        <standard color="#2c3446" roughness="0.9"/>
+      </material>
+    </MeshRenderer>
+  </Entity>
+  <Entity id="player" name="玩家（左右傾斜移動、低頭變矮）">
+    <Transform position="0 0.85 0"/>
+    <MeshRenderer castShadow="true">
+      <geometry capsule="0.4 0.9"/>
+      <material>
+        <standard color="#9acd32" roughness="0.5"/>
+      </material>
+    </MeshRenderer>
+  </Entity>
+</Scene>
