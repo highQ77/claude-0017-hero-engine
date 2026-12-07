@@ -118,8 +118,8 @@
       @keyframes spin { to { transform: rotate(360deg); } }
 
       .dlg-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 14px 24px 18px; border-top: 1px solid rgba(255, 255, 255, 0.07); background: rgba(0, 0, 0, 0.12); }
-      .dlg-foot a.primary { display: inline-flex; align-items: center; height: var(--control-h); padding: 0 14px; border-radius: var(--radius-sm); text-decoration: none; font-weight: 650; color: var(--accent-ink); background: linear-gradient(180deg, var(--accent-hi), var(--accent)); border: 1px solid var(--accent-lo); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.25) inset, 0 2px 12px rgba(154, 205, 50, 0.25); }
-      .dlg-foot a.primary:hover { background: var(--accent-hi); }
+      .dlg-foot a.primary { display: inline-flex; align-items: center; height: var(--control-h); padding: 0 14px; border-radius: var(--radius-sm); text-decoration: none; font-weight: 650; color: var(--accent-ink); background-color: var(--accent); background-image: linear-gradient(180deg, var(--accent-hi), var(--accent)); border: 1px solid var(--accent-lo); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.25) inset, 0 2px 12px rgba(154, 205, 50, 0.25); }
+      .dlg-foot a.primary:hover { background-color: var(--accent-hi); background-image: none; }
       .dlg-head code { font-family: var(--mono); font-size: 11.5px; color: var(--text2); }
       /* 說明列兼狀態列：固定一行高，文字換掉時對話框大小不變（不會跳動） */
       .status { height: 1.5em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; transition: color 0.2s var(--ease); }
