@@ -175,7 +175,7 @@ export class CamKitImpl implements CamKit {
     this.thresholds = { ...DEFAULT_THRESHOLDS, ...options.thresholds };
     const th = () => this.thresholds;
     this.upper = new UpperBody(th);
-    this.motion = new MotionTracker(th);
+    this.motion = new MotionTracker(th, () => this.rate);
     this.clap = new ClapDetector(th);
     this.handTracker = new HandTracker(th);
     this.syncSampleButtons();

@@ -309,6 +309,41 @@ describe('揮手與滑動（motion）', () => {
     ]);
     expect(m.areaOk(1500 / 4, 240, 180)).toBe(true);
   });
+
+  test('手舉起來準備滑動（重心從手肘斜斜移到手，往旁邊、往上）：不算滑動；幾乎水平才算', () => {
+    // 每秒 20 次時範例影片 17.35～17.65 秒的移動區域：往右 107、往上 27 像素（上下移動不到 swipeVertical）
+    const rise = [
+      [326, 236],
+      [333, 235],
+      [354, 235],
+      [362, 228],
+      [381, 224],
+      [388, 220],
+      [433, 209],
+    ];
+    const m = new MotionTracker(th(), () => 20);
+    const out = rise.map(([x, y], i) => m.push(i / 20, hand(x, y), W, H));
+    expect(out.every((g) => g === null)).toBe(true);
+    // 稍微斜一點的滑動還是算（上下 / 左右 ≤ 0.2）
+    expect(run((i) => hand(400 - i * 12, 150 - i * 2), 15).map((g) => g.gesture)).toEqual(['swipeLeft']);
+  });
+
+  test('處理次數少（每秒 15 次）：兩格之間手移動得比較遠，面積上限與重心跳動的門檻跟著放大', () => {
+    // 0.35 秒滑過 300 像素：每格 60 像素（每秒 30 次的門檻是 58 像素，會被當成換了一個東西在動）
+    const swipe = (rate: number) => {
+      const m = new MotionTracker(th(), () => rate);
+      const out: CamGesture[] = [];
+      for (let i = 0; i < 8; i++) {
+        const g = m.push(i / 15, hand(420 - i * 60, 150, { area: 12000 }), W, H);
+        if (g) out.push(g.gesture);
+      }
+      return out;
+    };
+    expect(swipe(15)).toEqual(['swipeLeft']);
+    expect(swipe(30)).toEqual([]);
+    expect(new MotionTracker(th(), () => 15).areaOk(12000, W, H)).toBe(true);
+    expect(new MotionTracker(th()).areaOk(12000, W, H)).toBe(false);
+  });
 });
 
 describe('虛擬按鈕（buttons）', () => {
@@ -651,6 +686,25 @@ async function install(options: Parameters<typeof camkit.setup>[1], withUI = fal
   };
   return { engine, ecs, plugins, cam, frames, input: inputPlugin.input };
 }
+
+describe('處理次數少時的手勢（範例影片整段）', () => {
+  test('每秒 20、15 次：揮手兩次、往左滑一次，不會把舉手準備滑動當成往右滑', async () => {
+    for (const rate of [20, 15]) {
+      const { cam, frames, plugins } = await install({ source: 'sample', rate });
+      const moves: { t: number; gesture: CamGesture }[] = [];
+      cam.on('gesture', (e) => {
+        if (e.gesture !== 'duck' && e.gesture !== 'clap') moves.push({ t: cam.time, gesture: e.gesture });
+      });
+      frames(19 * 30);
+      expect(
+        moves.map((g) => g.gesture),
+        `rate ${rate}`,
+      ).toEqual(['wave', 'wave', 'swipeLeft']);
+      expect(sampleLabelAt(moves[2].t)).toBe('向左滑動');
+      plugins.uninstall('camkit');
+    }
+  }, 120_000);
+});
 
 describe('身體關鍵點（detector: model）', () => {
   const W = 480;

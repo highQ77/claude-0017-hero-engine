@@ -32,13 +32,33 @@ const WAVE_MARGIN = 8 / 480;
 const JUMP = 0.12;
 /** 手勢之後的冷卻（秒） */
 const GESTURE_COOLDOWN = 1;
+/**
+ * 滑動的上下移動最多是左右移動的幾倍（斜率）。
+ * 手從桌上舉起來準備滑動時，前後格相減的重心會從手肘斜斜移到手（往旁邊、往上），
+ * 上下移動的絕對值不大（不到 swipeVertical），處理次數少時常被當成反方向的滑動；真的滑動幾乎是水平的
+ */
+const SWIPE_SLOPE = 0.2;
+/** 面積上限與重心跳動的門檻是在每秒 30 格時定的 */
+const BASE_RATE = 30;
 
 /** 移動軌跡 → 手勢 */
 export class MotionTracker {
   private track: TrackPoint[] = [];
   private cool = 0;
 
-  constructor(private readonly th: () => CamKitThresholds) {}
+  /**
+   * @param th 門檻
+   * @param rate 每秒處理幾格：格數少時兩格之間手移動得比較遠，前後格相減的面積與重心的跳動跟著放大
+   */
+  constructor(
+    private readonly th: () => CamKitThresholds,
+    private readonly rate: () => number = () => BASE_RATE,
+  ) {}
+
+  /** 兩格之間的時間是每秒 30 格時的幾倍（至少 1） */
+  private get stretch(): number {
+    return Math.max(1, BASE_RATE / Math.max(1, this.rate()));
+  }
 
   reset(): void {
     this.track = [];
@@ -48,7 +68,7 @@ export class MotionTracker {
   /** 移動區域的面積是否像一隻手（太小是雜訊，太大是整個人在動） */
   areaOk(area: number, W: number, H: number): boolean {
     const th = this.th();
-    return area > th.handMinArea * W * H && area < th.handMaxArea * W * H;
+    return area > th.handMinArea * W * H && area < th.handMaxArea * this.stretch * W * H;
   }
 
   /**
@@ -63,7 +83,7 @@ export class MotionTracker {
     const track = this.track;
     if (s) {
       const prev = track[track.length - 1];
-      if (prev && Math.hypot(s.x - prev.x, s.y - prev.y) > JUMP * W) track.length = 0;
+      if (prev && Math.hypot(s.x - prev.x, s.y - prev.y) > JUMP * this.stretch * W) track.length = 0;
       track.push({ t, x: s.x, y: s.y, sx: s.sx, sy: s.sy, high: s.y < H * th.waveRegion });
     }
     while (track.length && track[0].t < t - th.waveTime) track.shift();
@@ -99,7 +119,8 @@ export class MotionTracker {
     let gesture: CamGesture | null = null;
     let x = 0;
     let y = 0;
-    if (Math.abs(dx) > th.swipeDistance * W && dy < th.swipeVertical * H && steady && handLike) {
+    const flat = dy < th.swipeVertical * H && dy <= SWIPE_SLOPE * Math.abs(dx);
+    if (Math.abs(dx) > th.swipeDistance * W && flat && steady && handLike) {
       gesture = dx < 0 ? 'swipeLeft' : 'swipeRight';
       x = (first.x + last.x) / 2;
       y = (first.y + last.y) / 2;

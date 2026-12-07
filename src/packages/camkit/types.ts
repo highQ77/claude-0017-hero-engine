@@ -188,7 +188,7 @@ export interface CamKitOptions {
   mirror?: boolean;
   /** 處理用的解析度（寬，像素），預設 480：越小越快，門檻都是比例 */
   processWidth?: number;
-  /** 每秒處理幾次，預設 30（低於 20 時滑動比較容易誤判） */
+  /** 每秒處理幾次，預設 30；15 以上時結果幾乎一樣（學背景、校正、姿勢確認用格數計算，太低時要等比較久） */
   rate?: number;
   /** 學習背景的格數，預設 40（約 1.3 秒，這段時間座位要是空的） */
   learnFrames?: number;
