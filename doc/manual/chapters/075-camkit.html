@@ -57,7 +57,7 @@ engine.start();
   <tr><td>雙手交叉、手在臉前面</td><td>左右可能對調、找不到手</td><td>分得出左右</td></tr>
   <tr><td>只有這種方式有的</td><td>—</td><td>姿勢 <code>crossArms</code>、<code>drawBowLeft</code>／<code>drawBowRight</code>、<code>touchHead</code>、<code>touchShoulders</code>，手勢 <code>punch</code>（要知道手腕、手肘、肩膀在哪裡、離鏡頭多遠）</td></tr>
   <tr><td>下載</td><td>只有影像處理程式庫（約 10 MB）</td><td>另外約 21 MB（模型 5.8 MB＋執行環境），第一次用到時才下載，跟著專案發布、不從外部網站下載</td></tr>
-  <tr><td>速度</td><td>很快</td><td>模型一格比較久：有 GPU 時幾毫秒，只有 CPU 時 20～40 毫秒；先用 GPU，不能用（或讀不回人像遮罩）時自動改用 CPU</td></tr>
+  <tr><td>速度</td><td>很快</td><td>模型一格比較久：有 GPU 時幾毫秒，只有 CPU 時 20～40 毫秒；先用 GPU，不能用（或讀不回人像遮罩）時自動改用 CPU。推論在 Web Worker 裡做，不佔遊戲的每一幀，每一格的結果晚推論的時間才出來（<code>modelWorker</code>，見「調整門檻」的效能）</td></tr>
 </table>
 <p>載入模型時 <code>cam.status</code> 是 <code>'starting'</code>，提示「正在載入身體偵測模型…」；載入失敗時 <code>status</code> 是 <code>'error'</code>，可以 <code>setDetector('classic')</code> 改回來。<code>overlay="debug"</code> 的偵錯圖層多了紫色的骨架（頭、肩膀、手臂，圖層名稱 <code>skeleton</code>）。<code>relearn()</code> 在 model 模式只清掉辨識狀態，不倒數；光線處理（<code>lockExposure</code> 等）只用在 classic。</p>
 <p>授權與隱私：opencv.js、MediaPipe、姿勢模型與手部模型都是 Apache License 2.0，發布遊戲時要附上授權條文（見<a href="#/intro">簡介</a>的「授權」）。MediaPipe 處理影像都在玩家的電腦上，但會把效能與使用情形的統計傳給 Google（約每 60 秒一次，不含影像，沒有可以關掉的選項）：用 model 模式或 <code>fingers: true</code> 時請在遊戲的隱私權說明告知玩家。classic 模式、沒有開手指時不會傳任何資料。</p>
@@ -539,6 +539,7 @@ input.actions.bind('start', ['Enter', 'Pad:Start', 'Cam:button:start']);
   <tr><td><code>pinchClose</code></td><td>0.25</td><td>捏：拇指尖和食指尖多近（手掌長的比例）</td></tr>
 </table>
 <p>效能：預設每秒處理 30 次、處理寬度 480 像素。比較慢的電腦用 <code>processWidth: 320</code>、<code>rate: 20</code>：門檻都是比例，各種時間（學背景 <code>learnTime</code>、校正 <code>calibrateTime</code>、判定離開 <code>leaveTime</code>、姿勢確認 <code>holdTime</code>、停留、冷卻）都用秒數計算，一格的門檻（滑動、頭頂的跳動）也跟著兩格的間隔換算，所以每秒 10 次也能用，只是動作比較粗。電腦忙、實際處理得比 <code>rate</code> 少時也一樣。為了穩定，學背景至少 20 格、校正 5 格、確認姿勢 3 格。開了手指（<code>fingers: true</code>）時每一格多跑一個模型，比較慢的電腦把 <code>rate</code> 調低。<code>cam.fps</code> 是實際每秒處理的次數。</p>
+<p>MediaPipe（<code>detector: 'model'</code> 與 <code>fingers: true</code>）預設在 Web Worker 裡偵測（<code>modelWorker</code>，預設 true；身體、手部各一個 Worker）：一格送出去之後遊戲照常跑，結果回來才分析「同一格」，所以畫面和關鍵點不會錯開，只是晚推論的時間（GPU 幾毫秒、CPU 20～40 毫秒）；Worker 還在算時不擷取新的一格，算得比 <code>rate</code> 慢時 <code>cam.fps</code> 會變少。手指的結果可能晚一格。瀏覽器不能用 Worker（啟動失敗、執行中出錯）時自動改在主執行緒上，console 會有警告；<code>modelWorker: false</code> 一律在主執行緒上（偵錯、比較用）。Worker 用 <code>new Function</code> 執行 MediaPipe 的 WASM 載入程式，網站的 Content-Security-Policy 不允許 <code>'unsafe-eval'</code> 時會改回主執行緒。</p>
 
 <h2>限制</h2>
 <p>標著 classic 的是背景相減與膚色的限制，model 沒有（見「偵測方式」）。</p>
@@ -554,5 +555,5 @@ input.actions.bind('start', ['Enter', 'Pad:Start', 'Cam:button:start']);
   <li>classic：雙手交叉、拉弓、摸頭、摸肩膀、出拳看不出來（剪影看不出手在身體前面的位置，拉弓看起來像指向、摸肩膀像張開雙臂），要用 model。</li>
   <li>點頭、搖頭要頭小幅度來回幾次；點得太輕（小於 0.04 S）或太慢（1.5 秒內不到 3 次）不算。往前靠、往後仰看的是頭的大小，坐的位置往前後移也會改變。</li>
   <li>手指：手部模型另外下載約 7.8 MB；手要正對鏡頭、手指張開看得到，側面、手指交疊、手很小（坐很遠）時手形容易判斷錯。</li>
-  <li>model：第一次要下載約 21 MB；比較慢的電腦用 CPU 跑時每格要 20～40 毫秒，遊戲會變卡時把 <code>rate</code> 調到 15～20（見「調整門檻」的效能）。手的關鍵點在畫面外（手放在桌上、畫面底邊以下）時找不到手。</li>
+  <li>model：第一次要下載約 21 MB；比較慢的電腦用 CPU 跑時每格要 20～40 毫秒，辨識會變慢（推論在 Worker 裡，遊戲本身不會卡），這時把 <code>rate</code> 調到 15～20（見「調整門檻」的效能）。手的關鍵點在畫面外（手放在桌上、畫面底邊以下）時找不到手。</li>
 </ul>

@@ -316,6 +316,11 @@ export interface CamKitOptions {
    * 約 7.8 MB，用到時才下載；classic、model 都可以用），每一格會多花一些時間。範例影片用影片腳本的手指，不下載模型
    */
   fingers?: boolean;
+  /**
+   * MediaPipe（detector: 'model' 與 fingers）在 Web Worker 裡偵測，預設 true：推論不佔遊戲的每一幀，
+   * 每一格的結果晚一點（推論的時間）才出來。瀏覽器不能用時自動改在主執行緒上。false 時一律在主執行緒上（偵錯、比較用）
+   */
+  modelWorker?: boolean;
 }
 
 /** 虛擬按鈕的設定 */

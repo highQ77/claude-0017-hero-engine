@@ -10,7 +10,7 @@ import { FingerTracker } from './fingers';
 import { HandTracker, type SideHand } from './hand';
 import { HeadGesture } from './headGesture';
 import { LightWatch } from './lighting';
-import type { HandModel, PoseModel } from './mediapipe';
+import type { HandDetection, HandModel, PoseModel } from './mediapipe';
 import { modelPose, type PoseHand, type PoseLandmarks, type PosePoint, poseHands, wristDepth } from './pose';
 import { type MotionGesture, MotionTracker } from './motion';
 import { classifyPose, depthAmount, leanAmount, PoseFilter } from './posture';
@@ -64,6 +64,8 @@ const HOLD_TIME = 0.2;
 const POSE_MOMENTS: ReadonlySet<string> = new Set(['duck', 'raiseLeft', 'raiseRight', 'raiseBoth']);
 /** 一格最多代表幾秒（暫停、切到別的分頁回來後，第一格不會一次把學背景、校正走完） */
 const MAX_FRAME_TIME = 0.25;
+/** 送去 Worker 偵測的一格最多等幾秒（Worker 掉了時放掉、重送） */
+const AWAIT_LIMIT = 1;
 /** 頭頂離畫面上緣不到這個比例：太近了，舉手會超出畫面 */
 const TOO_CLOSE = 0.08;
 
@@ -160,6 +162,13 @@ export class CamKitImpl implements CamKit {
   /** 手部模型（fingers: true、不是範例影片時才載入） */
   private handModel: HandModel | null = null;
   private loadingHands = false;
+  /**
+   * 送去 Worker 偵測、還在等結果的那一格（model 模式、真的影像）：結果回來後才分析這一格
+   * （this.frame 這段時間不換，分析用的畫面和關鍵點是同一格）
+   */
+  private awaiting: { source: FrameSource; W: number; H: number; now: number; at: number } | null = null;
+  /** 手部模型最近一次的結果（Worker 的結果可能晚一格） */
+  private lastHands: HandDetection[] = [];
   /** 範例影片的人像遮罩（model 模式）：只畫人的 480×360、灰階、縮小後 */
   private sampleMats: { person: Mat; gray: Mat; small: Mat } | null = null;
   private readonly emptyMask: { data: Uint8Array | null } = { data: null };
@@ -353,7 +362,7 @@ export class CamKitImpl implements CamKit {
       this.updatePrompt();
       try {
         const { createPoseModel } = await import('./mediapipe');
-        const model = await createPoseModel();
+        const model = await createPoseModel(this.options.modelWorker !== false);
         if (this.disposed) model.close();
         else this.model = model;
       } catch (err) {
@@ -376,7 +385,7 @@ export class CamKitImpl implements CamKit {
       this.updatePrompt();
       try {
         const { createHandModel } = await import('./mediapipe');
-        const model = await createHandModel();
+        const model = await createHandModel(this.options.modelWorker !== false);
         if (this.disposed) model.close();
         else this.handModel = model;
       } catch (err) {
@@ -577,6 +586,8 @@ export class CamKitImpl implements CamKit {
     }
     const interval = 1 / Math.max(1, this.rate);
     this.acc += dt;
+    // Worker 還在算上一格：結果回來才分析，這段時間不擷取新的一格
+    if (this.awaiting && !this.finishFrame()) return;
     if (this.acc < interval - 1e-6) return;
     // 跟不上時不補（丟掉落後的格數）
     this.acc = this.acc - interval >= interval || !Number.isFinite(this.acc) ? 0 : this.acc - interval;
@@ -607,6 +618,51 @@ export class CamKitImpl implements CamKit {
     }
     const now = source.isSample ? this.sampleTime : this.engineTime;
     if (!source.grab(this.frame!, W, H, this.mirror, this.sampleTime)) return;
+    const rgba = this.frame!.data as Uint8Array;
+    // 手指：同一格送去手部模型（範例影片用腳本；沒有人時不偵測）
+    if (this.handModel && !source.clip && this.present) this.handModel.send(rgba, W, H, this.engineTime * 1000);
+    // model 模式、真的影像：送去偵測，結果回來（Worker 裡要等推論；主執行緒上當下就有）才分析這一格
+    if (this.isModel && !source.isSample && this.model) {
+      if (!this.model.send(rgba, W, H, this.engineTime * 1000)) return;
+      this.awaiting = { source, W, H, now, at: this.engineTime };
+      this.finishFrame();
+      return;
+    }
+    this.analyzeFrame(source, W, H, now, this.isModel ? this.detectPose(source, W, H) : null);
+  }
+
+  /**
+   * 拿送去偵測那一格的結果並分析
+   * @returns 有沒有做完（false：結果還沒回來）
+   */
+  private finishFrame(): boolean {
+    const a = this.awaiting;
+    if (!a) return true;
+    const d = this.model?.take();
+    if (!d) {
+      // 太久沒回來（Worker 掉了）：放掉這一格，下一格重送
+      if (this.engineTime - a.at > AWAIT_LIMIT) this.awaiting = null;
+      return !this.awaiting;
+    }
+    this.awaiting = null;
+    // 等的時候換了來源、大小或釋放了畫面：這一格不算
+    if (a.source !== this.source || a.W !== this.W || a.H !== this.H || !this.frame || !this.vision) return true;
+    this.analyzeFrame(a.source, a.W, a.H, a.now, d);
+    return true;
+  }
+
+  /**
+   * 分析一格（this.frame 是這一格的畫面）
+   * @param now 這一格的時間（秒）
+   * @param detection model 模式的關鍵點與人像遮罩；classic 時 null
+   */
+  private analyzeFrame(
+    source: FrameSource,
+    W: number,
+    H: number,
+    now: number,
+    detection: { landmarks: PoseLandmarks | null; mask: Uint8Array | null } | null,
+  ): void {
     this._time = now;
     // 這一格代表的時間：和上一格的間隔（電腦忙、少處理幾格時比較長）；暫停後的第一格最多算 MAX_FRAME_TIME
     const dt =
@@ -624,10 +680,9 @@ export class CamKitImpl implements CamKit {
     // model 模式：身體關鍵點與人像遮罩（範例影片用腳本的骨架）
     let pose: PoseLandmarks | null = null;
     let silhouette: Uint8Array | undefined;
-    if (this.isModel) {
-      const d = this.detectPose(source, W, H);
-      pose = d.landmarks;
-      silhouette = d.mask ?? this.blankMask(W * H);
+    if (this.isModel && detection) {
+      pose = detection.landmarks;
+      silhouette = detection.mask ?? this.blankMask(W * H);
     }
     this.pxPose = pose;
     const v = this.vision!.process(this.frame!, th, !this.isModel, {
@@ -796,11 +851,13 @@ export class CamKitImpl implements CamKit {
     let right: readonly PosePoint[] | null = null;
     if (this.present) {
       if (source.clip) ({ left, right } = sampleHands(this.sampleTime, W, H, this.mirror, source.clip));
-      else if (this.handModel && this.frame) {
-        const found = this.handModel.detect(this.frame.data as Uint8Array, W, H, this.engineTime * 1000);
-        ({ left, right } = this.assignHands(found, pose, W, H));
+      else if (this.handModel) {
+        // 新的結果（Worker 的可能晚一格）；還沒有時用上一次的
+        const found = this.handModel.take();
+        if (found) this.lastHands = found;
+        ({ left, right } = this.assignHands(this.lastHands, pose, W, H));
       }
-    }
+    } else this.lastHands = [];
     this.pxFingers = { left, right };
     const held = new Set<string>();
     for (const side of ['left', 'right'] as const) {
@@ -883,7 +940,7 @@ export class CamKitImpl implements CamKit {
   }
 
   /**
-   * model 模式的一格：範例影片用腳本的骨架與只畫人的遮罩；其他來源用模型
+   * model 模式的一格（同步）：範例影片用腳本的骨架與只畫人的遮罩；真的影像由 processFrame 送去模型
    * @returns 關鍵點（像素）與人像遮罩（W×H，0／255；下一格之前有效）
    */
   private detectPose(
@@ -904,8 +961,8 @@ export class CamKitImpl implements CamKit {
       const landmarks = sampleLandmarks(this.sampleTime, W, H, this.mirror, source.clip);
       return { landmarks: landmarks.some((p) => p.v > 0) ? landmarks : null, mask: m.small.data as Uint8Array };
     }
-    if (!this.model || !this.frame) return { landmarks: null, mask: null };
-    return this.model.detect(this.frame.data as Uint8Array, W, H, this.engineTime * 1000);
+    // 真的影像由 processFrame 送去模型（這裡只在模型還沒載入時用到）
+    return { landmarks: null, mask: null };
   }
 
   /** 全黑的遮罩（沒有人） */
@@ -1079,6 +1136,8 @@ export class CamKitImpl implements CamKit {
     this.sampleMats = null;
     this.W = this.H = 0;
     this.prevFrameTime = -1;
+    this.awaiting = null;
+    this.lastHands = [];
   }
 
   /** 移除套件時：關攝影機、釋放所有 Mat、放開按鍵 */

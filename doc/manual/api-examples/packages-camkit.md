@@ -75,7 +75,7 @@ engine.start();
 ```
 
 ## CamKitOptions
-安裝的設定：來源、偵測方式（`detector`：`'classic'` 預設、`'model'` 身體關鍵點模型）、鏡像、處理解析度（越小越快）、每秒處理次數（只影響效能，各種時間都用秒數計算）、學背景幾秒（`learnTime`，預設約 1.3）、學背景前倒數幾秒（`learnDelay`，攝影機預設 3、範例影片 0）、姿勢要連續幾秒才確認（`holdTime`，預設 0.2）、門檻、提示、自動開始、範例影片的按鈕（`sampleButtons`，預設 true：來源是範例影片時自動加上影片裡的人會去按的按鈕，id 是 `sample:waveLeft`、`sample:waveRight`、`sample:start`、`sample:next`、`sample:bubbleLeft`、`sample:bubbleRight`；自己放按鈕時設成 false）、光線（`lockExposure` 學背景時鎖住攝影機的自動曝光與白平衡、`compensateBrightness` 亮度補償、`autoRelearn` 光線大變化時自動重新學背景，預設都是 true）、手指（`fingers`，預設 false：另外載入手部模型，約 7.8 MB，辨識手形與捏；範例影片不下載）。
+安裝的設定：來源、偵測方式（`detector`：`'classic'` 預設、`'model'` 身體關鍵點模型）、鏡像、處理解析度（越小越快）、每秒處理次數（只影響效能，各種時間都用秒數計算）、學背景幾秒（`learnTime`，預設約 1.3）、學背景前倒數幾秒（`learnDelay`，攝影機預設 3、範例影片 0）、姿勢要連續幾秒才確認（`holdTime`，預設 0.2）、門檻、提示、自動開始、範例影片的按鈕（`sampleButtons`，預設 true：來源是範例影片時自動加上影片裡的人會去按的按鈕，id 是 `sample:waveLeft`、`sample:waveRight`、`sample:start`、`sample:next`、`sample:bubbleLeft`、`sample:bubbleRight`；自己放按鈕時設成 false）、光線（`lockExposure` 學背景時鎖住攝影機的自動曝光與白平衡、`compensateBrightness` 亮度補償、`autoRelearn` 光線大變化時自動重新學背景，預設都是 true）、手指（`fingers`，預設 false：另外載入手部模型，約 7.8 MB，辨識手形與捏；範例影片不下載）、MediaPipe 在 Web Worker 裡偵測（`modelWorker`，預設 true；不能用時自動改在主執行緒上）。
 
 ```ts height=360
 import camkit, { CamKitKey, type CamKitOptions } from '@engine/packages/camkit';
