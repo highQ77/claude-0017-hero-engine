@@ -297,7 +297,7 @@ export function createCamButtonClass(
 
     /** XML 屬性 → 按鈕設定（位置之外） */
     private camDef(a: Attrs) {
-      const trigger = (['touch', 'wave', 'dwell'] as CamTrigger[]).includes(a.trigger as CamTrigger)
+      const trigger = (['touch', 'wave', 'dwell', 'pinch'] as CamTrigger[]).includes(a.trigger as CamTrigger)
         ? (a.trigger as CamTrigger)
         : 'dwell';
       return {

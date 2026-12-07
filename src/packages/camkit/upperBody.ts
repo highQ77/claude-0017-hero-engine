@@ -22,6 +22,10 @@ export interface PxBaseline {
   hx: number;
   /** 肩寬 S（外框寬） */
   w: number;
+  /** 頭的寬度（前後靠的基準） */
+  headW: number;
+  /** 胸口的寬度（前後靠的基準） */
+  torsoW: number;
 }
 
 /** 一格的量測結果（像素） */
@@ -34,6 +38,14 @@ export interface PxBody {
   /** 頭兩側的最高點（沒有時是 H） */
   leftTop: number;
   rightTop: number;
+  /** 頭的寬度（頭頂往下 0.12～0.25 個 S，頭的位置左右連著的剪影）；量不到時 0 */
+  headW: number;
+  /** 胸口的寬度（頭頂往下 0.9～1 個 S，頭的位置左右連著的剪影）；量不到時 0 */
+  torsoW: number;
+  /** 頭的中心 x：頭的寬度那幾列的中點（只看連著頭的剪影，手經過頭的旁邊不會影響；搖頭用） */
+  headCx: number;
+  /** 畫面的寬（外框碰到左右邊：手伸出畫面） */
+  frameW: number;
   seated: boolean;
 }
 
@@ -70,6 +82,59 @@ export function topIn(mask: Uint8Array, W: number, H: number, x0: number, x1: nu
 /** 校正至少要坐好不動幾格、判定離開至少要看不到人幾格（處理次數很低時不會一兩格就決定） */
 const MIN_CALIBRATE_FRAMES = 5;
 const MIN_LEAVE_FRAMES = 3;
+
+/**
+ * 頭的寬度：頭頂往下 0.12～0.25 個 S 的每一列，從頭的位置往左右數連著的剪影，取平均。
+ * 靠近鏡頭時頭變大（往前靠），離遠時變小（往後仰）；舉起的手在頭旁邊、沒有連著，不會算進去
+ * @returns 像素；量不到時 0
+ */
+export function headWidth(
+  mask: Uint8Array,
+  W: number,
+  H: number,
+  hx: number,
+  top: number,
+  S: number,
+  from = 0.12,
+  to = 0.25,
+): number {
+  return headRun(mask, W, H, hx, top, S, from, to).width;
+}
+
+/**
+ * 頭（或胸口）那幾列、從頭的位置往左右連著的剪影：平均寬度與中點
+ * @returns 像素；量不到時寬度 0、中點是 hx
+ */
+export function headRun(
+  mask: Uint8Array,
+  W: number,
+  H: number,
+  hx: number,
+  top: number,
+  S: number,
+  from = 0.12,
+  to = 0.25,
+): { width: number; center: number } {
+  const x = Math.round(hx);
+  if (x < 0 || x >= W) return { width: 0, center: hx };
+  let sum = 0;
+  let mid = 0;
+  let n = 0;
+  for (let y = Math.round(top + from * S); y <= Math.round(top + to * S) && y < H; y++) {
+    const row = y * W;
+    if (y < 0 || !mask[row + x]) continue;
+    let a = x;
+    let b = x;
+    while (a > 0 && mask[row + a - 1]) a--;
+    while (b < W - 1 && mask[row + b + 1]) b++;
+    // 碰到畫面左右邊（人走出畫面）：寬度被切掉，不算
+    if (a === 0 || b === W - 1) continue;
+    sum += b - a + 1;
+    mid += (a + b) / 2;
+    n++;
+  }
+  return n ? { width: sum / n, center: mid / n } : { width: 0, center: hx };
+}
 
 /**
  * 半身追蹤：每一格給最大區塊的遮罩（沒有區塊時給 null），算出頭與基準。
@@ -183,13 +248,34 @@ export class UpperBody {
       );
       this.prev = { w: box.width, top };
       if (this.stable.reached(th.calibrateTime, MIN_CALIBRATE_FRAMES)) {
-        this.base = { top, hx, w: box.width };
+        this.base = {
+          top,
+          hx,
+          w: box.width,
+          headW: headWidth(mask, W, H, hx, top, box.width),
+          torsoW: headWidth(mask, W, H, hx, top, box.width, 0.9, 1),
+        };
         calibrated = true;
       }
     }
     return {
       found: true,
-      body: { box, top, hx, half, leftTop, rightTop, seated: true },
+      body: {
+        box,
+        top,
+        hx,
+        half,
+        leftTop,
+        rightTop,
+        ...(() => {
+          const h = headRun(mask, W, H, hx, top, S);
+          return { headW: h.width, headCx: h.center };
+        })(),
+        // 胸口：從坐好時的頭頂量（低頭時不跟著往下）
+        torsoW: headWidth(mask, W, H, hx, base ? base.top : top, S, 0.9, 1),
+        frameW: W,
+        seated: true,
+      },
       base: this.base,
       calibrated,
       left: false,

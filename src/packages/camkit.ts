@@ -1,8 +1,9 @@
 /**
  * CamKit 體感套件：用一般的攝影機做體感遊戲（以坐在電腦前的半身為主），不需要控制器、不需要模型檔。
  *
- * 玩家坐在離攝影機約 1 公尺的地方，用上半身玩：舉手、張開雙臂、左右傾斜、低頭閃躲、揮手、滑動，
- * 並且用手去「碰」畫面上的虛擬按鈕。遊戲只看到姿勢名稱、數字與事件；影像處理（背景相減、剪影、膚色）
+ * 玩家坐在離攝影機約 1 公尺的地方，用上半身玩：舉手、張開雙臂、指向、左右傾斜、往前靠／往後仰、低頭閃躲、
+ * 點頭、搖頭、揮手、四個方向的滑動、斜劈、拍手、雙手方向盤（detector: 'model' 還有雙手交叉、拉弓、摸頭、摸肩膀、出拳；
+ * fingers: true 再加上手形與捏），並且用手去「碰」畫面上的虛擬按鈕。遊戲只看到姿勢名稱、數字與事件；影像處理（背景相減、剪影、膚色）
  * 封裝在套件裡面：套件自己載入影像處理程式庫（opencv.js），CamKit 的 API 裡完全看不到它。
  *
  * 安裝（影像處理程式庫約 10 MB，安裝時才下載，第一次要等幾秒）：
@@ -16,7 +17,8 @@
  * 用法：
  *   cam.on('pose', (e) => console.log(e.pose));             // 'raiseRight'、'leanLeft'、'duck'…
  *   cam.on('gesture', (e) => e.gesture === 'swipeLeft' && menu.prev());
- *   player.steer(cam.lean);                                 // -1～1
+ *   player.steer(cam.steering ? cam.steer : cam.lean);       // -1～1：雙手方向盤或身體傾斜
+ *   player.throttle(cam.depth);                             // -1～1：往前靠、往後仰
  *   input.actions.bind('duck', ['ArrowDown', 'Cam:duck']);  // 和鍵盤、手把一起用
  *   const bubble = cam.addButton({ id: 'b1', anchor: 'aboveRight', radius: 0.06, trigger: 'touch' });
  *
@@ -48,8 +50,10 @@ export type {
   CamButtonEvents,
   CamDebugLayer,
   CamDetector,
+  CamFingers,
   CamGesture,
   CamHand,
+  CamHandShape,
   CamKit,
   CamKitEvents,
   CamKitOptions,

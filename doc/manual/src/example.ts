@@ -21,8 +21,19 @@
  * - canvas：在頁面裡用共用的 <UICanvas> 執行，旁邊是原生 Canvas 2D 的對照（data-native="false" 時沒有）。
  * - TypeScript：放進預覽框（iframe）執行，和遊戲專案一樣可以 import '@engine/...'、'three'。
  *   同一時間只執行一個 TypeScript 範例（WebGL 畫面數量有限），執行另一個時前一個會停止。
+ *
+ * 體感（CamKit）範例：程式碼裡有 source: 'sample'（或 'sampleGestures'）時，標題列多一個「範例影片／攝影機」切換。
+ * 選攝影機時執行的程式把來源換成 source: 'camera'（編輯器裡的程式碼不變）；選擇記在瀏覽器裡，所有範例共用。
  */
 import { CanvasExample } from './canvasExample';
+import {
+  type CamSourceChoice,
+  camSourceListeners,
+  getCamSource,
+  isCamExample,
+  setCamSource,
+  withCamSource,
+} from './camSource';
 import { CodeEditor } from './editor';
 import type { Lang } from './highlight';
 import { UI2D, uiXml, type UIEvent } from '@engine/ui2d';
@@ -89,6 +100,10 @@ export class Example {
   private readonly stage: HTMLElement;
   private readonly log: HTMLElement;
   private frame: HTMLIFrameElement | null = null;
+  /** 體感範例（可以切換範例影片／攝影機） */
+  private readonly camExample: boolean;
+  /** 「範例影片／攝影機」切換的更新（離開章節時拿掉） */
+  private camUpdate: (() => void) | null = null;
   private canvas: CanvasExample | null = null;
   private ui: UI2D | null = null;
   private uiCreating: Promise<UI2D> | null = null;
@@ -139,6 +154,8 @@ export class Example {
       setTimeout(() => (copyBtn.textContent = '複製'), 1200);
     });
     tools.append(this.resetBtn, copyBtn);
+    this.camExample = this.runnable && this.lang === 'ts' && isCamExample(this.original);
+    if (this.camExample) tools.append(this.camSourceSwitch());
     if (this.runnable && this.lang === 'ts') {
       this.stopBtn = button('■ 停止', '停止執行', 'ex-stop');
       this.stopBtn.hidden = true;
@@ -191,6 +208,38 @@ export class Example {
     }
   }
 
+  /** 「範例影片／攝影機」切換：換了之後正在執行的這個範例重新執行 */
+  private camSourceSwitch(): HTMLElement {
+    const group = document.createElement('span');
+    group.className = 'ex-cam-source';
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', '影像來源');
+    const options: [CamSourceChoice, string, string][] = [
+      ['sample', '範例影片', '用內建的範例影片（不用攝影機）'],
+      ['camera', '攝影機', '用自己的攝影機（瀏覽器會詢問權限）'],
+    ];
+    const buttons = options.map(([choice, label, title]) => {
+      const b = button(label, title);
+      b.addEventListener('click', () => {
+        if (getCamSource() === choice) return;
+        setCamSource(choice);
+        if (this.frame) this.run();
+      });
+      return [choice, b] as const;
+    });
+    const update = () => {
+      for (const [choice, b] of buttons) {
+        b.classList.toggle('active', choice === getCamSource());
+        b.setAttribute('aria-pressed', String(choice === getCamSource()));
+      }
+    };
+    update();
+    camSourceListeners.add(update);
+    this.camUpdate = update;
+    group.append(...buttons.map(([, b]) => b));
+    return group;
+  }
+
   // ───────── 輸出 ─────────
 
   private clearLog(): void {
@@ -229,7 +278,11 @@ export class Example {
     frame.className = 'ex-frame';
     frame.title = '範例執行結果';
     frame.src = new URL('runner.html', location.href).href;
-    const code = this.editor.value;
+    // 體感範例可以用攝影機（預覽框要允許）；選了攝影機時把範例影片換成攝影機
+    if (this.camExample) frame.allow = 'camera';
+    const code = this.camExample ? withCamSource(this.editor.value, getCamSource()) : this.editor.value;
+    if (this.camExample && getCamSource() === 'camera')
+      this.print('info', "影像來源：攝影機（source: 'camera'）。瀏覽器會詢問攝影機權限；開始時先離開座位讓程式學背景");
     const onMessage = (e: MessageEvent) => {
       if (e.source !== frame.contentWindow) return;
       const msg = e.data as { type: string; level?: string; text?: string };
@@ -293,6 +346,7 @@ export class Example {
 
   /** 離開章節：停止執行、釋放介面 */
   dispose(): void {
+    if (this.camUpdate) camSourceListeners.delete(this.camUpdate);
     this.canvas?.dispose();
     this.canvas = null;
     clearTimeout(this.xmlTimer);

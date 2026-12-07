@@ -3,9 +3,9 @@
  *
  * - 選單：校正後頭的兩側出現 <UICamButton>（停留觸發）；左右滑動換分頁、揮手回到選單
  * - 碰泡泡：泡泡出現在 anchor 的位置（頭頂斜上方、肩膀外側、頭的旁邊），用手碰（touch）就破
- * - 閃避（3D）：左右傾斜（cam.lean）移動躲石頭、低頭（Cam:duck）鑽過橫桿、舉手（Cam:raise…）接星星；
+ * - 閃避（3D）：左右傾斜（cam.lean）或雙手握方向盤（cam.steer）移動躲石頭、低頭（Cam:duck）鑽過橫桿、舉手（Cam:raise…）接星星；
  *   用 ActionMap 和鍵盤綁在一起，沒有攝影機也能玩
- * - 設定：攝影機／範例影片、偵錯圖層、重新學背景、重新校正、傾斜的門檻
+ * - 設定：攝影機／範例影片（兩支）、偵錯圖層、重新學背景、重新校正、傾斜的門檻
  *
  * 遊戲只用 CamKit 的姿勢、數字與事件；影像處理封裝在套件裡面。
  */
@@ -42,6 +42,15 @@ const POSE_TEXT: Record<CamPose, string> = {
   leanLeft: '往左傾',
   leanRight: '往右傾',
   duck: '低頭',
+  pointLeft: '指向左邊',
+  pointRight: '指向右邊',
+  leanForward: '往前靠',
+  leanBack: '往後仰',
+  crossArms: '雙手交叉',
+  drawBowLeft: '拉弓（左手拿弓）',
+  drawBowRight: '拉弓（右手拿弓）',
+  touchHead: '摸頭',
+  touchShoulders: '摸肩膀',
 };
 const GESTURE_TEXT: Record<CamGesture, string> = {
   swipeLeft: '往左滑',
@@ -49,6 +58,16 @@ const GESTURE_TEXT: Record<CamGesture, string> = {
   wave: '揮手',
   duck: '閃躲',
   clap: '拍手',
+  swipeUp: '往上滑',
+  swipeDown: '往下滑',
+  slash: '斜劈',
+  nod: '點頭',
+  shake: '搖頭',
+  raiseLeft: '舉起左手',
+  raiseRight: '舉起右手',
+  raiseBoth: '舉起雙手',
+  punch: '出拳',
+  pinch: '捏',
 };
 
 // 動作綁定：鍵盤與身體同時可以用
@@ -201,7 +220,9 @@ function updateDodge(dt: number): void {
   if (cam.status === 'waiting' || cam.status === 'calibrating') return;
   const ducking = input.actions.isDown('duck');
   const reaching = input.actions.isDown('reach');
-  const steer = Math.max(-1, Math.min(1, cam.lean * 1.4 + input.actions.axis('steer')));
+  // 左右：身體傾斜，或兩手在胸前握著方向盤（cam.steering 時用 cam.steer）
+  const body = cam.steering ? cam.steer : cam.lean * 1.4;
+  const steer = Math.max(-1, Math.min(1, body + input.actions.axis('steer')));
   dodge.x = Math.max(-ROAD, Math.min(ROAD, dodge.x + steer * 6 * dt));
   const t = world.require(player, Transform);
   t.position.x = dodge.x;
@@ -259,7 +280,7 @@ ui.setHandlers({
   startBubbles,
   startDodge,
   pop,
-  source: (e) => void cam.setSource(e.value === 'sample' ? 'sample' : 'camera'),
+  source: (e) => void cam.setSource(e.value === 'sample' || e.value === 'sampleGestures' ? e.value : 'camera'),
   debug: (e) => el<UICamView>('camView').set('overlay', e.checked ? 'debug' : 'silhouette'),
   detector: (e) => void cam.setDetector(e.value === 'model' ? 'model' : 'classic'),
   relearn: () => cam.relearn(),

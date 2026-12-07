@@ -48,7 +48,7 @@ console.log('停留按鈕：', CAM_DEFAULT_THRESHOLDS.dwell, '秒');
 ```
 
 ## CamKit
-CamKit 的狀態、辨識結果與控制：`status`、`pose`、`lean`、`body`、`hand`、`baseline`；`relearn(秒)` 重新學背景（先倒數 `learnDelay` 秒讓玩家離開座位，`countdown` 是剩下的秒數）、`recalibrate()` 重新校正、`setSource()` 換來源、`setDetector()` 換偵測方式（`detector`）。按「重新校正」後要再坐好不動一下。
+CamKit 的狀態、辨識結果與控制：`status`、`pose`、`lean`（左右傾斜）、`depth`（往前靠、往後仰）、`steer`／`steering`（雙手方向盤）、`body`、`hand`、`fingers`、`baseline`；`relearn(秒)` 重新學背景（先倒數 `learnDelay` 秒讓玩家離開座位，`countdown` 是剩下的秒數）、`recalibrate()` 重新校正、`setSource()` 換來源、`setDetector()` 換偵測方式（`detector`）。按「重新校正」後要再坐好不動一下。
 
 ```ts height=360
 import camkit, { CamKitKey } from '@engine/packages/camkit';
@@ -68,14 +68,14 @@ ui.setHandlers({ recalibrate: () => cam.recalibrate() });
 engine.on('update', () => {
   const b = cam.body;
   ui.require<UILabel>('info').setText(
-    `${cam.status}｜${cam.pose}｜傾斜 ${cam.lean.toFixed(2)}｜頭頂 ${b ? b.top.toFixed(2) : '-'}｜${cam.fps.toFixed(0)} fps`,
+    `${cam.status}｜${cam.pose}｜傾斜 ${cam.lean.toFixed(2)}｜前後 ${cam.depth.toFixed(2)}｜頭頂 ${b ? b.top.toFixed(2) : '-'}｜${cam.fps.toFixed(0)} fps`,
   );
 });
 engine.start();
 ```
 
 ## CamKitOptions
-安裝的設定：來源、偵測方式（`detector`：`'classic'` 預設、`'model'` 身體關鍵點模型）、鏡像、處理解析度（越小越快）、每秒處理次數（只影響效能，各種時間都用秒數計算）、學背景幾秒（`learnTime`，預設約 1.3）、學背景前倒數幾秒（`learnDelay`，攝影機預設 3、範例影片 0）、姿勢要連續幾秒才確認（`holdTime`，預設 0.2）、門檻、提示、自動開始、範例影片的按鈕（`sampleButtons`，預設 true：來源是範例影片時自動加上影片裡的人會去按的按鈕，id 是 `sample:waveRight`、`sample:waveLeft`、`sample:start`、`sample:next`、`sample:bubbleLeft`、`sample:bubbleRight`；自己放按鈕時設成 false）、光線（`lockExposure` 學背景時鎖住攝影機的自動曝光與白平衡、`compensateBrightness` 亮度補償、`autoRelearn` 光線大變化時自動重新學背景，預設都是 true）。
+安裝的設定：來源、偵測方式（`detector`：`'classic'` 預設、`'model'` 身體關鍵點模型）、鏡像、處理解析度（越小越快）、每秒處理次數（只影響效能，各種時間都用秒數計算）、學背景幾秒（`learnTime`，預設約 1.3）、學背景前倒數幾秒（`learnDelay`，攝影機預設 3、範例影片 0）、姿勢要連續幾秒才確認（`holdTime`，預設 0.2）、門檻、提示、自動開始、範例影片的按鈕（`sampleButtons`，預設 true：來源是範例影片時自動加上影片裡的人會去按的按鈕，id 是 `sample:waveLeft`、`sample:waveRight`、`sample:start`、`sample:next`、`sample:bubbleLeft`、`sample:bubbleRight`；自己放按鈕時設成 false）、光線（`lockExposure` 學背景時鎖住攝影機的自動曝光與白平衡、`compensateBrightness` 亮度補償、`autoRelearn` 光線大變化時自動重新學背景，預設都是 true）、手指（`fingers`，預設 false：另外載入手部模型，約 7.8 MB，辨識手形與捏；範例影片不下載）。
 
 ```ts height=360
 import camkit, { CamKitKey, type CamKitOptions } from '@engine/packages/camkit';
@@ -181,7 +181,7 @@ engine.start();
 ```
 
 ## CamPose
-持續的姿勢：要連續幾格才確認，換姿勢時觸發 `pose` 事件；每一幀也可以直接問 `cam.pose`。左右以玩家為準。
+持續的姿勢：要連續 0.2 秒（`holdTime`）才確認，換姿勢時觸發 `pose` 事件；每一幀也可以直接問 `cam.pose`。左右以玩家為準。`crossArms`、`drawBowLeft`／`drawBowRight`（拉弓，左右是拿弓的手）、`touchHead`、`touchShoulders` 要用身體關鍵點，只有 `detector: 'model'` 有。
 
 ```ts height=360
 import camkit, { CamKitKey, type CamPose } from '@engine/packages/camkit';
@@ -193,14 +193,17 @@ const cam = world.getResource(CamKitKey)!;
 ui.loadString(`<UI><UICamView overlay="silhouette"/><UILabel id="pose" position="absolute" left="12" top="10" fontSize="28" color="#fff"/></UI>`);
 const text: Record<CamPose, string> = {
   none: '', neutral: '坐好', raiseLeft: '舉左手', raiseRight: '舉右手', raiseBoth: '舉雙手',
-  armsOpen: '張開雙臂', leanLeft: '向左傾', leanRight: '向右傾', duck: '低頭閃躲',
+  armsOpen: '張開雙臂', pointLeft: '指向左邊', pointRight: '指向右邊', leanLeft: '向左傾', leanRight: '向右傾',
+  leanForward: '往前靠', leanBack: '往後仰', duck: '低頭閃躲',
+  crossArms: '雙手交叉', drawBowLeft: '拉弓（左手拿弓）', drawBowRight: '拉弓（右手拿弓）',
+  touchHead: '摸頭', touchShoulders: '摸肩膀',
 };
 cam.on('pose', (e) => ui.require<UILabel>('pose').setText(text[e.pose]));
 engine.start();
 ```
 
 ## CamGesture
-一次性的動作：`swipeLeft`、`swipeRight`、`wave`、`duck`（從坐好低頭的那一刻）、`clap`（雙手拍掌，每拍一下一次；`x`、`y` 是兩手合起來的位置）。範例影片在 13.7、16.3 秒揮手，17.8 秒向左滑動，27.7～28.9 秒拍手三下。
+一次性的動作：`swipeLeft`、`swipeRight`、`swipeUp`、`swipeDown`、`slash`（斜劈，方向在 `direction`）、`wave`、`nod`（點頭）、`shake`（搖頭）、`duck`（從坐好低頭的那一刻）、`raiseLeft`／`raiseRight`／`raiseBoth`（舉手的那一刻）、`clap`（雙手拍掌，每拍一下一次；`x`、`y` 是兩手合起來的位置）、`punch`（出拳，只有 `detector: 'model'`）、`pinch`（拇指和食指捏一下，要 `fingers: true`）；`punch`、`pinch` 的 `hand` 是哪一隻手。範例影片在 4 秒舉左手，13.7、16.3 秒揮手，17.8 秒向右滑動，27.7～28.9 秒拍手三下；其他手勢在第二支範例影片 `'sampleGestures'`。
 
 ```ts height=360
 import camkit, { CamKitKey, type CamGesture } from '@engine/packages/camkit';
@@ -213,11 +216,64 @@ ui.loadString(`<UI><UICamView/></UI>`);
 const text: Record<CamGesture, string> = {
   swipeLeft: '← 滑動',
   swipeRight: '滑動 →',
+  swipeUp: '↑ 滑動',
+  swipeDown: '↓ 滑動',
+  slash: '斜劈',
   wave: '揮手 👋',
+  nod: '點頭',
+  shake: '搖頭',
   duck: '閃躲！',
+  raiseLeft: '舉起左手',
+  raiseRight: '舉起右手',
+  raiseBoth: '舉起雙手',
   clap: '拍手 👏',
+  punch: '出拳',
+  pinch: '捏',
 };
 cam.on('gesture', (e) => console.log(`${cam.time.toFixed(1)} 秒：${text[e.gesture]}（x = ${e.x?.toFixed(2)}）`));
+engine.start();
+```
+
+## CamHandShape
+手形（`fingers: true` 時）：`open`（張開）、`fist`（握拳）、`point`（比一）、`victory`（比 V）、`thumbsUp`（比讚）、`other`、`none`（找不到手）。連續 0.15 秒才確認，改變時觸發 `handShape` 事件；也可以綁在動作上：`'Cam:hand:fist'`（握拳時按著）。第二支範例影片 32.6～35 秒左手依序張開、握拳、比一、比 V、比讚。
+
+```ts height=360
+import camkit, { CamKitKey, type CamHandShape } from '@engine/packages/camkit';
+
+spawn.camera(world);
+const plugins = new PluginManager(engine, { api: engineApi });
+await plugins.install(camkit, { source: 'sampleGestures', fingers: true });
+const cam = world.getResource(CamKitKey)!;
+ui.loadString(`<UI><UICamView overlay="debug"/></UI>`);
+const text: Record<CamHandShape, string> = {
+  none: '（沒有手）', open: '張開 ✋', fist: '握拳 ✊', point: '比一 ☝', victory: '比 V ✌', thumbsUp: '比讚 👍', other: '其他',
+};
+cam.on('handShape', (e) => console.log(`${cam.time.toFixed(1)} 秒 ${e.hand === 'left' ? '左手' : '右手'}：${text[e.shape]}`));
+input.actions.bind('grab', ['Space', 'Cam:hand:fist']);
+engine.on('update', () => input.actions.wasPressed('grab') && console.log('抓！'));
+engine.start();
+```
+
+## CamFingers
+一隻手的手指：`cam.fingers.left`／`right`（以玩家為準）的 `found`、`x`、`y`（手心）、`shape`、`extended`（拇指到小指哪幾根伸直）、`count`（伸直幾根）、`pinch`（拇指和食指捏著）、`pinchX`、`pinchY`。要安裝時 `fingers: true`（另外載入 MediaPipe 手部模型，約 7.8 MB；classic、model 都可以用）。捏一下是 `pinch` 手勢，`trigger: 'pinch'` 的按鈕在捏的位置按下。第二支範例影片 35.5、36 秒在按鈕上捏兩下。
+
+```ts height=360
+import camkit, { CamKitKey, type CamFingers } from '@engine/packages/camkit';
+
+spawn.camera(world);
+const plugins = new PluginManager(engine, { api: engineApi });
+await plugins.install(camkit, { source: 'sampleGestures', fingers: true, sampleButtons: false });
+const cam = world.getResource(CamKitKey)!;
+ui.loadString(`<UI><UICamView overlay="debug"/></UI>`);
+cam.addButton({ id: 'ok', x: 0.64, y: 0.51, radius: 0.08, label: '捏我', trigger: 'pinch' });
+cam.on('button', (e) => console.log(`${cam.time.toFixed(1)} 秒：捏了按鈕 ${e.id}`));
+const describe = (f: Readonly<CamFingers>) => (f.found ? `${f.shape}（${f.count} 根）${f.pinch ? ' 捏著' : ''}` : '-');
+let was = '';
+engine.on('update', () => {
+  const now = `左手 ${describe(cam.fingers.left)}｜右手 ${describe(cam.fingers.right)}`;
+  if (now !== was) console.log(`${cam.time.toFixed(1)} 秒 ${now}`);
+  was = now;
+});
 engine.start();
 ```
 
@@ -327,7 +383,7 @@ engine.start();
 ```
 
 ## CamTrigger
-虛擬按鈕的觸發方式：`touch`（剪影碰到，碰泡泡）、`wave`（在按鈕上揮動，手只是經過不會觸發）、`dwell`（任何一隻舉起的手停留 1.2 秒：游標、左手、右手都算，畫面兩邊的按鈕都按得到）。
+虛擬按鈕的觸發方式：`touch`（剪影碰到，碰泡泡）、`wave`（在按鈕上揮動，手只是經過不會觸發）、`dwell`（任何一隻舉起的手停留 1.2 秒：游標、左手、右手都算，畫面兩邊的按鈕都按得到）、`pinch`（拇指和食指在按鈕上捏一下；要 `fingers: true`，見 `CamFingers`）。
 
 ```ts height=360
 import camkit, { CamKitKey, type CamTrigger } from '@engine/packages/camkit';
@@ -411,7 +467,7 @@ engine.start();
 ```
 
 ## CamKitEvents
-CamKit 的所有事件：`status`、`calibrated`、`pose`、`gesture`、`button`、`enter`、`leave`、`relearn`（重新學背景：`manual` 呼叫 `relearn()`、`light` 光線大變化自動）、`prompt`。`on` 傳回取消收聽的函式。
+CamKit 的所有事件：`status`、`calibrated`、`pose`、`gesture`、`handShape`（手形改變，要 `fingers: true`）、`button`、`enter`、`leave`、`relearn`（重新學背景：`manual` 呼叫 `relearn()`、`light` 光線大變化自動）、`prompt`。`on` 傳回取消收聽的函式。
 
 ```ts height=360
 import camkit, { CamKitKey, type CamKitEvents } from '@engine/packages/camkit';
@@ -436,7 +492,7 @@ engine.start();
 ```
 
 ## CamSource
-影像來源：`'camera'`、`'sample'`、`<video>`、`<canvas>`、`MediaStream`。`cam.setSource()` 可以隨時換（重新學背景）。
+影像來源：`'camera'`、`'sample'`（範例影片，33 秒）、`'sampleGestures'`（第二支範例影片，40 秒：點頭、搖頭、前後、上下滑動、指向、方向盤、斜劈、交叉、拉弓、摸頭、摸肩、出拳、手形與捏）、`<video>`、`<canvas>`、`MediaStream`。`cam.setSource()` 可以隨時換（重新學背景）。
 
 ```ts height=360
 import camkit, { CamKitKey, type CamSource } from '@engine/packages/camkit';
@@ -449,16 +505,17 @@ ui.loadString(`<UI>
   <UICamView/>
   <UILayout position="absolute" left="10" top="10" dir="h" gap="6">
     <UIButton text="範例影片" onClick="sample"/>
+    <UIButton text="更多手勢" onClick="gestures"/>
     <UIButton text="我的攝影機" onClick="camera"/>
   </UILayout>
 </UI>`);
 const use = (source: CamSource) => cam.setSource(source).then(() => console.log('來源：', source, cam.status, cam.error ?? ''));
-ui.setHandlers({ sample: () => use('sample'), camera: () => use('camera') });
+ui.setHandlers({ sample: () => use('sample'), gestures: () => use('sampleGestures'), camera: () => use('camera') });
 engine.start();
 ```
 
 ## CamDebugLayer
-偵錯圖層：`silhouette`（剪影）、`head`（頭的範圍與外框）、`baseline`（基準線）、`sides`（頭兩側最高點）、`hand`（左手綠色圈、右手紅色圈、游標白點、肩膀）、`buttons`、`skeleton`（身體關鍵點的骨架，`detector: 'model'` 時才有）。`cam.drawDebug(ctx, 寬, 高, 圖層)` 畫在任何畫布上，座標是 0～寬、0～高：疊在 `<UICamView>` 上時先移到它的 `videoRect`。
+偵錯圖層：`silhouette`（剪影）、`head`（頭的範圍與外框）、`baseline`（基準線）、`sides`（頭兩側最高點）、`hand`（畫面左邊的手綠色圈「左」、右邊的手紅色圈「右」，以畫面為準；游標白點、肩膀）、`buttons`、`skeleton`（身體關鍵點的骨架，`detector: 'model'` 時才有）、`fingers`（手指的關鍵點、手形與捏的位置，`fingers: true` 時才有）。`cam.drawDebug(ctx, 寬, 高, 圖層)` 畫在任何畫布上，座標是 0～寬、0～高：疊在 `<UICamView>` 上時先移到它的 `videoRect`。
 
 ```ts height=360
 import camkit, { CamKitKey, type CamDebugLayer, type UICamView } from '@engine/packages/camkit';

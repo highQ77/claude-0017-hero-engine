@@ -16,6 +16,8 @@ import type { CamKitThresholds } from './types';
 export interface PosePoint {
   x: number;
   y: number;
+  /** 前後（像素，和臀部中間比；負的是比較靠近鏡頭）；沒有時 0 */
+  z?: number;
   v: number;
 }
 
@@ -123,4 +125,94 @@ export function poseHands(
   const screenRight = labelLeftOnRight ? labelLeft : labelRight;
   const screenLeft = labelLeftOnRight ? labelRight : labelLeft;
   return { left, right, screenLeft, screenRight, cursor: screenRight, faceW };
+}
+
+/** 玩家的左右（鏡像時標籤「右」是玩家的左手） */
+function playerSides(lm: PoseLandmarks, mirror: boolean) {
+  const pick = (left: number, right: number) => (mirror ? [lm[right], lm[left]] : [lm[left], lm[right]]);
+  const [sl, sr] = pick(LM.leftShoulder, LM.rightShoulder);
+  const [wl, wr] = pick(LM.leftWrist, LM.rightWrist);
+  return { sl, sr, wl, wr };
+}
+
+/**
+ * 只有身體關鍵點才分得出來的姿勢（detector: 'model'）：雙手交叉、拉弓、摸頭、摸肩膀。依這個順序；都不是時 null
+ * （接著用剪影分類：舉手、指向、傾斜…）。距離用兩肩的距離 sW 表示
+ * @param lm 33 個關鍵點（像素）；沒有人時 null
+ * @param W 畫面寬
+ * @param H 畫面高
+ * @param mirror 畫面有沒有鏡像
+ */
+export function modelPose(
+  lm: PoseLandmarks | null,
+  W: number,
+  H: number,
+  mirror: boolean,
+): 'crossArms' | 'drawBowLeft' | 'drawBowRight' | 'touchHead' | 'touchShoulders' | null {
+  if (!lm || lm.length < 23) return null;
+  const { sl, sr, wl, wr } = playerSides(lm, mirror);
+  if (!seen(sl, W, H) || !seen(sr, W, H)) return null;
+  const sW = Math.hypot(sl.x - sr.x, sl.y - sr.y);
+  if (sW < 1) return null;
+  const mx = (sl.x + sr.x) / 2;
+  const sy = (sl.y + sr.y) / 2;
+  const nose = lm[LM.nose];
+  const okL = seen(wl, W, H);
+  const okR = seen(wr, W, H);
+  const dist = (a: PosePoint, b: PosePoint) => Math.hypot(a.x - b.x, a.y - b.y);
+  // 雙手交叉：兩隻手腕都跑到身體的另一邊，高度在胸前
+  if (okL && okR) {
+    const across = (w: PosePoint, s: PosePoint) => (w.x - mx) * Math.sign(s.x - mx) < -0.1 * sW;
+    const chest = (w: PosePoint) => w.y > sy - 0.4 * sW && w.y < sy + 1.2 * sW;
+    if (across(wl, sl) && across(wr, sr) && chest(wl) && chest(wr)) return 'crossArms';
+  }
+  // 拉弓：一隻手往旁邊伸直（和肩膀差不多高），另一隻手拉到臉旁邊
+  if (okL && okR && seen(nose, W, H)) {
+    const out = (w: PosePoint, s: PosePoint) =>
+      (w.x - s.x) * Math.sign(s.x - mx) > 0.9 * sW && Math.abs(w.y - s.y) < 0.5 * sW;
+    const drawn = (w: PosePoint, s: PosePoint) => dist(w, nose) < 0.9 * sW && w.y < s.y + 0.2 * sW;
+    if (out(wl, sl) && drawn(wr, sr)) return 'drawBowLeft';
+    if (out(wr, sr) && drawn(wl, sl)) return 'drawBowRight';
+  }
+  // 摸頭：手腕在頭的正上方附近（舉手時手在頭的旁邊、比較高）
+  if (seen(nose, W, H)) {
+    const onHead = (w: PosePoint) =>
+      Math.abs(w.x - nose.x) < 0.35 * sW && w.y < nose.y + 0.1 * sW && w.y > nose.y - 0.9 * sW;
+    if ((okL && onHead(wl)) || (okR && onHead(wr))) return 'touchHead';
+  }
+  // 摸肩膀：兩隻手都放在自己的肩膀上
+  // 手和肩膀差不多一樣靠近鏡頭（手在胸前的方向盤、拍手時手在肩膀前面很遠）
+  const onShoulder = (w: PosePoint, s: PosePoint) =>
+    dist(w, s) < 0.3 * sW && w.y < s.y + 0.15 * sW && Math.abs((w.z ?? 0) - (s.z ?? 0)) < 0.5 * sW;
+  if (okL && okR && onShoulder(wl, sl) && onShoulder(wr, sr)) return 'touchShoulders';
+  return null;
+}
+
+/**
+ * 玩家的左右手腕與肩膀的前後（z，像素）：出拳用。看不到時 null
+ * @param lm 33 個關鍵點（像素）
+ * @param mirror 畫面有沒有鏡像
+ */
+export function wristDepth(
+  lm: PoseLandmarks | null,
+  W: number,
+  H: number,
+  mirror: boolean,
+): { left: PunchPoint | null; right: PunchPoint | null; sW: number } {
+  if (!lm || lm.length < 23) return { left: null, right: null, sW: 0 };
+  const { sl, sr, wl, wr } = playerSides(lm, mirror);
+  const sW = seen(sl, W, H) && seen(sr, W, H) ? Math.hypot(sl.x - sr.x, sl.y - sr.y) : 0;
+  const one = (w: PosePoint, s: PosePoint): PunchPoint | null =>
+    sW && seen(w, W, H) ? { x: w.x, y: w.y, z: w.z ?? 0, sx: s.x, sy: s.y, sz: s.z ?? 0 } : null;
+  return { left: one(wl, sl), right: one(wr, sr), sW };
+}
+
+/** 出拳用的一隻手：手腕的位置與前後、同一邊肩膀的位置與前後（像素） */
+export interface PunchPoint {
+  x: number;
+  y: number;
+  z: number;
+  sx: number;
+  sy: number;
+  sz: number;
 }

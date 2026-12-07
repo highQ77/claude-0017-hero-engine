@@ -1,8 +1,10 @@
 <!-- group: 畫面與操作 -->
 <h1>體感（CamKit）</h1>
-<p class="lead">用一般的攝影機做體感遊戲：玩家坐在電腦前、離攝影機約 1 公尺，不用任何控制器，用上半身玩——舉手、張開雙臂、左右傾斜、低頭閃躲、揮手、滑動，還可以用手去「碰」畫面上的按鈕。CamKit 是一個套件（<code>@engine/packages/camkit</code>），遊戲只看到姿勢名稱、數字與事件；底下的影像處理（背景相減、剪影、膚色；選用的身體關鍵點模型）封裝在套件裡面（套件自己載入 opencv.js 與 MediaPipe），CamKit 的 API 不會用到它們。預設不需要模型檔；影像只在瀏覽器裡處理、不會上傳（model 模式的 MediaPipe 會傳使用統計給 Google，見「偵測方式」）。</p>
+<p class="lead">用一般的攝影機做體感遊戲：玩家坐在電腦前、離攝影機約 1 公尺，不用任何控制器，用上半身玩——舉手、張開雙臂、指向、左右傾斜、往前靠、低頭閃躲、點頭、搖頭、揮手、滑動、斜劈、拍手、雙手握方向盤，還可以用手去「碰」畫面上的按鈕；用身體關鍵點模型時還有雙手交叉、拉弓、摸頭、摸肩膀、出拳，加上手部模型可以看手形、用手指捏按鈕。CamKit 是一個套件（<code>@engine/packages/camkit</code>），遊戲只看到姿勢名稱、數字與事件；底下的影像處理（背景相減、剪影、膚色；選用的身體關鍵點模型）封裝在套件裡面（套件自己載入 opencv.js 與 MediaPipe），CamKit 的 API 不會用到它們。預設不需要模型檔；影像只在瀏覽器裡處理、不會上傳（model 模式、手指的 MediaPipe 會傳使用統計給 Google，見「偵測方式」）。</p>
 
 <div class="tip">完整的範例在 <code>projects/official-demo-013-camkit</code>：選單用體感按鈕（停留觸發）開始、揮手與滑動切換分頁；「碰泡泡」泡泡出現在玩家身邊手搆得到的地方；「閃避」左右傾斜移動、低頭閃過飛來的東西、舉手接星星。可以切換範例影片／攝影機、偵測方式（classic／model）、顯示偵錯畫面、重新學背景、重新校正。</div>
+
+<div class="tip">這一章（和 API 參考的 CamKit 範例）用範例影片執行，沒有攝影機也能看。想用自己試試看：範例標題列的「範例影片｜攝影機」選「攝影機」，再按執行，程式裡的 <code>source: 'sample'</code> 會換成 <code>source: 'camera'</code>（編輯器裡的程式碼不變；選擇會記住，所有範例共用）。瀏覽器會詢問攝影機權限；classic 開始時先離開座位讓程式學背景（倒數 3 秒），再坐回畫面中間不動一下。範例影片的時間（例如「4 秒舉左手」）只對範例影片有效。</div>
 
 <h2>安裝</h2>
 <p>用 <code>PluginManager</code> 安裝 camkit 就好：套件自己載入內部用的影像處理程式庫（約 10 MB，安裝時才下載，第一次要等幾秒；之後瀏覽器有快取）。<code>api</code> 要有 <code>ui2d</code>（<code>&lt;UICamView&gt;</code>、<code>&lt;UICamButton&gt;</code>）與 <code>input</code>（<code>'Cam:'</code> 綁定），<code>engineApi</code> 全部都有：</p>
@@ -16,7 +18,7 @@ await plugins.install(camkit, { source: 'camera' }); // 預設半身、鏡像
 const cam = world.getResource(CamKitKey)!;
 </script>
 <p>遊戲自己也要做影像處理（例如找輪廓、比對圖片）時，可以另外安裝 opencv 套件（<code>@engine/packages/opencv</code>，見 API 參考），用 <code>world.getResource(OpenCVKey)</code> 取得 opencv.js 的 <code>cv</code>。兩個套件共用同一份 opencv.js，只下載一次；安裝順序不限。CamKit 只用來做體感，它的 API 不需要也不會用到 <code>cv</code>。</p>
-<p>沒有攝影機、或開發時不想一直坐到鏡頭前：<code>source: 'sample'</code> 用內建的範例影片（書房、空椅子、坐進來的玩家，33 秒一輪：學背景、坐好、舉左手、舉雙手、左右傾、低頭、張開雙臂、在左右上角揮手、滑動、手停在兩個按鈕上、碰泡泡、拍手三下、離開）。這一章的範例都用它。影片裡的人會去按的虛擬按鈕（右上、左上的「揮手」，停留的「開始」「下一頁」，頭頂兩側的泡泡）會自動加上，<code>&lt;UICamView&gt;</code> 會畫出來，看得到停留的圓弧、揮動的能量條、觸發時閃一下；它們的 id 是 <code>sample:waveRight</code>、<code>sample:start</code>…，和一般的按鈕一樣有 <code>button</code> 事件。自己放按鈕時安裝加上 <code>sampleButtons: false</code>。</p>
+<p>沒有攝影機、或開發時不想一直坐到鏡頭前：<code>source: 'sample'</code> 用內建的範例影片（書房、空椅子、坐進來的玩家，33 秒一輪：學背景、坐好、舉左手、舉雙手、左右傾、低頭、張開雙臂、在左右上角揮手、滑動、手停在兩個按鈕上、碰泡泡、拍手三下、離開）。這一章的範例大多用它；點頭、搖頭、上下滑動、方向盤、手指這些新動作在第二支範例影片 <code>source: 'sampleGestures'</code>（40 秒：點頭、搖頭、往前靠、往後仰、往上滑、往下滑、指向左右、方向盤、斜劈、雙手交叉、拉弓、摸頭、摸肩膀、出拳、手形、在按鈕上捏兩下）。範例影片和攝影機一樣預設鏡像（像照鏡子：「舉左手」時畫面左邊的手舉起來）。影片裡的人會去按的虛擬按鈕（左上、右上的「揮手」，停留的「開始」「下一頁」，頭頂兩側的泡泡）會自動加上，<code>&lt;UICamView&gt;</code> 會畫出來，看得到停留的圓弧、揮動的能量條、觸發時閃一下；它們的 id 是 <code>sample:waveLeft</code>、<code>sample:start</code>…，和一般的按鈕一樣有 <code>button</code> 事件。自己放按鈕時安裝加上 <code>sampleButtons: false</code>。</p>
 <script type="text/plain" class="example" data-lang="ts" data-title="範例影片與偵錯畫面" data-height="400">
 import { engineApi, PluginManager } from '@engine/plugins';
 import { spawn } from '@engine/render';
@@ -40,8 +42,8 @@ engine.start();
   <li>網頁要用 <b>https</b> 或 <b>localhost</b> 打開，瀏覽器才讓網頁用攝影機（開發伺服器是 localhost，沒問題）。</li>
   <li>第一次會跳出權限詢問；拒絕時 <code>cam.status</code> 是 <code>'error'</code>，<code>cam.error</code> 是中文說明（沒有權限、找不到攝影機、被別的程式使用中）。</li>
   <li>有好幾個攝影機時：<code>await cam.listCameras()</code> 列出（允許權限後才有名稱），安裝時 <code>camera: { deviceId }</code> 選一個。</li>
-  <li>攝影機預設<b>鏡像</b>（像照鏡子）：玩家舉右手，畫面右邊的手舉起來，姿勢是 <code>raiseRight</code>。所有座標都是鏡像後的「畫面座標」0～1（左上 (0, 0)、右下 (1, 1)）。</li>
-  <li><code>cam.setSource('sample' | 'camera' | 影片 | 畫布 | MediaStream)</code> 隨時換來源（會重新學背景）。</li>
+  <li>攝影機預設<b>鏡像</b>（像照鏡子）：玩家舉右手，畫面右邊的手舉起來，姿勢是 <code>raiseRight</code>。所有座標都是鏡像後的「畫面座標」0～1（左上 (0, 0)、右下 (1, 1)）。範例影片（<code>'sample'</code>、<code>'sampleGestures'</code>）也預設鏡像，看起來和用攝影機看自己一樣。安裝時 <code>mirror</code> 可以改；<code>mirror: false</code> 時畫面是影片本身，裡面的人面對鏡頭，玩家的左手在畫面右邊。</li>
+  <li><code>cam.setSource('sample' | 'sampleGestures' | 'camera' | 影片 | 畫布 | MediaStream)</code> 隨時換來源（會重新學背景）。</li>
 </ul>
 
 <h2>偵測方式（classic／model）</h2>
@@ -53,11 +55,12 @@ engine.start();
   <tr><td>開始時</td><td>倒數、離開座位、學背景</td><td>不用學背景，坐著也能直接開始</td></tr>
   <tr><td>光線、衣服</td><td>怕光線大變化（會自動處理一部分）、暖色燈光、長袖</td><td>不怕</td></tr>
   <tr><td>雙手交叉、手在臉前面</td><td>左右可能對調、找不到手</td><td>分得出左右</td></tr>
+  <tr><td>只有這種方式有的</td><td>—</td><td>姿勢 <code>crossArms</code>、<code>drawBowLeft</code>／<code>drawBowRight</code>、<code>touchHead</code>、<code>touchShoulders</code>，手勢 <code>punch</code>（要知道手腕、手肘、肩膀在哪裡、離鏡頭多遠）</td></tr>
   <tr><td>下載</td><td>只有影像處理程式庫（約 10 MB）</td><td>另外約 21 MB（模型 5.8 MB＋執行環境），第一次用到時才下載，跟著專案發布、不從外部網站下載</td></tr>
   <tr><td>速度</td><td>很快</td><td>模型一格比較久：有 GPU 時幾毫秒，只有 CPU 時 20～40 毫秒；先用 GPU，不能用（或讀不回人像遮罩）時自動改用 CPU</td></tr>
 </table>
 <p>載入模型時 <code>cam.status</code> 是 <code>'starting'</code>，提示「正在載入身體偵測模型…」；載入失敗時 <code>status</code> 是 <code>'error'</code>，可以 <code>setDetector('classic')</code> 改回來。<code>overlay="debug"</code> 的偵錯圖層多了紫色的骨架（頭、肩膀、手臂，圖層名稱 <code>skeleton</code>）。<code>relearn()</code> 在 model 模式只清掉辨識狀態，不倒數；光線處理（<code>lockExposure</code> 等）只用在 classic。</p>
-<p>授權與隱私：opencv.js、MediaPipe 與姿勢模型都是 Apache License 2.0，發布遊戲時要附上授權條文（見<a href="#/intro">簡介</a>的「授權」）。MediaPipe 處理影像都在玩家的電腦上，但會把效能與使用情形的統計傳給 Google（約每 60 秒一次，不含影像，沒有可以關掉的選項）：用 model 模式時請在遊戲的隱私權說明告知玩家。classic 模式不會傳任何資料。</p>
+<p>授權與隱私：opencv.js、MediaPipe、姿勢模型與手部模型都是 Apache License 2.0，發布遊戲時要附上授權條文（見<a href="#/intro">簡介</a>的「授權」）。MediaPipe 處理影像都在玩家的電腦上，但會把效能與使用情形的統計傳給 Google（約每 60 秒一次，不含影像，沒有可以關掉的選項）：用 model 模式或 <code>fingers: true</code> 時請在遊戲的隱私權說明告知玩家。classic 模式、沒有開手指時不會傳任何資料。</p>
 <p>範例影片是程式畫的人形，模型認不出來，所以 model 模式播範例影片時用影片腳本的骨架代替模型（不下載模型），結果和 classic 幾乎一樣；要看模型真正的效果請用攝影機。</p>
 <script type="text/plain" class="example" data-lang="ts" data-title="model 模式（範例影片用腳本的骨架）" data-height="400">
 import { engineApi, PluginManager } from '@engine/plugins';
@@ -137,16 +140,22 @@ engine.start();
 <p>持續的姿勢，要連續 0.2 秒（<code>holdTime</code>）才確認，換姿勢時觸發 <code>pose</code> 事件，每一幀也可以直接問 <code>cam.pose</code>。依優先順序（S = 肩寬）：</p>
 <table>
   <tr><th>姿勢</th><th>規則</th></tr>
+  <tr><td><code>crossArms</code>（model）</td><td>兩個手腕都越過身體中線、在胸前（像打 X）</td></tr>
+  <tr><td><code>drawBowLeft</code>／<code>drawBowRight</code>（model）</td><td>拉弓：一隻手往旁邊伸直、和肩膀差不多高（拿弓的手，名稱的左右是這隻手），另一隻手拉到臉旁邊</td></tr>
+  <tr><td><code>touchHead</code>（model）</td><td>手放在頭頂或臉前面</td></tr>
+  <tr><td><code>touchShoulders</code>（model）</td><td>兩隻手各放在自己的肩膀上</td></tr>
   <tr><td><code>armsOpen</code></td><td>剪影的寬度超過 1.8 S（人近時手會伸出畫面，外框直接碰到左右邊）</td></tr>
   <tr><td><code>raiseBoth</code></td><td>頭兩側都有比頭頂高 0.15 S 的剪影</td></tr>
   <tr><td><code>raiseLeft</code>／<code>raiseRight</code></td><td>只有一側；左右以玩家為準</td></tr>
+  <tr><td><code>pointLeft</code>／<code>pointRight</code></td><td>只有一隻手往旁邊伸出去（從頭的位置算超過 1.1 S，或伸出畫面），另一側不到 0.75 S</td></tr>
+  <tr><td><code>leanForward</code>／<code>leanBack</code></td><td>往前靠／往後仰：頭的寬度比基準大 12%／小 7%，胸口的寬度也跟著變（手放在頭上時只有頭變寬，不算）</td></tr>
   <tr><td><code>duck</code></td><td>頭頂比基準低 0.3 S（低頭閃躲）</td></tr>
   <tr><td><code>leanLeft</code>／<code>leanRight</code></td><td>頭的位置左右移動超過 0.22 S</td></tr>
   <tr><td><code>neutral</code></td><td>坐好（以上都不是）；沒有人、還沒校正時是 <code>none</code></td></tr>
 </table>
-<p><code>cam.lean</code> 是連續的傾斜量 -1～1（往玩家的右邊為正），直接當方向盤用。</p>
+<p>標著 model 的只有 <code>detector: 'model'</code> 有（classic 看不出手在身體前面的位置）。<code>cam.lean</code> 是連續的傾斜量 -1～1（往玩家的右邊為正），直接當方向盤用；<code>cam.depth</code> 是連續的前後量 -1～1（往前靠為正，頭寬 ±25% 是 ±1），可以當油門、煞車。</p>
 <h2>左右手</h2>
-<p><code>cam.hands.left</code>、<code>cam.hands.right</code> 分開追蹤玩家的左手、右手（膚色）：<code>found</code> 找到、<code>active</code> 舉到肩膀附近以上、<code>x</code>、<code>y</code> 畫面座標。左右和姿勢一樣以玩家為準。<code>overlay="debug"</code> 的偵錯圖層畫左手綠色圈、右手紅色圈，手放下時淡一點；白點是游標（<code>cam.hand</code>，畫面右側的手）；停留按鈕游標、左手、右手都接受。</p>
+<p><code>cam.hands.left</code>、<code>cam.hands.right</code> 分開追蹤玩家的左手、右手（膚色）：<code>found</code> 找到、<code>active</code> 舉到肩膀附近以上、<code>x</code>、<code>y</code> 畫面座標。左右和姿勢一樣以玩家為準。<code>overlay="debug"</code> 的偵錯圖層以畫面為準：畫面左邊的手綠色圈「左」、右邊的手紅色圈「右」（預設鏡像時就是玩家的左手、右手；<code>mirror: false</code> 時人面對鏡頭，畫面左邊是玩家的右手），手放下時淡一點；白點是游標（<code>cam.hand</code>，畫面右側的手）；停留按鈕游標、左手、右手都接受。</p>
 <script type="text/plain" class="example" data-lang="ts" data-title="左手綠色圈、右手紅色圈" data-height="400">
 import { engineApi, PluginManager } from '@engine/plugins';
 import { spawn } from '@engine/render';
@@ -193,15 +202,21 @@ engine.start();
 </script>
 
 <h2>手勢</h2>
-<p>一次性的動作，觸發 <code>gesture</code> 事件（之後冷卻 1 秒）：</p>
+<p>一次性的動作，觸發 <code>gesture</code> 事件（揮手、滑動、斜劈之後冷卻 1 秒）：</p>
 <table>
   <tr><th>手勢</th><th>怎麼做</th></tr>
   <tr><td><code>swipeLeft</code>／<code>swipeRight</code></td><td>手在胸口以上快速往畫面左邊、右邊橫著揮過去（0.5 秒內超過畫面寬的 18%）</td></tr>
+  <tr><td><code>swipeUp</code>／<code>swipeDown</code></td><td>一隻手在肩膀前面（不是臉前面）快速往上舉過頭頂、或從頭頂往下拉到胸前停住（0.4 秒內超過畫面高的 28%）。手從桌上舉起來、一路放回桌上不算</td></tr>
+  <tr><td><code>slash</code></td><td>斜劈：從頭頂上方斜斜往下揮（0.45 秒內），事件的 <code>direction</code> 是揮的方向（畫面座標的單位向量）</td></tr>
   <tr><td><code>wave</code></td><td>在頭頂附近左右揮手（1.5 秒內來回 2 次以上）</td></tr>
+  <tr><td><code>nod</code>／<code>shake</code></td><td>點頭、搖頭：頭上下或左右小幅度來回（1.5 秒內來回穿越 3 次）；傾斜、低頭擺得比較大，不算。一直點頭只算一次，頭停下來才能再算</td></tr>
   <tr><td><code>duck</code></td><td>從坐好低頭閃躲的那一刻（躲避遊戲用；之後的 <code>cam.pose</code> 是 <code>duck</code>）</td></tr>
+  <tr><td><code>raiseLeft</code>／<code>raiseRight</code>／<code>raiseBoth</code></td><td>舉手的那一刻（姿勢從沒舉手變成舉手；從舉一隻變成舉雙手時 <code>raiseBoth</code>）。搶答、擊掌這類「舉起來」就算的遊戲用</td></tr>
+  <tr><td><code>punch</code>（model）</td><td>出拳：手腕 0.3 秒內往鏡頭推出去 0.3 S 以上、停在肩膀前面；事件的 <code>hand</code> 是哪一隻手</td></tr>
+  <tr><td><code>pinch</code>（<code>fingers: true</code>）</td><td>拇指和食指捏一下，見「手指」</td></tr>
   <tr><td><code>clap</code></td><td>雙手拍掌：兩隻手分開（超過 0.6 個肩寬）後 0.6 秒內合在一起；每拍一下一次，要再分開才算下一下。事件的 <code>x</code>、<code>y</code> 是兩手合起來的位置</td></tr>
 </table>
-<p>滑動只算「像一隻手」的移動：坐進來、傾斜、離開時變化的是身體或頭的邊緣（上下很長），兩手同時動時重心在中間（左右很散），都不算滑動；手放在桌上時前臂在畫面底部動，也不看。</p>
+<p><code>'Cam:&lt;手勢&gt;'</code> 綁定只有動作手勢會按下；<code>duck</code>、<code>raiseLeft</code> 這幾個「那一刻」綁定姿勢（<code>'Cam:duck'</code>、<code>'Cam:raiseLeft'</code>）就好，進入的那一幀 <code>wasPressed</code>。滑動只算「像一隻手」的移動：坐進來、傾斜、離開時變化的是身體或頭的邊緣（上下很長），兩手同時動時重心在中間（左右很散），都不算滑動；手放在桌上時前臂在畫面底部動，也不看。</p>
 <script type="text/plain" class="example" data-lang="ts" data-title="滑動切換頁面、揮手打開選單" data-height="400">
 import { engineApi, PluginManager } from '@engine/plugins';
 import { spawn } from '@engine/render';
@@ -217,10 +232,12 @@ ui.loadString(`<UI>
   <UICamView/>
   <UILabel id="page" position="absolute" left="16" top="12" fontSize="30" color="#ffffff" text="第 1 頁"/>
 </UI>`);
+// 往右滑下一頁、往左滑上一頁（範例影片 17.8 秒往右滑）
 let page = 1;
 cam.on('gesture', (e) => {
-  if (e.gesture === 'swipeLeft') page++;
-  if (e.gesture === 'swipeRight') page = Math.max(1, page - 1);
+  if (e.gesture === 'swipeRight') page++;
+  if (e.gesture === 'swipeLeft') page = Math.max(1, page - 1);
+  if (e.gesture.startsWith('swipe')) console.log(`${cam.time.toFixed(1)} 秒：${e.gesture}，第 ${page} 頁`);
   if (e.gesture === 'wave') console.log(`${cam.time.toFixed(1)} 秒：揮手，打開選單`);
   ui.require<UILabel>('page').setText(`第 ${page} 頁`);
 });
@@ -254,13 +271,71 @@ engine.on('update', () => {
 engine.start();
 </script>
 
+<h2>雙手方向盤</h2>
+<p>兩隻手在胸前、像握著方向盤（距離 0.45～1.6 S、中間在身體前面）時 <code>cam.steering</code> 是 <code>true</code>，<code>cam.steer</code> 是轉的角度 -1～1（往玩家的右邊轉為正，45 度是 ±1，<code>steerAngle</code>）。握著方向盤時兩手一起動，不會被當成滑動、揮手。model 還會確認手在肩膀前面（摸肩膀不算）；classic 用每一側膚色最上面的點，兩隻手要露出來（長袖蓋住手腕時不容易找到）。</p>
+<script type="text/plain" class="example" data-lang="ts" data-title="方向盤與前後" data-height="400">
+import { engineApi, PluginManager } from '@engine/plugins';
+import { spawn } from '@engine/render';
+import { Transform } from '@engine/scene';
+import camkit, { CamKitKey } from '@engine/packages/camkit';
+import { engine, ui, world } from './engine';
+
+spawn.camera(world, { position: [0, 2, 6], target: [0, 0.5, 0] });
+spawn.defaultLights(world);
+const car = spawn.mesh(world, { geometry: { box: [1, 0.5, 1.6] }, material: '#ffb347', position: [0, 0.25, 0] });
+const plugins = new PluginManager(engine, { api: engineApi });
+// 第二支範例影片：7.8 秒往前靠、9.4 秒往後仰、18.5～21 秒握方向盤往右轉、往左轉
+await plugins.install(camkit, { source: 'sampleGestures', detector: 'model' });
+const cam = world.getResource(CamKitKey)!;
+ui.loadString(`<UI><UICamView width="240" height="180" left="auto" top="auto" right="8" bottom="8" radius="8" overlay="debug"/></UI>`);
+let was = false;
+engine.on('update', (time) => {
+  const t = world.require(car, Transform);
+  // 握著方向盤時用方向盤，沒有時用身體傾斜；往前靠加速、往後仰倒車
+  t.position.x += (cam.steering ? cam.steer : cam.lean) * 3 * time.delta;
+  t.position.z -= cam.depth * 3 * time.delta;
+  if (cam.steering !== was) console.log(`${cam.time.toFixed(1)} 秒：${cam.steering ? '握住方向盤' : '放開方向盤'}`);
+  was = cam.steering;
+});
+engine.start();
+</script>
+
+<h2>手指</h2>
+<p>安裝時 <code>fingers: true</code> 另外載入 MediaPipe 的手部模型（約 7.8 MB，用到時才下載，跟著專案發布；載入時提示「正在載入手部偵測模型…」），classic、model 都可以用。<code>cam.fingers.left</code>／<code>right</code>（以玩家為準）是每隻手的手指：</p>
+<table>
+  <tr><th>屬性</th><th>意思</th></tr>
+  <tr><td><code>shape</code></td><td>手形：<code>open</code>（張開）、<code>fist</code>（握拳）、<code>point</code>（比一）、<code>victory</code>（比 V）、<code>thumbsUp</code>（比讚）、<code>other</code>、<code>none</code>（找不到手）。連續 0.15 秒才確認，改變時觸發 <code>handShape</code> 事件</td></tr>
+  <tr><td><code>extended</code>、<code>count</code></td><td>拇指到小指哪幾根伸直、伸直幾根（數數字用）</td></tr>
+  <tr><td><code>pinch</code>、<code>pinchX</code>、<code>pinchY</code></td><td>拇指和食指捏著（距離小於手掌長的 25% 捏住，大於 40% 才放開）、捏的位置。捏下去的那一刻是 <code>pinch</code> 手勢（<code>hand</code> 是哪一隻手）</td></tr>
+</table>
+<p>虛擬按鈕多了 <code>trigger: 'pinch'</code>：捏的位置在按鈕上、捏下去就按，像用手指點滑鼠。綁定用 <code>'Cam:hand:&lt;手形&gt;'</code>（例如 <code>'Cam:hand:fist'</code>，握拳時按著）、<code>'Cam:pinch'</code>。偵錯圖層 <code>fingers</code> 畫出手指的關鍵點（和手的圈一樣，畫面左邊的手綠色、右邊紅色）、手形與捏的位置。範例影片用影片腳本的手指，不下載模型。</p>
+<script type="text/plain" class="example" data-lang="ts" data-title="手形與捏按鈕" data-height="400">
+import { engineApi, PluginManager } from '@engine/plugins';
+import { spawn } from '@engine/render';
+import camkit, { CamKitKey } from '@engine/packages/camkit';
+import { engine, input, ui, world } from './engine';
+
+spawn.camera(world);
+const plugins = new PluginManager(engine, { api: engineApi });
+// 第二支範例影片 32.6 秒起左手張開、握拳、比一、比 V、比讚，35.5、36 秒在按鈕上捏兩下（影片裡的按鈕 sample:pinch）
+await plugins.install(camkit, { source: 'sampleGestures', fingers: true });
+const cam = world.getResource(CamKitKey)!;
+ui.loadString(`<UI><UICamView overlay="debug"/></UI>`);
+cam.on('handShape', (e) => console.log(`${cam.time.toFixed(1)} 秒 ${e.hand === 'left' ? '左手' : '右手'}：${e.shape}（${cam.fingers[e.hand].count} 根手指）`));
+cam.on('button', (e) => console.log(`${cam.time.toFixed(1)} 秒：捏了 ${e.id}`));
+input.actions.bind('grab', ['Space', 'Cam:hand:fist']);
+engine.on('update', () => input.actions.wasPressed('grab') && console.log(`${cam.time.toFixed(1)} 秒：握拳，抓！`));
+engine.start();
+</script>
+
 <h2>虛擬按鈕</h2>
-<p>三種觸發方式：</p>
+<p>四種觸發方式：</p>
 <table>
   <tr><th>trigger</th><th>怎麼按</th><th>適合</th></tr>
   <tr><td><code>touch</code></td><td>剪影和按鈕重疊超過 20% 就觸發</td><td>碰泡泡、接東西</td></tr>
   <tr><td><code>wave</code></td><td>在按鈕上揮動：按鈕範圍裡前後格有變化的像素做能量累積，超過門檻才觸發；手只是經過不會觸發</td><td>選單、頭頂兩側的大按鈕</td></tr>
   <tr><td><code>dwell</code></td><td>任何一隻舉起的手（膚色）停在按鈕上 1.2 秒：左手、右手都可以，畫面兩邊的按鈕都按得到；手臂只是經過、手舉在按鈕上面都不算。觸發後要移開再進來才能再按。手放在桌上時停用，不會誤觸</td><td>「開始」「下一頁」這類要確定的按鈕</td></tr>
+  <tr><td><code>pinch</code></td><td>拇指和食指在按鈕上捏一下（要 <code>fingers: true</code>，見「手指」）</td><td>小按鈕、精確的選擇</td></tr>
 </table>
 <p>按鈕要放在<b>手搆得到、頭碰不到</b>的地方：傾斜、低頭時頭的移動範圍約 0.3 個肩寬，按鈕放在那之外。<code>anchor</code> 依校正時的頭與肩寬自動算出位置：</p>
 <table>
@@ -321,7 +396,8 @@ engine.start();
 <table>
   <tr><th>綁定</th><th>意思</th></tr>
   <tr><td><code>'Cam:&lt;姿勢&gt;'</code></td><td>姿勢持續時按著（<code>isDown</code>），進入的那一幀 <code>wasPressed</code>，例如 <code>'Cam:duck'</code>、<code>'Cam:leanLeft'</code></td></tr>
-  <tr><td><code>'Cam:&lt;手勢&gt;'</code></td><td>觸發的那一幀 <code>wasPressed</code>，例如 <code>'Cam:wave'</code>、<code>'Cam:swipeLeft'</code></td></tr>
+  <tr><td><code>'Cam:&lt;手勢&gt;'</code></td><td>觸發的那一幀 <code>wasPressed</code>，例如 <code>'Cam:wave'</code>、<code>'Cam:swipeLeft'</code>、<code>'Cam:nod'</code>、<code>'Cam:pinch'</code></td></tr>
+  <tr><td><code>'Cam:hand:&lt;手形&gt;'</code></td><td>任何一隻手是這個手形時按著，例如 <code>'Cam:hand:fist'</code>（要 <code>fingers: true</code>）</td></tr>
   <tr><td><code>'Cam:button:&lt;id&gt;'</code></td><td>虛擬按鈕觸發的那一幀</td></tr>
 </table>
 <p>只是另一種「按鍵」，遊戲原本的動作綁定、改鍵設定都不用改，鍵盤、手把、身體可以同時用：</p>
@@ -345,8 +421,16 @@ input.actions.bind('start', ['Enter', 'Pad:Start', 'Cam:button:start']);
   <tr><td><code>dwell</code></td><td>1.2 秒</td><td>停留按鈕的時間</td></tr>
   <tr><td><code>energyTrigger</code></td><td>0.6</td><td>揮動按鈕：改小比較容易觸發（也比較容易誤觸）</td></tr>
   <tr><td><code>diffThreshold</code></td><td>15</td><td>手和背景顏色接近（淺色的手在窗戶前）時改小</td></tr>
+  <tr><td><code>point</code></td><td>1.1 S</td><td>指向：手要伸多遠</td></tr>
+  <tr><td><code>leanForward</code>／<code>leanBack</code></td><td>0.12／0.07</td><td>往前靠、往後仰：頭寬要變大、變小幾成</td></tr>
+  <tr><td><code>headShakeMin</code>／<code>headShakeMax</code></td><td>0.04／0.25 S</td><td>點頭、搖頭的幅度範圍（<code>headShakeCrossings</code> 來回幾次、<code>headShakeTime</code> 看幾秒）</td></tr>
+  <tr><td><code>swipeUpDistance</code></td><td>0.28</td><td>上下滑動要移動畫面高的多少</td></tr>
+  <tr><td><code>slashDistance</code>／<code>slashTime</code></td><td>0.2／0.45 秒</td><td>斜劈要橫著移動畫面寬的多少、在幾秒內揮完</td></tr>
+  <tr><td><code>steerAngle</code></td><td>45 度</td><td>方向盤轉幾度是 ±1</td></tr>
+  <tr><td><code>punchDepth</code></td><td>0.3 S</td><td>出拳要往前推多遠</td></tr>
+  <tr><td><code>pinchClose</code></td><td>0.25</td><td>捏：拇指尖和食指尖多近（手掌長的比例）</td></tr>
 </table>
-<p>效能：預設每秒處理 30 次、處理寬度 480 像素。比較慢的電腦用 <code>processWidth: 320</code>、<code>rate: 20</code>：門檻都是比例，各種時間（學背景 <code>learnTime</code>、校正 <code>calibrateTime</code>、判定離開 <code>leaveTime</code>、姿勢確認 <code>holdTime</code>、停留、冷卻）都用秒數計算，一格的門檻（滑動、頭頂的跳動）也跟著兩格的間隔換算，所以每秒 10 次也能用，只是動作比較粗。電腦忙、實際處理得比 <code>rate</code> 少時也一樣。為了穩定，學背景至少 20 格、校正 5 格、確認姿勢 2 格。<code>cam.fps</code> 是實際每秒處理的次數。</p>
+<p>效能：預設每秒處理 30 次、處理寬度 480 像素。比較慢的電腦用 <code>processWidth: 320</code>、<code>rate: 20</code>：門檻都是比例，各種時間（學背景 <code>learnTime</code>、校正 <code>calibrateTime</code>、判定離開 <code>leaveTime</code>、姿勢確認 <code>holdTime</code>、停留、冷卻）都用秒數計算，一格的門檻（滑動、頭頂的跳動）也跟著兩格的間隔換算，所以每秒 10 次也能用，只是動作比較粗。電腦忙、實際處理得比 <code>rate</code> 少時也一樣。為了穩定，學背景至少 20 格、校正 5 格、確認姿勢 3 格。開了手指（<code>fingers: true</code>）時每一格多跑一個模型，比較慢的電腦把 <code>rate</code> 調低。<code>cam.fps</code> 是實際每秒處理的次數。</p>
 
 <h2>限制</h2>
 <p>標著 classic 的是背景相減與膚色的限制，model 沒有（見「偵測方式」）。</p>
@@ -358,6 +442,9 @@ input.actions.bind('start', ['Enter', 'Pad:Start', 'Cam:button:start']);
   <li>classic：手的游標靠膚色：怕暖色燈光；木頭家具的顏色在膚色範圍裡，靠「只在剪影裡找」排除。</li>
   <li>手在顏色接近的背景前揮動，前後格的差異小，揮動按鈕不容易觸發：按鈕位置避開窗戶，或調低 <code>diffThreshold</code>。</li>
   <li>起身離開時頭會往下、往旁邊移動，可能短暫出現 <code>duck</code>、<code>lean</code>；遊戲在 <code>leave</code> 事件或 <code>cam.status !== 'tracking'</code> 時暫停就好。</li>
-  <li>只有半身：看不到腳，沒有跳、蹲；不辨識表情、手指；不支援多人。</li>
+  <li>只有半身：看不到腳，沒有跳、蹲；不辨識表情；不支援多人。</li>
+  <li>classic：雙手交叉、拉弓、摸頭、摸肩膀、出拳看不出來（剪影看不出手在身體前面的位置，拉弓看起來像指向、摸肩膀像張開雙臂），要用 model。</li>
+  <li>點頭、搖頭要頭小幅度來回幾次；點得太輕（小於 0.04 S）或太慢（1.5 秒內不到 3 次）不算。往前靠、往後仰看的是頭的大小，坐的位置往前後移也會改變。</li>
+  <li>手指：手部模型另外下載約 7.8 MB；手要正對鏡頭、手指張開看得到，側面、手指交疊、手很小（坐很遠）時手形容易判斷錯。</li>
   <li>model：第一次要下載約 21 MB；比較慢的電腦用 CPU 跑時每格要 20～40 毫秒，遊戲會變卡時把 <code>rate</code> 調到 15～20（見「調整門檻」的效能）。手的關鍵點在畫面外（手放在桌上、畫面底邊以下）時找不到手。</li>
 </ul>

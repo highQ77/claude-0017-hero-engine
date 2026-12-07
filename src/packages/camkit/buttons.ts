@@ -12,6 +12,8 @@ export interface ButtonInput {
   change: number;
   /** 手的游標在按鈕裡（而且游標啟用中） */
   cursorInside: boolean;
+  /** pinch：這一格有手指在按鈕裡捏下去 */
+  pinched?: boolean;
 }
 
 /** 按鈕的範圍（像素，處理解析度） */
@@ -198,6 +200,16 @@ export class CamButtonImpl implements CamButton {
           // 觸發後要移開再進來才能再按
           if (on && this.armed && !cooling && this.progress >= 1) {
             this.armed = false;
+            this.pressed = true;
+          }
+          break;
+        }
+        case 'pinch': {
+          // 手指捏的位置在按鈕上就亮起來，捏下去就觸發
+          hover = input.cursorInside;
+          this.progress = hover && !cooling ? 0.5 : 0;
+          if (input.pinched && !cooling) {
+            this.progress = 1;
             this.pressed = true;
           }
           break;

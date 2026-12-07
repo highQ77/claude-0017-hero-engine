@@ -23,21 +23,28 @@ import { type CamKitImpl, PROMPTS, promptFor } from '../src/packages/camkit/camk
 import type { CV } from '../src/packages/camkit/cv';
 import { ClapDetector } from '../src/packages/camkit/clap';
 import { HandTracker, type SkinBlob } from '../src/packages/camkit/hand';
+import { FingerTracker, readFingers } from '../src/packages/camkit/fingers';
+import { HeadGesture, swings } from '../src/packages/camkit/headGesture';
 import { MotionTracker, type MotionSample } from '../src/packages/camkit/motion';
-import { poseHands } from '../src/packages/camkit/pose';
+import { modelPose, poseHands } from '../src/packages/camkit/pose';
+import { PunchDetector, SteerTracker } from '../src/packages/camkit/steer';
 import { Streak } from '../src/packages/camkit/streak';
 import { brightnessGain, exposureConstraints, LightWatch } from '../src/packages/camkit/lighting';
 import { Vision } from '../src/packages/camkit/vision';
 import { DEFAULT_THRESHOLDS } from '../src/packages/camkit/defaults';
-import { classifyPose, leanAmount, PoseFilter } from '../src/packages/camkit/posture';
+import { classifyPose, depthAmount, leanAmount, PoseFilter } from '../src/packages/camkit/posture';
 import {
   renderSampleFrame,
+  SAMPLE_BASIC,
+  SAMPLE_GESTURES,
   SAMPLE_LOOP,
+  sampleHands,
   sampleLabelAt,
   sampleLandmarks,
   SAMPLE_SCRIPT,
 } from '../src/packages/camkit/sample';
 import { camToUI, fitRect, uiToCam } from '../src/packages/camkit/ui';
+import { defaultMirror } from '../src/packages/camkit/source';
 import { anchorPosition, type PxBody, topIn, UpperBody } from '../src/packages/camkit/upperBody';
 import type { CamKitThresholds } from '../src/packages/camkit/types';
 import { fakeScheduler } from './helpers';
@@ -85,7 +92,7 @@ describe('範例影片', () => {
     expect([...times].sort((x, y) => x - y)).toEqual(times);
     expect(sampleLabelAt(4.2)).toBe('舉左手');
     expect(sampleLabelAt(10.5)).toBe('低頭閃躲');
-    expect(sampleLabelAt(17.8)).toBe('向左滑動');
+    expect(sampleLabelAt(17.8)).toBe('向右滑動');
     expect(sampleLabelAt(28)).toBe('拍手三下');
     expect(sampleLabelAt(33 + 4.2)).toBe('舉左手');
   });
@@ -190,7 +197,7 @@ describe('半身（upperBody）', () => {
   });
 
   test('anchor：依頭與肩寬擺放（範例影片的數字），超出畫面時往內收', () => {
-    const base = { top: 97, hx: 236, w: 199 };
+    const base = { top: 97, hx: 236, w: 199, headW: 70, torsoW: 200 };
     const p = anchorPosition('aboveRight', base, 480, 360);
     expect(p.x * 480).toBeCloseTo(385, 0);
     expect(p.y * 360).toBeCloseTo(47, 0);
@@ -198,13 +205,13 @@ describe('半身（upperBody）', () => {
     expect(s.x * 480).toBeCloseTo(27, 0);
     expect(s.y * 360).toBeCloseTo(206, 0);
     // 人坐在畫面最右邊：右邊的位置收在畫面裡
-    const edge = anchorPosition('shoulderRight', { top: 20, hx: 450, w: 199 }, 480, 360);
+    const edge = anchorPosition('shoulderRight', { top: 20, hx: 450, w: 199, headW: 70, torsoW: 200 }, 480, 360);
     expect(edge.x).toBe(0.95);
   });
 });
 
 describe('姿勢（posture）', () => {
-  const base = { top: 100, hx: 240, w: 200 };
+  const base = { top: 100, hx: 240, w: 200, headW: 70, torsoW: 200 };
   const body = (o: Partial<PxBody> = {}): PxBody => ({
     box: { x: 140, y: 100, width: 200, height: 260 },
     top: 100,
@@ -212,6 +219,10 @@ describe('姿勢（posture）', () => {
     half: 60,
     leftTop: 360,
     rightTop: 360,
+    headW: 70,
+    torsoW: 200,
+    headCx: 240,
+    frameW: 480,
     seated: true,
     ...o,
   });
@@ -268,13 +279,13 @@ describe('用秒數計算（處理次數不同，時間一樣）', () => {
     expect(k.reached(0.2, 1)).toBe(true);
   });
 
-  test('確認姿勢：每秒 10 格時 0.2 秒是 2 格；每秒 4 格時也至少要 2 格', () => {
+  test('確認姿勢：每秒 30 格時 0.2 秒是 6 格；每秒 10 格、4 格時至少要 3 格', () => {
     const confirmAt = (dt: number) => {
       const f = new PoseFilter();
       for (let i = 1; i <= 10; i++) if (f.push('duck', 0.2, dt)) return i;
       return -1;
     };
-    expect([confirmAt(1 / 30), confirmAt(0.1), confirmAt(0.25)]).toEqual([6, 2, 2]);
+    expect([confirmAt(1 / 30), confirmAt(0.1), confirmAt(0.25)]).toEqual([6, 3, 3]);
   });
 
   test('校正、判定離開：每秒 10 格時 0.5 秒（校正 5 格、離開要超過 0.5 秒）', () => {
@@ -395,6 +406,41 @@ describe('揮手與滑動（motion）', () => {
     expect(new MotionTracker(th(), () => 15).areaOk(12000, W, H)).toBe(true);
     expect(new MotionTracker(th()).areaOk(12000, W, H)).toBe(false);
   });
+  test('一筆（停下來才算完）：往上滑、往下滑、斜劈；手從桌上舉起來、放回桌上不算', () => {
+    const ref = { top: 100, S: 200, hx: 240 };
+    /** 動 n 格（第 i 格的位置），再停 10 格；hands(i) 是第 i 格看到的手 */
+    const stroke = (
+      at: (i: number) => { x: number; y: number },
+      n: number,
+      hands: (i: number) => { x: number; y: number }[],
+    ) => {
+      const m = new MotionTracker(th());
+      const out: { gesture: CamGesture; direction?: { x: number; y: number } }[] = [];
+      for (let i = 0; i < n + 10; i++) {
+        const p = at(Math.min(i, n - 1));
+        const g = m.push(i * FRAME, i < n ? hand(p.x, p.y) : null, W, H, ref, i < n, hands(i));
+        if (g) out.push({ gesture: g.gesture, direction: g.direction });
+      }
+      return out;
+    };
+    const follow = (at: (i: number) => { x: number; y: number }, n: number) => (i: number) => [at(Math.min(i, n - 1))];
+    const up = (i: number) => ({ x: 320, y: 250 - i * 20 });
+    const down = (i: number) => ({ x: 320, y: 110 + i * 20 });
+    expect(stroke(up, 8, follow(up, 8)).map((g) => g.gesture)).toEqual(['swipeUp']);
+    expect(stroke(down, 8, follow(down, 8)).map((g) => g.gesture)).toEqual(['swipeDown']);
+    // 起點看不到手（從桌上舉起來）；停下來時手已經不在（一路放回桌上）
+    expect(stroke(up, 8, (i) => (i < 2 ? [] : follow(up, 8)(i)))).toEqual([]);
+    expect(stroke(down, 8, (i) => (i < 8 ? follow(down, 8)(i) : []))).toEqual([]);
+    // 在臉的正前方上下移動（摸頭）不算
+    const face = (i: number) => ({ x: 245, y: 250 - i * 20 });
+    expect(stroke(face, 8, follow(face, 8))).toEqual([]);
+    // 斜劈：從右上到左下
+    const slash = (i: number) => ({ x: 380 - i * 25, y: 60 + i * 22 });
+    const g = stroke(slash, 8, follow(slash, 8));
+    expect(g.map((x) => x.gesture)).toEqual(['slash']);
+    expect(g[0].direction!.x).toBeLessThan(-0.5);
+    expect(g[0].direction!.y).toBeGreaterThan(0.5);
+  });
 });
 
 describe('虛擬按鈕（buttons）', () => {
@@ -489,6 +535,18 @@ describe('拍手（clap）', () => {
     const c = new ClapDetector(th());
     c.push(0, input(hand(120, 280), hand(360, 280)));
     expect(c.push(0.1, input(lost, lost, [{ x: 180, y: 100, width: 120, height: 230 }]))).toEqual({ x: 240, y: 280 });
+  });
+
+  test('不算：兩手在頭的旁邊、合起來時和頭連成一塊（摸頭）；在頭下面（胸前）照樣算', () => {
+    const head = { top: 100, hx: 240 };
+    const touch = new ClapDetector(th());
+    touch.push(0, { ...input(hand(120, 90), hand(360, 90)), head });
+    expect(touch.push(0.1, { ...input(lost, lost, [{ x: 140, y: 40, width: 200, height: 160 }]), head })).toBeNull();
+    const chest = new ClapDetector(th());
+    chest.push(0, { ...input(hand(120, 290), hand(360, 290)), head });
+    expect(
+      chest.push(0.1, { ...input(lost, lost, [{ x: 180, y: 100, width: 120, height: 230 }]), head }),
+    ).not.toBeNull();
   });
 
   test('不算：太慢合起來、手放在桌上（畫面底邊）、兩手中間沒有膚色、只是靠近一點', () => {
@@ -735,6 +793,9 @@ interface Run {
   ecs: EcsPlugin;
 }
 
+/** 舉手的那一刻（姿勢變成舉手時的手勢） */
+const RAISE_MOMENTS: ReadonlySet<string> = new Set(['raiseLeft', 'raiseRight', 'raiseBoth']);
+
 async function install(options: Parameters<typeof camkit.setup>[1], withUI = false) {
   const clock = fakeScheduler();
   const ecs = new EcsPlugin();
@@ -753,6 +814,375 @@ async function install(options: Parameters<typeof camkit.setup>[1], withUI = fal
   return { engine, ecs, plugins, cam, frames, input: inputPlugin.input };
 }
 
+// ───────── 更多手勢 ─────────
+
+describe('更多手勢：純函式', () => {
+  test('swings：來回穿越中位數的次數；只往一邊偏一下（手經過頭的旁邊）不算', () => {
+    const wave = Array.from({ length: 45 }, (_, i) => 10 * Math.sin((2 * Math.PI * 2 * i) / 30));
+    expect(swings(wave, 2).crossings).toBeGreaterThanOrEqual(5);
+    const pulse = Array.from({ length: 45 }, (_, i) => (i > 10 && i < 16 ? 12 : i > 30 && i < 36 ? 12 : 0));
+    expect(swings(pulse, 2).crossings).toBe(0);
+  });
+
+  test('HeadGesture：頭上下來回是點頭、左右來回是搖頭；一直點只算一次；傾斜（擺很大）不算', () => {
+    const run = (f: (t: number) => { top: number; hx: number }, seconds = 2.5) => {
+      const h = new HeadGesture(th());
+      const out: string[] = [];
+      for (let i = 0; i < seconds * 30; i++) {
+        const t = i * FRAME;
+        const p = f(t);
+        const g = h.push(t, p.top, p.hx, 200);
+        if (g) out.push(g);
+      }
+      return out;
+    };
+    const osc = (t: number, a: number) => a * Math.sin(2 * Math.PI * 2 * t);
+    expect(run((t) => ({ top: 100 + osc(t, 10), hx: 240 }))).toEqual(['nod']);
+    expect(run((t) => ({ top: 100, hx: 240 + osc(t, 10) }))).toEqual(['shake']);
+    // 傾斜左右：一次擺 50 像素（0.25 個肩寬以上）
+    expect(run((t) => ({ top: 100, hx: 240 + osc(t / 2, 60) }))).toEqual([]);
+    // 不動
+    expect(run(() => ({ top: 100, hx: 240 }))).toEqual([]);
+  });
+
+  test('classifyPose：指向（一側伸出去或伸出畫面）、往前靠／往後仰（頭和胸口都變寬、變窄）', () => {
+    const base = { top: 100, hx: 240, w: 200, headW: 70, torsoW: 200 };
+    const body = (o: Partial<PxBody> = {}): PxBody => ({
+      box: { x: 140, y: 100, width: 200, height: 260 },
+      top: 100,
+      hx: 240,
+      half: 60,
+      leftTop: 360,
+      rightTop: 360,
+      headW: 70,
+      torsoW: 200,
+      headCx: 240,
+      frameW: 480,
+      seated: true,
+      ...o,
+    });
+    const T = CAM_DEFAULT_THRESHOLDS;
+    // 畫面右邊伸出 1.2 個 S：鏡像時是玩家的右手
+    expect(classifyPose(body({ box: { x: 140, y: 100, width: 340, height: 260 } }), base, T, true)).toBe('pointRight');
+    expect(classifyPose(body({ box: { x: 140, y: 100, width: 340, height: 260 } }), base, T, false)).toBe('pointLeft');
+    // 手伸出畫面（碰到右邊），頭在中間
+    expect(classifyPose(body({ box: { x: 140, y: 100, width: 340, height: 260 }, frameW: 480 }), base, T, true)).toBe(
+      'pointRight',
+    );
+    // 起身離開：剪影碰到左邊，但頭也靠近左邊，不算指向
+    expect(classifyPose(body({ hx: 100, box: { x: 0, y: 100, width: 200, height: 260 } }), base, T, true)).not.toMatch(
+      /^point/,
+    );
+    expect(classifyPose(body({ headW: 82, torsoW: 220 }), base, T, true)).toBe('leanForward');
+    expect(classifyPose(body({ headW: 62, torsoW: 185 }), base, T, true)).toBe('leanBack');
+    // 手放在頭上：頭變寬，但胸口沒有
+    expect(classifyPose(body({ headW: 90, torsoW: 190 }), base, T, true)).toBe('neutral');
+    expect(depthAmount(87.5, base)).toBeCloseTo(1, 5);
+    expect(depthAmount(70, base)).toBe(0);
+    expect(depthAmount(0, base)).toBe(0);
+  });
+
+  test('SteerTracker：兩手在胸前像握著方向盤；往玩家的右邊轉為正（鏡像、沒有鏡像都一樣）', () => {
+    const s = new SteerTracker(th());
+    const top = 100;
+    const S = 200;
+    const run = (left: { x: number; y: number }, right: { x: number; y: number }, mirror: boolean, inFront = true) => {
+      s.reset();
+      for (let i = 0; i < 10; i++)
+        s.push({ found: true, ...left }, { found: true, ...right }, mirror, top, 240, S, FRAME, inFront);
+      return { steering: s.steering, steer: s.steer };
+    };
+    // 鏡像：玩家的右手在畫面右邊；往右轉時右手往下
+    const right = run({ x: 160, y: 230 }, { x: 320, y: 270 }, true);
+    expect(right.steering).toBe(true);
+    expect(right.steer).toBeGreaterThan(0.2);
+    // 沒有鏡像：玩家的右手在畫面左邊
+    expect(run({ x: 320, y: 230 }, { x: 160, y: 270 }, false).steer).toBeGreaterThan(0.2);
+    expect(run({ x: 160, y: 270 }, { x: 320, y: 230 }, true).steer).toBeLessThan(-0.2);
+    // 不算：手放在桌上、兩手偏到一邊（拉弓）、太近、手不在肩膀前面（摸肩膀）
+    expect(run({ x: 160, y: 340 }, { x: 320, y: 340 }, true).steering).toBe(false);
+    expect(run({ x: 300, y: 230 }, { x: 460, y: 230 }, true).steering).toBe(false);
+    expect(run({ x: 230, y: 250 }, { x: 250, y: 250 }, true).steering).toBe(false);
+    expect(run({ x: 160, y: 250 }, { x: 320, y: 250 }, true, false).steering).toBe(false);
+  });
+
+  test('PunchDetector：手腕很快往鏡頭推出去、停在肩膀前面才算；放下手（停在肩膀下面）不算', () => {
+    const p = new PunchDetector(th());
+    const sW = 120;
+    const hand = (z: number, y = 200) => ({ x: 300, y, z, sx: 300, sy: 200, sz: 0 });
+    const hits: string[] = [];
+    for (let i = 0; i <= 9; i++) {
+      const z = i < 3 ? -40 : -40 - Math.min(1, (i - 3) / 3) * 150;
+      const r = p.push(i * FRAME, { left: hand(z), right: null }, sW);
+      if (r) hits.push(r.hand);
+    }
+    expect(hits).toEqual(['left']);
+    const lower = new PunchDetector(th());
+    let low = 0;
+    for (let i = 0; i <= 9; i++)
+      if (lower.push(i * FRAME, { left: null, right: hand(-40 - i * 20, 200 + i * 20) }, sW)) low++;
+    expect(low).toBe(0);
+  });
+
+  test('readFingers：範例影片的手形（張開、握拳、比一、比 V、比讚）與捏', () => {
+    const shapeAt = (t: number) => {
+      const hands = sampleHands(t, 480, 360, false, SAMPLE_GESTURES);
+      return readFingers(hands.left!, 480);
+    };
+    expect(shapeAt(32.8).shape).toBe('open');
+    expect(shapeAt(32.8).extended.filter(Boolean)).toHaveLength(5);
+    expect(shapeAt(33.3).shape).toBe('fist');
+    expect(shapeAt(33.8).shape).toBe('point');
+    expect(shapeAt(34.3).shape).toBe('victory');
+    expect(shapeAt(34.8).shape).toBe('thumbsUp');
+    expect(shapeAt(35.6).pinchRatio).toBeLessThan(CAM_DEFAULT_THRESHOLDS.pinchClose);
+    expect(shapeAt(35.3).pinchRatio).toBeGreaterThan(0.4);
+    // 這支影片的右手沒有舉起來（在畫面外）；第一支影片沒有手指
+    expect(sampleHands(33, 480, 360, false, SAMPLE_GESTURES).right).toBeNull();
+    expect(sampleHands(5, 480, 360, false, SAMPLE_BASIC)).toEqual({ left: null, right: null });
+  });
+
+  test('FingerTracker：手形要連續一陣子才確認；捏有遲滯（放開要張得比捏住大）', () => {
+    const f = new FingerTracker(th());
+    const at = (t: number) => sampleHands(t, 480, 360, false, SAMPLE_GESTURES).left;
+    const shapes: string[] = [];
+    let pinches = 0;
+    for (let t = 32.4; t < 36.2; t += FRAME) {
+      const r = f.push(at(t), 480, 360, FRAME);
+      if (r.shape) shapes.push(r.shape[0]);
+      if (r.pinched) pinches++;
+    }
+    expect(shapes.filter((s) => s !== 'other')).toEqual([
+      'open',
+      'fist',
+      'point',
+      'victory',
+      'thumbsUp',
+      'open',
+      'open',
+    ]);
+    expect(pinches).toBe(2);
+    expect(f.push(null, 480, 360, FRAME).shape?.[0]).toBe('none');
+    expect(f.state.found).toBe(false);
+  });
+
+  test('modelPose：範例影片的骨架（交叉、拉弓、摸頭、摸肩膀；其他時候 null）', () => {
+    const at = (t: number, mirror = false) =>
+      modelPose(sampleLandmarks(t, 480, 360, mirror, SAMPLE_GESTURES), 480, 360, mirror);
+    expect(at(24.5)).toBe('crossArms');
+    expect(at(26.2)).toBe('drawBowLeft');
+    expect(at(26.2, true)).toBe('drawBowLeft'); // 鏡像時也是玩家的左手拿弓
+    expect(at(28.1)).toBe('touchHead');
+    expect(at(29.5)).toBe('touchShoulders');
+    for (const t of [3.5, 12.4, 15.9, 19.5, 33]) expect(at(t), `${t}`).toBeNull();
+  });
+});
+
+/** 第二支範例影片整段跑一次：事件與連續值 */
+async function runGestures(options: Parameters<typeof camkit.setup>[1]) {
+  const { cam, frames, plugins, input } = await install({ source: 'sampleGestures', fingers: true, ...options });
+  const poses: { t: number; pose: string }[] = [];
+  const gestures: { t: number; gesture: string; hand?: string; direction?: { x: number; y: number } }[] = [];
+  const shapes: { t: number; hand: string; shape: string }[] = [];
+  const buttons: { t: number; id: string }[] = [];
+  const steer: { t: number; v: number }[] = [];
+  const depth: { t: number; v: number }[] = [];
+  const pressed = { fist: 0, pinch: 0, nod: 0 };
+  input.actions.bind('fist', ['Cam:hand:fist']);
+  input.actions.bind('pinch', ['Cam:pinch']);
+  input.actions.bind('nod', ['Cam:nod']);
+  cam.on('pose', (e) => cam.time < 36.6 && poses.push({ t: cam.time, pose: e.pose }));
+  cam.on('gesture', (e) => gestures.push({ t: cam.time, ...e }));
+  cam.on('handShape', (e) => shapes.push({ t: cam.time, hand: e.hand, shape: e.shape }));
+  cam.on('button', (e) => buttons.push({ t: cam.time, id: e.id }));
+  frames(40 * 30, () => {
+    if (cam.steering) steer.push({ t: cam.time, v: cam.steer });
+    depth.push({ t: cam.time, v: cam.depth });
+    for (const k of ['fist', 'pinch', 'nod'] as const) if (input.actions.wasPressed(k)) pressed[k]++;
+  });
+  plugins.uninstall('camkit');
+  return { poses, gestures, shapes, buttons, steer, depth, pressed };
+}
+
+describe('偵錯圖層的左右手：以畫面為準', () => {
+  test('畫面左邊的手寫「左」（綠色）、右邊寫「右」（紅色）：沒有鏡像的範例影片、鏡像都一樣', async () => {
+    for (const mirror of [false, true]) {
+      const { cam, frames, plugins } = await install({ source: 'sample', mirror });
+      let labels: { text: string; x: number; color: string }[] = [];
+      frames(7 * 30, () => {
+        if (cam.pose !== 'raiseBoth') return; // 舉雙手（範例影片 5.6 秒起）
+        labels = [];
+        const state: Record<string, unknown> = {};
+        const ctx = new Proxy(state, {
+          get: (t, k) =>
+            k === 'fillText'
+              ? (text: string, x: number) => labels.push({ text, x, color: String(t.fillStyle) })
+              : k === 'measureText'
+                ? () => ({ width: 0 })
+                : k in t
+                  ? t[k as string]
+                  : () => {},
+          set: (t, k, v) => {
+            t[k as string] = v;
+            return true;
+          },
+        });
+        cam.drawDebug(ctx as unknown as DebugCanvas, 480, 360, ['hand']);
+      });
+      const l = labels.find((x) => x.text === '左')!;
+      const r = labels.find((x) => x.text === '右')!;
+      expect(l.x, `mirror ${mirror}`).toBeLessThan(r.x);
+      expect([l.color, r.color]).toEqual(['#22dd66', '#ff4545']);
+      // 資料還是以玩家為準：沒有鏡像時玩家的左手在畫面右邊
+      expect(cam.hands.left.x > cam.hands.right.x, `mirror ${mirror}`).toBe(!mirror);
+      plugins.uninstall('camkit');
+    }
+  }, 120_000);
+});
+
+describe('第二支範例影片（sampleGestures）整段', () => {
+  test('範例影片預設鏡像（和攝影機一樣，像照鏡子）：指向左邊、拉弓時左手往畫面左邊伸', () => {
+    expect(defaultMirror('sampleGestures')).toBe(true);
+    expect(defaultMirror('sample')).toBe(true);
+    expect(defaultMirror('camera')).toBe(true);
+    /** 離鼻子最遠的手腕在鼻子的哪一邊（畫面座標，像素） */
+    const reach = (t: number) => {
+      const lm = sampleLandmarks(t, 480, 360, true, SAMPLE_GESTURES);
+      const nose = lm[0].x;
+      const far = [lm[15].x, lm[16].x].reduce((a, b) => (Math.abs(b - nose) > Math.abs(a - nose) ? b : a));
+      return far - nose;
+    };
+    expect(reach(15.9)).toBeLessThan(-100);
+    expect(reach(17.5)).toBeGreaterThan(100);
+    expect(reach(26.2)).toBeLessThan(-100);
+  });
+
+  const label = (t: number) => sampleLabelAt(t, SAMPLE_GESTURES);
+  /** 兩種偵測方式都有的 */
+  const common = (r: Awaited<ReturnType<typeof runGestures>>) => {
+    const g = (name: string) => r.gestures.filter((x) => x.gesture === name);
+    expect(g('nod').map((x) => label(x.t))).toEqual(['點頭']);
+    expect(g('shake').map((x) => label(x.t))).toEqual(['搖頭']);
+    expect(g('swipeUp').map((x) => label(x.t))).toEqual(['往上滑']);
+    expect(g('swipeDown').map((x) => label(x.t))).toEqual(['往下滑']);
+    const slash = g('slash');
+    expect(slash.map((x) => label(x.t))).toEqual(['斜劈']);
+    // 預設鏡像：從畫面左上劈到右下
+    expect(slash[0].direction!.x).toBeGreaterThan(0.4);
+    expect(slash[0].direction!.y).toBeGreaterThan(0.4);
+    expect(g('pinch').map((x) => [label(x.t), x.hand])).toEqual([
+      ['捏一下', 'left'],
+      ['捏一下', 'left'],
+    ]);
+    expect(r.buttons.map((b) => [label(b.t), b.id])).toEqual([['捏一下', 'sample:pinch']]);
+    // 往前靠時 depth 是正的、往後仰時是負的
+    const d = (from: number, to: number) => r.depth.filter((x) => x.t > from && x.t < to).map((x) => x.v);
+    expect(Math.max(...d(8.2, 8.8))).toBeGreaterThan(0.4);
+    expect(Math.min(...d(9.8, 10.4))).toBeLessThan(-0.3);
+    // 方向盤：往右轉（19.6～19.9 秒）是正的、往左轉（20.3～20.6 秒）是負的，只在這一段
+    expect(r.steer.filter((s) => label(s.t) !== '方向盤').map((s) => `${label(s.t)} ${s.t.toFixed(2)}`)).toEqual([]);
+    expect(r.steer.filter((s) => s.t > 19.6 && s.t < 19.9 && s.v <= 0.3)).toEqual([]);
+    expect(r.steer.filter((s) => s.t > 20.3 && s.t < 20.6 && s.v >= -0.3)).toEqual([]);
+    // 手形（左手）
+    expect(r.shapes.filter((s) => s.t > 32.9 && s.t < 35.2).map((s) => s.shape)).toEqual([
+      'fist',
+      'point',
+      'victory',
+      'thumbsUp',
+      'open',
+    ]);
+    // 比手勢這一段只有左手舉起來（其他時候看得到的手是張開的）
+    expect(r.shapes.filter((s) => s.t > 32.4 && s.t < 36.6 && s.hand !== 'left')).toEqual([]);
+    expect(r.shapes.filter((s) => (s.t < 32.4 || s.t > 36.6) && s.shape !== 'open' && s.shape !== 'none')).toEqual([]);
+    // 'Cam:hand:fist'、'Cam:pinch'、'Cam:nod' 綁在動作上
+    expect(r.pressed).toEqual({ fist: 1, pinch: 2, nod: 1 });
+  };
+
+  test('classic：點頭、搖頭、前後、上下滑動、指向、方向盤、斜劈、手形、捏；交叉、摸頭、摸肩、出拳沒有', async () => {
+    const r = await runGestures({ detector: 'classic' });
+    common(r);
+    expect(r.poses.map((p) => p.pose)).toEqual([
+      'neutral',
+      'leanForward',
+      'neutral',
+      'leanBack',
+      'neutral',
+      'raiseLeft',
+      'neutral',
+      'raiseLeft',
+      'neutral',
+      'pointLeft',
+      'neutral',
+      'pointRight',
+      'neutral',
+      'raiseLeft',
+      'neutral',
+      // 拉弓：classic 只看得到伸出去的手；摸肩膀：手肘往兩邊張開
+      'pointLeft',
+      'neutral',
+      // 摸頭：先從兩側舉到頭的旁邊（舉雙手），classic 看不出摸頭
+      'raiseBoth',
+      'neutral',
+      'armsOpen',
+      'neutral',
+    ]);
+    expect(r.gestures.filter((g) => g.gesture === 'punch' || g.gesture === 'clap')).toEqual([]);
+  }, 120_000);
+
+  test('model：再加上雙手交叉、拉弓、摸頭、摸肩膀、出拳', async () => {
+    const r = await runGestures({ detector: 'model' });
+    common(r);
+    expect(r.poses.map((p) => [label(p.t), p.pose]).filter(([, p]) => p !== 'neutral')).toEqual([
+      ['往前靠', 'leanForward'],
+      ['往後仰', 'leanBack'],
+      ['往上滑', 'raiseLeft'],
+      ['往下滑', 'raiseLeft'],
+      ['指向左邊', 'pointLeft'],
+      ['指向右邊', 'pointRight'],
+      ['斜劈', 'raiseLeft'],
+      ['雙手交叉', 'crossArms'],
+      ['拉弓', 'drawBowLeft'],
+      ['摸頭', 'raiseBoth'],
+      ['摸頭', 'touchHead'],
+      ['摸肩膀', 'touchShoulders'],
+    ]);
+    expect(r.gestures.filter((g) => g.gesture === 'punch').map((g) => [label(g.t), g.hand])).toEqual([
+      ['出拳', 'left'],
+    ]);
+    expect(r.gestures.filter((g) => g.gesture === 'clap')).toEqual([]);
+  }, 120_000);
+
+  test('model、不鏡像（mirror: false）：左右以玩家為準，結果一樣（出拳、拉弓、手指都是左手）', async () => {
+    const r = await runGestures({ detector: 'model', mirror: false });
+    expect(r.poses.filter((p) => p.pose !== 'neutral').map((p) => p.pose)).toEqual([
+      'leanForward',
+      'leanBack',
+      'raiseLeft',
+      'raiseLeft',
+      'pointLeft',
+      'pointRight',
+      'raiseLeft',
+      'crossArms',
+      'drawBowLeft',
+      'raiseBoth',
+      'touchHead',
+      'touchShoulders',
+    ]);
+    expect(r.gestures.filter((g) => g.gesture === 'punch').map((g) => g.hand)).toEqual(['left']);
+    expect(r.gestures.filter((g) => g.gesture === 'pinch').map((g) => g.hand)).toEqual(['left', 'left']);
+    // 不鏡像時斜劈從畫面右上劈到左下
+    expect(r.gestures.find((g) => g.gesture === 'slash')!.direction!.x).toBeLessThan(-0.4);
+    // 往右轉一樣是正的
+    expect(r.steer.filter((s) => s.t > 19.6 && s.t < 19.9).every((s) => s.v > 0.3)).toBe(true);
+  }, 120_000);
+
+  test('每秒 15 次：手勢一樣', async () => {
+    const r = await runGestures({ detector: 'model', rate: 15 });
+    const names = r.gestures.filter((g) => !RAISE_MOMENTS.has(g.gesture)).map((g) => g.gesture);
+    expect(names).toEqual(['nod', 'shake', 'swipeUp', 'swipeDown', 'slash', 'punch', 'pinch', 'pinch']);
+  }, 120_000);
+});
+
 describe('處理次數少時（範例影片整段）', () => {
   test('每秒 15、10 次：狀態、姿勢、手勢、按鈕和每秒 30 次一樣', async () => {
     for (const rate of [15, 10]) {
@@ -761,7 +1191,8 @@ describe('處理次數少時（範例影片整段）', () => {
       const gestures: string[] = [];
       const buttons: string[] = [];
       let calibratedAt = -1;
-      cam.on('pose', (e) => poses.push(e.pose));
+      // 起身離開（30.1 秒起）時頭往下、往旁邊移動，短暫出現的姿勢依處理次數不同，不比
+      cam.on('pose', (e) => cam.time < 30.1 && poses.push(e.pose));
       cam.on('gesture', (e) => gestures.push(e.gesture));
       cam.on('button', (e) => buttons.includes(e.id) || buttons.push(e.id));
       cam.on('calibrated', () => (calibratedAt = cam.time));
@@ -790,36 +1221,38 @@ describe('處理次數少時（範例影片整段）', () => {
         'raiseRight',
         'armsOpen',
         'neutral',
-        'leanRight',
-        'duck',
-        'none',
       ]);
-      expect(gestures, at).toEqual(['duck', 'wave', 'wave', 'swipeLeft', 'clap', 'clap', 'clap']);
+      expect(cam.pose, at).toBe('none');
+      expect(
+        gestures.filter((g) => !RAISE_MOMENTS.has(g)),
+        at,
+      ).toEqual(['duck', 'wave', 'wave', 'swipeRight', 'clap', 'clap', 'clap']);
       expect(buttons, at).toEqual([
-        'sample:waveRight',
         'sample:waveLeft',
+        'sample:waveRight',
         'sample:start',
         'sample:next',
-        'sample:bubbleRight',
         'sample:bubbleLeft',
+        'sample:bubbleRight',
       ]);
       plugins.uninstall('camkit');
     }
   }, 120_000);
 
-  test('每秒 20、15 次：揮手兩次、往左滑一次，不會把舉手準備滑動當成往右滑', async () => {
+  test('每秒 20、15 次：揮手兩次、往右滑一次，不會把舉手準備滑動當成往左滑', async () => {
     for (const rate of [20, 15]) {
       const { cam, frames, plugins } = await install({ source: 'sample', rate });
       const moves: { t: number; gesture: CamGesture }[] = [];
       cam.on('gesture', (e) => {
-        if (e.gesture !== 'duck' && e.gesture !== 'clap') moves.push({ t: cam.time, gesture: e.gesture });
+        if (e.gesture !== 'duck' && e.gesture !== 'clap' && !RAISE_MOMENTS.has(e.gesture))
+          moves.push({ t: cam.time, gesture: e.gesture });
       });
       frames(19 * 30);
       expect(
         moves.map((g) => g.gesture),
         `rate ${rate}`,
-      ).toEqual(['wave', 'wave', 'swipeLeft']);
-      expect(sampleLabelAt(moves[2].t)).toBe('向左滑動');
+      ).toEqual(['wave', 'wave', 'swipeRight']);
+      expect(sampleLabelAt(moves[2].t)).toBe('向右滑動');
       plugins.uninstall('camkit');
     }
   }, 120_000);
@@ -941,8 +1374,8 @@ describe('身體關鍵點（detector: model）', () => {
         }
       };
       order('raiseLeft', 'raiseBoth', 'leanLeft', 'leanRight', 'duck', 'armsOpen');
-      order('button:sample:waveRight', 'gesture:wave', 'button:sample:waveLeft', 'gesture:swipeLeft');
-      order('button:sample:start', 'button:sample:next', 'button:sample:bubbleRight', 'button:sample:bubbleLeft');
+      order('button:sample:waveLeft', 'gesture:wave', 'button:sample:waveRight', 'gesture:swipeRight');
+      order('button:sample:start', 'button:sample:next', 'button:sample:bubbleLeft', 'button:sample:bubbleRight');
       expect(r.events.filter((e) => e === 'gesture:clap')).toHaveLength(3);
       expect(r.claps).toHaveLength(3);
     });
@@ -1003,8 +1436,8 @@ describe('範例影片整段（套件安裝、sample 來源）', () => {
     cam.on('prompt', (e) => r.prompts.add(e.prompt));
     // 範例影片的按鈕（sampleButtons，預設有）：動作感應按鈕（kinect-gesture-half 第 5 步）、停留按鈕（第 6 步）、跟著玩家的泡泡
     expect(cam.buttons.map((b) => b.id)).toEqual([
-      'sample:waveRight',
       'sample:waveLeft',
+      'sample:waveRight',
       'sample:start',
       'sample:next',
       'sample:bubbleLeft',
@@ -1032,7 +1465,8 @@ describe('範例影片整段（套件安裝、sample 來源）', () => {
 
   test('基準：頭頂、頭的位置、肩寬（和 kinect-gesture-half 一樣：頭頂 97、頭 236、肩寬 199 像素）', async () => {
     // 整段跑完人已經離開，基準清掉了：重新跑到校正
-    const { cam, frames, plugins } = await install({ source: 'sample' });
+    // 和 kinect-gesture-half 比：用影片本身的座標（不鏡像）
+    const { cam, frames, plugins } = await install({ source: 'sample', mirror: false });
     frames(105);
     const b = cam.baseline!;
     // 背景相減改用 RGB（選擇性更新背景要取背景影像，只支援 1、3 個通道）後差 1 像素
@@ -1059,9 +1493,11 @@ describe('範例影片整段（套件安裝、sample 來源）', () => {
     expect(run.poses.at(-1)!.pose).toBe('none');
   });
 
-  test('手勢：只有 13.7、16.3 秒的揮手與 17.8 秒的向左滑動（坐進來、傾斜、離開都不算滑動），低頭時有 duck', () => {
-    const moves = run.gestures.filter((g) => g.gesture !== 'duck' && g.gesture !== 'clap');
-    expect(moves.map((g) => g.gesture)).toEqual(['wave', 'wave', 'swipeLeft']);
+  test('手勢：只有 13.7、16.3 秒的揮手與 17.8 秒的向右滑動（坐進來、傾斜、離開都不算滑動），低頭時有 duck', () => {
+    const moves = run.gestures.filter(
+      (g) => g.gesture !== 'duck' && g.gesture !== 'clap' && !RAISE_MOMENTS.has(g.gesture),
+    );
+    expect(moves.map((g) => g.gesture)).toEqual(['wave', 'wave', 'swipeRight']);
     expect(moves[0].t).toBeCloseTo(13.7, 0);
     expect(moves[1].t).toBeCloseTo(16.3, 0);
     expect(moves[2].t).toBeCloseTo(17.8, 0);
@@ -1069,10 +1505,10 @@ describe('範例影片整段（套件安裝、sample 來源）', () => {
     expect(sampleLabelAt(duck.t)).toBe('低頭閃躲');
   });
 
-  test('動作感應按鈕：右上 13.0 秒、左上 15.6 秒第一次觸發；舉手經過不會觸發', () => {
+  test('動作感應按鈕：左上 13.0 秒、右上 15.6 秒第一次觸發（範例影片預設鏡像）；舉手經過不會觸發', () => {
     const first = (id: string) => run.buttons.find((b) => b.id === id)!.t;
-    expect(first('sample:waveRight')).toBeCloseTo(13.0, 1);
-    expect(first('sample:waveLeft')).toBeCloseTo(15.6, 1);
+    expect(first('sample:waveLeft')).toBeCloseTo(13.0, 1);
+    expect(first('sample:waveRight')).toBeCloseTo(15.6, 1);
     expect(run.buttons.filter((b) => b.id.startsWith('sample:wave') && b.t < 12.6)).toEqual([]);
   });
 
@@ -1084,9 +1520,9 @@ describe('範例影片整段（套件安裝、sample 來源）', () => {
     expect(of('sample:next')[0]).toBeCloseTo(22.2, 1);
   });
 
-  test('停留按鈕：任何一隻舉起的手都按得到（畫面左邊的按鈕，用畫面左側的手）', () => {
+  test('停留按鈕：任何一隻舉起的手都按得到（畫面左邊的按鈕，用畫面左側的手：範例影片預設鏡像，是舉起來的左手）', () => {
     const at = run.buttons.filter((b) => b.id === 'leftDwell').map((b) => sampleLabelAt(b.t));
-    expect(at).toEqual(['舉雙手']);
+    expect(at).toEqual(['舉左手']);
   });
 
   test('anchor 的泡泡：碰泡泡那一段舉手碰到', () => {
@@ -1109,23 +1545,42 @@ describe('範例影片整段（套件安裝、sample 來源）', () => {
     expect(run.startPressed).toHaveLength(1);
   });
 
-  test('左右手：舉左手時左手在頭頂上（沒有鏡像時在畫面右邊）、右手放下；舉雙手時兩隻都舉起', () => {
+  test('左右手：舉左手時左手在頭頂上（範例影片預設鏡像：在畫面左邊）、右手放下；舉雙手時兩隻都舉起', () => {
     // 每一段的中間（開頭、結尾手還在移動）
     const at = (from: number, to: number) => run.hands.filter((h) => h.t >= from && h.t < to);
-    const head = run.cam.baseline?.headX ?? 236 / 480;
+    const head = run.cam.baseline?.headX ?? 244 / 480;
     expect(at(4.8, 5.2).length).toBeGreaterThan(8);
     for (const h of at(4.8, 5.2)) {
       expect(h.left.found && h.left.active).toBe(true);
-      expect(h.left.x).toBeGreaterThan(head);
+      expect(h.left.x).toBeLessThan(head);
       expect(h.right.active).toBe(false);
     }
     // 坐好、手放在桌上：兩隻手都沒有舉起（脖子不算手）
     for (const h of at(3.2, 3.9)) expect(h.left.active || h.right.active).toBe(false);
     for (const h of at(6.3, 6.9)) {
       expect(h.left.active && h.right.active).toBe(true);
-      expect(h.left.x).toBeGreaterThan(head);
-      expect(h.right.x).toBeLessThan(head);
+      expect(h.left.x).toBeLessThan(head);
+      expect(h.right.x).toBeGreaterThan(head);
     }
+  });
+
+  test('舉手的那一刻（raiseLeft、raiseRight、raiseBoth 手勢）：姿勢從沒舉手變成舉手、或從舉一隻變成舉雙手；張開雙臂放下來不算', () => {
+    const raised = (p: string) => RAISE_MOMENTS.has(p) || p === 'armsOpen';
+    const expected: { t: number; gesture: string }[] = [];
+    run.poses.forEach((p, i) => {
+      const prev = i ? run.poses[i - 1].pose : 'none';
+      if (
+        p.pose === 'raiseBoth'
+          ? prev !== 'raiseBoth' && prev !== 'armsOpen'
+          : RAISE_MOMENTS.has(p.pose) && !raised(prev)
+      )
+        expected.push({ t: p.t, gesture: p.pose });
+    });
+    const moments = run.gestures.filter((g) => RAISE_MOMENTS.has(g.gesture));
+    expect(moments).toEqual(expected);
+    expect(moments.map((g) => g.gesture).slice(0, 3)).toEqual(['raiseLeft', 'raiseBoth', 'raiseRight']);
+    // 12.9 秒張開雙臂後放下右手揮手：不算
+    expect(moments.some((g) => g.t > 12.5 && g.t < 13.5)).toBe(false);
   });
 
   test("拍手：範例影片拍三下，各算一次（27.75、28.35、28.95 秒拍到），其他時候沒有；'Cam:clap' 那一幀按下", () => {
@@ -1240,13 +1695,18 @@ describe('鏡像、狀態控制', () => {
     plugins.uninstall('camkit');
   }, 60_000);
 
-  test('範例影片的按鈕：鏡像時左右對調、換成攝影機時拿掉、sampleButtons: false 時沒有', async () => {
-    const mirrored = await install({ source: 'sample', mirror: true, autoStart: false });
+  test('範例影片的按鈕：預設鏡像（座標左右對調）、mirror: false 時照影片本身、換成攝影機時拿掉、sampleButtons: false 時沒有', async () => {
+    const plain = await install({ source: 'sample', mirror: false, autoStart: false });
+    expect(plain.cam.button('sample:start')!.x).toBeCloseTo(370 / 480, 5);
+    plain.plugins.uninstall('camkit');
+    const mirrored = await install({ source: 'sample', autoStart: false });
+    expect(mirrored.cam.mirror).toBe(true);
     const start = mirrored.cam.button('sample:start')!;
     expect(start.def.label).toBe('開始');
     expect(start.active).toBe(false); // 影片還沒到「開始」那一段
     expect(start.x).toBeCloseTo(1 - 370 / 480, 5);
-    expect(mirrored.cam.button('sample:waveRight')!.x).toBeCloseTo(1 - 404 / 480, 5);
+    // waveLeft 在鏡像後的左上
+    expect(mirrored.cam.button('sample:waveLeft')!.x).toBeCloseTo(1 - 404 / 480, 5);
     await mirrored.cam.setSource('camera');
     expect(mirrored.cam.buttons.filter((b) => b.id.startsWith('sample:'))).toEqual([]);
     mirrored.plugins.uninstall('camkit');
@@ -1383,8 +1843,8 @@ describe('<UICamView>、<UICamButton>', () => {
     env.frames(105);
     env.ui.tick(0.016);
     expect(el.visible).toBe(true);
-    // 沒有 <UICamView>：攝影機畫面鋪滿 800×600（4:3 剛好），aboveRight 在 (385, 47)/(480, 360)
-    expect(Number(el.get('left')) + 40).toBeCloseTo((385 / 480) * 800, -1);
+    // 沒有 <UICamView>：攝影機畫面鋪滿 800×600（4:3 剛好）；範例影片預設鏡像（頭在 244），aboveRight 在 (393, 47)/(480, 360)
+    expect(Number(el.get('left')) + 40).toBeCloseTo((393 / 480) * 800, -1);
     expect(Number(el.get('top')) + 30).toBeCloseTo((47 / 360) * 600, -1);
     expect(el.camButton.trigger).toBe('dwell');
   }, 60_000);

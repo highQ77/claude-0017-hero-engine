@@ -85,9 +85,9 @@
       <!-- ③ 閃避 -->
       <UIScrollView id="dodge" gap="10">
         <UILabel style="title">閃避</UILabel>
-        <UILabel style="text">左右傾斜移動躲開石頭，低頭鑽過橫桿，舉手接住星星。鍵盤也能玩：←→ 移動、↓ 低頭、↑ 舉手。</UILabel>
+        <UILabel style="text">左右傾斜移動躲開石頭（或兩手在胸前像握著方向盤左右轉），低頭鑽過橫桿，舉手接住星星。鍵盤也能玩：←→ 移動、↓ 低頭、↑ 舉手。</UILabel>
         <UILayout style="codeBox">
-          <UILabel style="codeLine">x += (cam.lean + input.actions.axis('steer'))</UILabel>
+          <UILabel style="codeLine">x += (cam.steering ? cam.steer : cam.lean) + input.actions.axis('steer')</UILabel>
           <UILabel style="codeLine">input.actions.bind('duck', ['ArrowDown', 'Cam:duck'])</UILabel>
           <UILabel style="codeLine">input.actions.bind('reach', ['ArrowUp', 'Cam:raiseBoth', …])</UILabel>
         </UILayout>
@@ -115,8 +115,9 @@
         <UILayout dir="h" gap="16">
           <UIRadioButton id="srcCamera" group="source" value="camera" text="攝影機" checked="true" onChange="source"/>
           <UIRadioButton id="srcSample" group="source" value="sample" text="範例影片" onChange="source"/>
+          <UIRadioButton id="srcGestures" group="source" value="sampleGestures" text="範例影片：更多手勢" onChange="source"/>
         </UILayout>
-        <UILabel style="hint">範例影片：書房、坐進來的玩家，33 秒一輪，沒有攝影機也能看每個動作。</UILabel>
+        <UILabel style="hint">範例影片：書房、坐進來的玩家，33 秒一輪，沒有攝影機也能看每個動作。更多手勢：40 秒，點頭、搖頭、前後、上下滑、指向、方向盤、斜劈、交叉、拉弓、摸頭、摸肩、出拳、手形與捏（交叉以後的姿勢、出拳要用 model）。</UILabel>
         <UILabel style="field">偵測方式</UILabel>
         <UILayout dir="h" gap="16">
           <UIRadioButton id="detClassic" group="detector" value="classic" text="classic" checked="true" onChange="detector"/>

@@ -36,7 +36,7 @@ HERO 遊戲引擎 = Threejs 繪圖引擎 x Claude 引擎實作 x William77 組�
 | `web3d`              | 3D 空間中的真正網頁（iframe 或 HTML，前面的物體會擋住網頁） |
 | `text3d`             | 3D 文字                                                                                 |
 | `network`            | 多人連線（WebSocket，搭配轉送伺服器）                                                   |
-| `plugins`            | 套件管理（`PluginManager`），例如 `@engine/packages/perf-monitor`、`@engine/packages/d3-chart`（d3.js 互動圖表）、`@engine/packages/opencv`（opencv.js 電腦視覺）、`@engine/packages/camkit`（體感：用一般的攝影機辨識上半身的姿勢、揮手與滑動、虛擬按鈕，`<UICamView>`、`<UICamButton>`、`'Cam:'` 動作綁定；偵測方式 classic（背景相減＋膚色）或 model（MediaPipe 身體關鍵點，用到時才下載）；影像處理封裝在套件裡） |
+| `plugins`            | 套件管理（`PluginManager`），例如 `@engine/packages/perf-monitor`、`@engine/packages/d3-chart`（d3.js 互動圖表）、`@engine/packages/opencv`（opencv.js 電腦視覺）、`@engine/packages/camkit`（體感：用一般的攝影機辨識上半身的姿勢（舉手、指向、傾斜、前後、低頭，model 還有交叉、拉弓、摸頭、摸肩）、手勢（揮手、四個方向的滑動、斜劈、點頭、搖頭、拍手，model 還有出拳）、雙手方向盤、手形與捏（`fingers: true`，MediaPipe 手部模型）、虛擬按鈕，`<UICamView>`、`<UICamButton>`、`'Cam:'` 動作綁定；偵測方式 classic（背景相減＋膚色）或 model（MediaPipe 身體關鍵點，用到時才下載）；影像處理封裝在套件裡） |
 
 ## 需求
 
@@ -163,7 +163,7 @@ engine.use(new RenderPlugin({ shadows: true }));
 | `official-demo-010-particles`     | 粒子特效：粒子編輯器做的特效檔放進場景（ParticleFx）、點地面產生爆炸 |
 | `official-demo-011-animodel`      | 3D 模型動畫：有骨架的 glb 片段、動畫編輯器的狀態機檔案（混合樹、上半身圖層）、腳步事件、行為樹控制動畫 |
 | `official-demo-012-terrain`       | 地形：地形編輯器做的島（四層貼圖、樹、松樹、草、石頭）、玩家貼著地面走、AI 用地形烘焙的尋路格子繞過陡坡與海、球沿著高度場碰撞體滾下山、遊戲中挖坑堆土 |
-| `official-demo-013-camkit`        | 體感（CamKit）：攝影機畫面與體感按鈕的選單（停留觸發、滑動與揮手換頁）、碰泡泡（按鈕跟著玩家擺放）、閃避（傾斜移動、低頭、舉手接星星，和鍵盤一起綁定）、範例影片／攝影機、偵測方式 classic／model、偵錯圖層 |
+| `official-demo-013-camkit`        | 體感（CamKit）：攝影機畫面與體感按鈕的選單（停留觸發、滑動與揮手換頁）、碰泡泡（按鈕跟著玩家擺放）、閃避（傾斜或雙手方向盤移動、低頭、舉手接星星，和鍵盤一起綁定）、兩支範例影片／攝影機、偵測方式 classic／model、偵錯圖層 |
 | `hero-racing`                     | 賽車：程式生成賽道與車身（不用 3D 建模軟體）、HDR 天空反射、跟著車子的陰影、環境光遮蔽、電影感後製（暗角、顆粒、景深）、程式合成的音效（引擎換檔、輪胎尖叫、撞牆、倒數）、街機操控與甩尾、軟牆碰撞、3 輛 AI、計圈與名次 |
 | `hero-webos`                      | Hero WebOS：網頁桌面（毛玻璃視窗、工作列、開始選單、內建應用程式） |
 
@@ -201,4 +201,4 @@ Hero Engine 是免費的開源軟體，採用 [MIT 授權](LICENSE)：
 
 軟體依「現狀」提供，不附帶任何保證。
 
-使用的第三方套件各有自己的授權（three.js、Rapier、Yoga、lil-gui 等），請參閱 `node_modules` 中各套件的授權檔。OpenBone 骨骼動畫（`@engine/openbone`）是引擎自己的程式（MIT）；opencv.js 與 MediaPipe（含姿勢模型）是 Apache License 2.0，發布用到它們的遊戲時要附上授權條文與 NOTICE；MediaPipe 會把使用統計（不含影像）傳給 Google，詳見使用手冊「簡介」的「授權」。
+使用的第三方套件各有自己的授權（three.js、Rapier、Yoga、lil-gui 等），請參閱 `node_modules` 中各套件的授權檔。OpenBone 骨骼動畫（`@engine/openbone`）是引擎自己的程式（MIT）；opencv.js 與 MediaPipe（含姿勢模型、手部模型）是 Apache License 2.0，發布用到它們的遊戲時要附上授權條文與 NOTICE；MediaPipe 會把使用統計（不含影像）傳給 Google，詳見使用手冊「簡介」的「授權」。

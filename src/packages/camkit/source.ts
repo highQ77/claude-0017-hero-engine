@@ -3,7 +3,7 @@
  * 每次處理把畫面縮到處理解析度、套用鏡像，寫進一張 RGBA 的 Mat。
  */
 import type { CV, Mat } from './cv';
-import { renderSampleFrame, SAMPLE_HEIGHT, SAMPLE_WIDTH } from './sample';
+import { renderSampleFrame, SAMPLE_HEIGHT, SAMPLE_WIDTH, type SampleClip, sampleClip } from './sample';
 import { type ExposureCapabilities, type ExposureSettings, exposureConstraints } from './lighting';
 import type { CamKitOptions, CamSource } from './types';
 
@@ -13,6 +13,8 @@ export interface FrameSource {
   readonly element: HTMLVideoElement | HTMLCanvasElement | null;
   /** 是不是範例影片（用影片自己的時間） */
   readonly isSample: boolean;
+  /** 範例影片的腳本（其他來源沒有） */
+  readonly clip?: SampleClip;
   /** 範例影片這一段的說明（其他來源沒有） */
   readonly label?: string;
   /** 原始畫面的寬高（還沒準備好時 0） */
@@ -60,7 +62,10 @@ class SampleSource implements FrameSource {
   private readonly scaled: Mat;
   label = '';
 
-  constructor(private readonly cv: CV) {
+  constructor(
+    private readonly cv: CV,
+    readonly clip: SampleClip,
+  ) {
     this.frame = new cv.Mat(SAMPLE_HEIGHT, SAMPLE_WIDTH, cv.CV_8UC4);
     this.scaled = new cv.Mat();
     if (hasDom()) {
@@ -76,7 +81,7 @@ class SampleSource implements FrameSource {
 
   grab(dst: Mat, W: number, H: number, mirror: boolean, t: number): boolean {
     const cv = this.cv;
-    this.label = renderSampleFrame(cv, this.frame, t);
+    this.label = renderSampleFrame(cv, this.frame, t, this.clip);
     if (this.element) cv.imshow(this.element, this.frame);
     let src = this.frame;
     if (W !== SAMPLE_WIDTH || H !== SAMPLE_HEIGHT) {
@@ -186,7 +191,7 @@ export async function openSource(
   source: CamSource,
   camera: CamKitOptions['camera'] = {},
 ): Promise<FrameSource> {
-  if (source === 'sample') return new SampleSource(cv);
+  if (source === 'sample' || source === 'sampleGestures') return new SampleSource(cv, sampleClip(source));
   if (source === 'camera') {
     const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
     if (!md?.getUserMedia) throw new Error('這個瀏覽器不能使用攝影機（網頁要用 https 或 localhost 打開）');
@@ -210,7 +215,15 @@ export async function openSource(
   return new ElementSource(source as HTMLVideoElement | HTMLCanvasElement, null, false);
 }
 
-/** 預設是否鏡像：攝影機、MediaStream 是（像照鏡子），其他不是 */
+/**
+ * 預設是否鏡像：攝影機、MediaStream、範例影片是（像照鏡子：玩家的左手在畫面左邊），其他（影片、畫布）不是。
+ * 範例影片也鏡像，看起來和用攝影機看自己一樣（「舉左手」時畫面左邊的手舉起來）
+ */
 export function defaultMirror(source: CamSource): boolean {
-  return source === 'camera' || (typeof MediaStream !== 'undefined' && source instanceof MediaStream);
+  return (
+    source === 'camera' ||
+    source === 'sample' ||
+    source === 'sampleGestures' ||
+    (typeof MediaStream !== 'undefined' && source instanceof MediaStream)
+  );
 }

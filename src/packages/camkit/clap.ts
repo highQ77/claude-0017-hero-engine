@@ -24,6 +24,8 @@ export interface ClapInput {
   S: number;
   /** 畫面的高（像素）：貼著畫面底邊的手是放在桌上，不算 */
   H: number;
+  /** 頭（像素）：兩手中間在頭的旁邊（頭頂往上 0.5 到往下 0.6 個肩寬）、合起來時和頭連成一塊（摸頭）不算 */
+  head?: { top: number; hx: number };
 }
 
 /** 拍手之後多久才能再算下一次（秒） */
@@ -31,7 +33,7 @@ const CLAP_COOLDOWN = 0.25;
 
 export class ClapDetector {
   /** 最近一次兩手分開：時間與兩手中間 */
-  private apart: { t: number; x: number; y: number } | null = null;
+  private apart: { t: number; x: number; y: number; dy: number } | null = null;
   private until = -Infinity;
 
   constructor(private readonly th: () => CamKitThresholds) {}
@@ -52,18 +54,22 @@ export class ClapDetector {
     if (l.found && r.found) {
       const d = Math.hypot(l.x - r.x, l.y - r.y);
       if (d > th.clapOpen * S && up(l) && up(r)) {
-        this.apart = { t, x: (l.x + r.x) / 2, y: (l.y + r.y) / 2 };
+        this.apart = { t, x: (l.x + r.x) / 2, y: (l.y + r.y) / 2, dy: Math.abs(l.y - r.y) };
         return null;
       }
       if (d < th.clapClose * S) return this.fire(t, (l.x + r.x) / 2, (l.y + r.y) / 2);
       return null;
     }
-    // 左右手都找不到：剛才兩手中間被膚色蓋住，就是合在一起了
+    // 左右手都找不到：剛才兩手中間被膚色蓋住，就是合在一起了。兩手分開時要差不多一樣高（雙手交叉時一高一低）
     const a = this.apart;
+    const hd = input.head;
+    const onFace = !!(a && hd && a.y > hd.top - 0.5 * S && a.y < hd.top + 0.6 * S && Math.abs(a.x - hd.hx) < 0.5 * S);
     if (
       !l.found &&
       !r.found &&
       a &&
+      a.dy < 0.3 * S &&
+      !onFace &&
       input.skin.some((b) => a.x >= b.x && a.x <= b.x + b.width && a.y >= b.y && a.y <= b.y + b.height)
     )
       return this.fire(t, a.x, a.y);

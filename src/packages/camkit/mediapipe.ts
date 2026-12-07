@@ -1,14 +1,17 @@
 /**
- * MediaPipe Pose Landmarker（detector: 'model'）：33 個身體關鍵點＋人像遮罩。
+ * MediaPipe Pose Landmarker（detector: 'model'）：33 個身體關鍵點＋人像遮罩；
+ * MediaPipe Hand Landmarker（fingers: true）：每隻手 21 個關鍵點。
  * camkit 裡只有這個檔案用到 MediaPipe，CamKit 的 API 看不到它；camkit.ts 用到時才動態 import，
  * 沒用 detector: 'model'（或只播範例影片）的遊戲不會下載。
  *
  * 檔案全部跟著專案發布（不依賴 Google 的 CDN，離線、內網也能用）：
- *   @mediapipe/tasks-vision 的 WASM（約 15 MB）與 model/pose_landmarker_lite.task（約 5.8 MB，Apache 2.0）
+ *   @mediapipe/tasks-vision 的 WASM（約 15 MB）、model/pose_landmarker_lite.task（約 5.8 MB）與
+ *   model/hand_landmarker.task（約 7.8 MB），都是 Apache 2.0
  */
-import { PoseLandmarker } from '@mediapipe/tasks-vision';
+import { HandLandmarker, PoseLandmarker } from '@mediapipe/tasks-vision';
 import wasmLoaderPath from '@mediapipe/tasks-vision/vision_wasm_internal.js?url';
 import wasmBinaryPath from '@mediapipe/tasks-vision/vision_wasm_internal.wasm?url';
+import handModelPath from './model/hand_landmarker.task?url';
 import modelPath from './model/pose_landmarker_lite.task?url';
 import type { PosePoint } from './pose';
 
@@ -99,7 +102,7 @@ export async function createPoseModel(): Promise<PoseModel> {
       landmarker.detectForVideo(image, t, (result) => {
         const lm = result.landmarks[0];
         if (!lm) return;
-        out.landmarks = lm.map((p) => ({ x: p.x * W, y: p.y * H, v: p.visibility ?? 1 }));
+        out.landmarks = lm.map((p) => ({ x: p.x * W, y: p.y * H, z: p.z * W, v: p.visibility ?? 1 }));
         // 遮罩只在 callback 裡有效：複製出來（0～1 的機率 → 0／255）
         const m = result.segmentationMasks?.[0];
         if (m && mask) {
@@ -125,6 +128,72 @@ export async function createPoseModel(): Promise<PoseModel> {
     },
     close() {
       closed = true;
+      landmarker.close();
+    },
+  };
+}
+
+/** 手部模型找到的一隻手（像素） */
+export interface HandDetection {
+  /** 21 個關鍵點 */
+  landmarks: PosePoint[];
+  /** 模型認為是哪一隻手（模型假設畫面是鏡像的：鏡像時就是玩家的左右） */
+  label: 'Left' | 'Right';
+}
+
+/** 手部偵測器（fingers: true） */
+export interface HandModel {
+  readonly delegate: 'GPU' | 'CPU';
+  /**
+   * 偵測一格（最多兩隻手）
+   * @param rgba 畫面（W×H×4，已經鏡像）
+   * @param timeMs 時間（毫秒，要一直變大）
+   */
+  detect(rgba: Uint8Array, W: number, H: number, timeMs: number): HandDetection[];
+  close(): void;
+}
+
+const createHands = (delegate: 'GPU' | 'CPU') =>
+  HandLandmarker.createFromOptions(
+    { wasmLoaderPath, wasmBinaryPath },
+    {
+      runningMode: 'VIDEO',
+      numHands: 2,
+      minHandDetectionConfidence: 0.5,
+      minHandPresenceConfidence: 0.5,
+      minTrackingConfidence: 0.5,
+      baseOptions: { modelAssetPath: handModelPath, delegate },
+    },
+  );
+
+/** 建立手部偵測器：先用 GPU，不能用時改用 CPU */
+export async function createHandModel(): Promise<HandModel> {
+  let delegate: 'GPU' | 'CPU' = 'GPU';
+  let landmarker: HandLandmarker;
+  try {
+    landmarker = await createHands('GPU');
+  } catch {
+    delegate = 'CPU';
+    landmarker = await createHands('CPU');
+  }
+  let image: ImageData | null = null;
+  let last = -1;
+  return {
+    get delegate() {
+      return delegate;
+    },
+    detect(rgba, W, H, timeMs) {
+      if (!image || image.width !== W || image.height !== H) image = new ImageData(W, H);
+      image.data.set(rgba.subarray(0, W * H * 4));
+      const t = Math.max(last + 1, Math.round(timeMs));
+      last = t;
+      const r = landmarker.detectForVideo(image, t);
+      return r.landmarks.map((lm, i) => ({
+        landmarks: lm.map((p) => ({ x: p.x * W, y: p.y * H, z: p.z * W, v: 1 })),
+        label: r.handedness[i]?.[0]?.categoryName === 'Left' ? 'Left' : 'Right',
+      }));
+    },
+    close() {
       landmarker.close();
     },
   };

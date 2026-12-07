@@ -3,10 +3,20 @@
  * 只用數字與剪影遮罩畫（不用 opencv）；座標是畫面座標 × width、height。
  */
 import { POSE_LINES } from './pose';
+import { HAND_LINES } from './sample';
 import type { CamKitImpl } from './camkit';
 import type { CamDebugLayer, DebugCanvas } from './types';
 
-const ALL: readonly CamDebugLayer[] = ['silhouette', 'head', 'baseline', 'sides', 'hand', 'buttons', 'skeleton'];
+const ALL: readonly CamDebugLayer[] = [
+  'silhouette',
+  'head',
+  'baseline',
+  'sides',
+  'hand',
+  'buttons',
+  'skeleton',
+  'fingers',
+];
 
 /** 剪影的圖片（每一格重新填）：key 是 CamKit，避免多個 CamKit 互相覆蓋 */
 const silCanvas = new WeakMap<object, { canvas: HTMLCanvasElement | OffscreenCanvas; image: ImageData }>();
@@ -117,10 +127,12 @@ export function drawDebug(
       ctx.arc(h.shoulder.x * sx, h.shoulder.y * sy, 5, 0, Math.PI * 2);
       ctx.fill();
     }
-    // 左手綠色圈、右手紅色圈（以玩家為準）；手放下（低於肩膀）時淡一點
+    // 畫面左邊的手綠色圈「左」、右邊的手紅色圈「右」（以畫面為準：鏡像時就是玩家的左右手；
+    // 沒有鏡像的影片裡人面對鏡頭，玩家的右手在畫面左邊）；手放下（低於肩膀）時淡一點
+    const [screenL, screenR] = cam.mirror ? [cam.hands.left, cam.hands.right] : [cam.hands.right, cam.hands.left];
     for (const [hand, color, text] of [
-      [cam.hands.left, '#22dd66', '左'],
-      [cam.hands.right, '#ff4545', '右'],
+      [screenL, '#22dd66', '左'],
+      [screenR, '#ff4545', '右'],
     ] as const) {
       if (!hand.found) continue;
       const x = hand.x * width;
@@ -165,6 +177,33 @@ export function drawDebug(
         ctx.arc(lm[i].x * sx, lm[i].y * sy, 3.5, 0, Math.PI * 2);
         ctx.fill();
       }
+  }
+  // 手指（fingers: true）：和手的圈一樣以畫面為準，畫面左邊的手綠色、右邊紅色；捏著時捏的位置畫實心圓
+  if (on.has('fingers') && W) {
+    const fingers = cam.fingers;
+    for (const side of ['left', 'right'] as const) {
+      const pts = cam.pxFingers[side];
+      if (!pts) continue;
+      const onScreenLeft = cam.mirror ? side === 'left' : side === 'right';
+      const color = onScreenLeft ? '#4ade80' : '#f87171';
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (const [a, b] of HAND_LINES) {
+        ctx.moveTo(pts[a].x * sx, pts[a].y * sy);
+        ctx.lineTo(pts[b].x * sx, pts[b].y * sy);
+      }
+      ctx.stroke();
+      const f = fingers[side];
+      ctx.fillStyle = color;
+      ctx.font = '14px sans-serif';
+      ctx.fillText(f.shape, pts[0].x * sx + 6, pts[0].y * sy + 16);
+      if (f.pinch) {
+        ctx.beginPath();
+        ctx.arc(f.pinchX * width, f.pinchY * height, 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
   }
   if (on.has('buttons')) {
     for (const btn of cam.buttons) {

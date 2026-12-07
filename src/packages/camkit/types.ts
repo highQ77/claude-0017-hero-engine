@@ -8,7 +8,10 @@
 /** 狀態：idle（還沒開始）→ starting（開攝影機）→ learning（學背景，請離開座位）→ waiting（沒有坐著的人）→ calibrating（請坐好不動）→ tracking（辨識中）；error：出錯了（看 error） */
 export type CamStatus = 'idle' | 'starting' | 'learning' | 'waiting' | 'calibrating' | 'tracking' | 'error';
 
-/** 持續的姿勢（連續 holdTime 秒才確認）。左右以玩家自己為準（鏡像時玩家的右手在畫面右邊） */
+/**
+ * 持續的姿勢（連續 holdTime 秒才確認）。左右以玩家自己為準（鏡像時玩家的右手在畫面右邊）。
+ * crossArms、drawBowLeft／drawBowRight、touchHead、touchShoulders 要用身體關鍵點，只有 detector: 'model' 有
+ */
 export type CamPose =
   | 'none'
   | 'neutral'
@@ -16,24 +19,61 @@ export type CamPose =
   | 'raiseRight'
   | 'raiseBoth'
   | 'armsOpen'
+  | 'pointLeft'
+  | 'pointRight'
   | 'leanLeft'
   | 'leanRight'
-  | 'duck';
+  | 'leanForward'
+  | 'leanBack'
+  | 'duck'
+  | 'crossArms'
+  | 'drawBowLeft'
+  | 'drawBowRight'
+  | 'touchHead'
+  | 'touchShoulders';
 
 /**
- * 一次性的動作：swipeLeft／swipeRight（往畫面左、右滑動）、wave（在頭頂附近揮手）、duck（從坐好低頭閃躲的那一刻）、
- * clap（雙手拍掌：兩隻手分開後很快合在一起，每拍一下一次）
+ * 一次性的動作：
+ * - swipeLeft／swipeRight／swipeUp／swipeDown：往畫面左、右、上、下滑動
+ * - slash：斜劈（從頭頂上方斜斜往下揮，方向在事件的 direction）
+ * - wave：在頭頂附近揮手
+ * - nod／shake：點頭、搖頭
+ * - duck：從坐好低頭閃躲的那一刻；raiseLeft／raiseRight／raiseBoth：舉手的那一刻
+ * - clap：雙手拍掌（每拍一下一次）
+ * - punch：出拳（手往鏡頭快速推出去；只有 detector: 'model'）
+ * - pinch：拇指和食指捏一下（要 fingers: true）
  */
-export type CamGesture = 'swipeLeft' | 'swipeRight' | 'wave' | 'duck' | 'clap';
+export type CamGesture =
+  | 'swipeLeft'
+  | 'swipeRight'
+  | 'swipeUp'
+  | 'swipeDown'
+  | 'slash'
+  | 'wave'
+  | 'nod'
+  | 'shake'
+  | 'duck'
+  | 'raiseLeft'
+  | 'raiseRight'
+  | 'raiseBoth'
+  | 'clap'
+  | 'punch'
+  | 'pinch';
 
-/** 虛擬按鈕的觸發方式：touch（剪影碰到）、wave（在按鈕上揮動）、dwell（任何一隻舉起的手停留：游標、左手、右手） */
-export type CamTrigger = 'touch' | 'wave' | 'dwell';
+/** 手形（fingers: true 時；cam.fingers）：張開、握拳、比一（食指）、比 V、比讚、其他 */
+export type CamHandShape = 'none' | 'open' | 'fist' | 'point' | 'victory' | 'thumbsUp' | 'other';
+
+/**
+ * 虛擬按鈕的觸發方式：touch（剪影碰到）、wave（在按鈕上揮動）、dwell（任何一隻舉起的手停留：游標、左手、右手）、
+ * pinch（手指在按鈕上捏一下；要 fingers: true）
+ */
+export type CamTrigger = 'touch' | 'wave' | 'dwell' | 'pinch';
 
 /** 跟著玩家擺放的位置（依坐好時的頭和肩寬算出；Left／Right 是畫面的左、右邊） */
 export type CamAnchor = 'aboveLeft' | 'aboveRight' | 'shoulderLeft' | 'shoulderRight' | 'sideLeft' | 'sideRight';
 
 /** drawDebug 畫的圖層 */
-export type CamDebugLayer = 'silhouette' | 'head' | 'baseline' | 'sides' | 'hand' | 'buttons' | 'skeleton';
+export type CamDebugLayer = 'silhouette' | 'head' | 'baseline' | 'sides' | 'hand' | 'buttons' | 'skeleton' | 'fingers';
 
 /**
  * 偵測方式：
@@ -43,8 +83,12 @@ export type CamDebugLayer = 'silhouette' | 'head' | 'baseline' | 'sides' | 'hand
  */
 export type CamDetector = 'classic' | 'model';
 
-/** 影像來源：'camera'（攝影機）、'sample'（內建的範例影片）、影片、畫布或 MediaStream */
-export type CamSource = 'camera' | 'sample' | HTMLVideoElement | HTMLCanvasElement | MediaStream;
+/**
+ * 影像來源：'camera'（攝影機）、'sample'（內建的範例影片：基本的姿勢、手勢、按鈕）、
+ * 'sampleGestures'（第二支範例影片：點頭、搖頭、前後、上下滑動、指向、方向盤、斜劈、交叉、拉弓、摸頭、摸肩、出拳、手形與捏）、
+ * 影片、畫布或 MediaStream
+ */
+export type CamSource = 'camera' | 'sample' | 'sampleGestures' | HTMLVideoElement | HTMLCanvasElement | MediaStream;
 
 /** 坐好時的基準（校正後才有） */
 export interface CamBaseline {
@@ -86,6 +130,26 @@ export interface CamHand {
   source: 'skin' | 'pose';
 }
 
+/** 一隻手的手指（cam.fingers.left／right；fingers: true 時才有） */
+export interface CamFingers {
+  /** 找到手 */
+  found: boolean;
+  /** 手心的位置（畫面座標） */
+  x: number;
+  y: number;
+  /** 手形（連續 0.15 秒才確認） */
+  shape: CamHandShape;
+  /** 伸直的手指：拇指、食指、中指、無名指、小指 */
+  extended: readonly [boolean, boolean, boolean, boolean, boolean];
+  /** 伸直的手指數 0～5 */
+  count: number;
+  /** 拇指和食指捏著 */
+  pinch: boolean;
+  /** 捏的位置（拇指尖和食指尖的中間，畫面座標）；也是 pinch 按鈕的游標 */
+  pinchX: number;
+  pinchY: number;
+}
+
 /** 門檻（S = 肩寬，W、H = 畫面寬高）。用比例表示，坐得遠近不同、處理解析度不同都不用改 */
 export interface CamKitThresholds {
   /** 外框寬度超過幾個 S 算張開雙臂，預設 1.8 */
@@ -96,6 +160,32 @@ export interface CamKitThresholds {
   duck: number;
   /** 頭的位置左右移動幾個 S 算傾斜，預設 0.22 */
   lean: number;
+  /** 單手伸到旁邊幾個 S（從頭的位置算；手伸出畫面也算）算指向，另一側不能超過 0.75 S，預設 1.1 */
+  point: number;
+  /** 往前靠：頭的寬度比坐好時大幾成，預設 0.12 */
+  leanForward: number;
+  /** 往後仰：頭的寬度比坐好時小幾成，預設 0.07 */
+  leanBack: number;
+  /** 點頭、搖頭：頭來回擺動至少幾個 S，預設 0.04 */
+  headShakeMin: number;
+  /** 點頭、搖頭：擺動超過幾個 S 就不算（傾斜、低頭），預設 0.25 */
+  headShakeMax: number;
+  /** 點頭、搖頭：來回穿越中間位置（中位數）幾次，預設 3 */
+  headShakeCrossings: number;
+  /** 點頭、搖頭：看最近幾秒，預設 1.5 */
+  headShakeTime: number;
+  /** 上下滑動：0.4 秒內移動超過畫面高的比例，預設 0.28 */
+  swipeUpDistance: number;
+  /** 斜劈：水平移動超過畫面寬的比例，預設 0.2 */
+  slashDistance: number;
+  /** 斜劈：要在幾秒內揮完，預設 0.45 */
+  slashTime: number;
+  /** 方向盤：兩手連線轉幾度時 cam.steer 是 ±1，預設 45 */
+  steerAngle: number;
+  /** 出拳：手腕往鏡頭移動超過幾個 S（0.3 秒內），預設 0.3 */
+  punchDepth: number;
+  /** 捏：拇指尖和食指尖的距離小於手掌長的比例算捏住，預設 0.25（放開要超過 0.4） */
+  pinchClose: number;
   /** 頭的範圍（左右各幾個 S），預設 0.3 */
   headSide: number;
   /** 找頭頂的範圍（左右各幾個 S），預設 0.12 */
@@ -197,7 +287,7 @@ export interface CamKitOptions {
    * 倒數時不處理畫面，提示是「請離開座位，3 秒後開始學背景」
    */
   learnDelay?: number;
-  /** 姿勢要連續幾秒才確認，預設 0.2（至少 2 格） */
+  /** 姿勢要連續幾秒才確認，預設 0.2（至少 3 格） */
   holdTime?: number;
   /** 各種門檻（只寫要改的） */
   thresholds?: Partial<CamKitThresholds>;
@@ -206,8 +296,9 @@ export interface CamKitOptions {
   /** 安裝後自動開始，預設 true；false 時要自己呼叫 cam.start() */
   autoStart?: boolean;
   /**
-   * 來源是範例影片時，自動加上影片裡用到的虛擬按鈕，預設 true：右上、左上的揮動按鈕（sample:waveRight、sample:waveLeft）、
-   * 停留按鈕「開始」「下一頁」（sample:start、sample:next）、頭頂兩側的泡泡（sample:bubbleLeft、sample:bubbleRight）。
+   * 來源是範例影片時，自動加上影片裡用到的虛擬按鈕，預設 true：左上、右上的揮動按鈕（sample:waveLeft、sample:waveRight；左右以預設的鏡像畫面為準）、
+   * 停留按鈕「開始」「下一頁」（sample:start、sample:next）、頭頂兩側的泡泡（sample:bubbleLeft、sample:bubbleRight）；
+   * 第二支範例影片 'sampleGestures' 是捏一下的按鈕 sample:pinch。
    * 和一般的按鈕一樣有 button 事件與 'Cam:button:sample:start' 綁定；換成別的來源時拿掉
    */
   sampleButtons?: boolean;
@@ -220,6 +311,11 @@ export interface CamKitOptions {
   compensateBrightness?: boolean;
   /** 光線大變化（開關燈、拉窗簾）持續 lightTime 秒時自動重新學背景（一樣先倒數），預設 true；false 時只提示 */
   autoRelearn?: boolean;
+  /**
+   * 辨識手指（cam.fingers：手形、捏一下、pinch 按鈕），預設 false。另外載入手部模型（MediaPipe Hand Landmarker，
+   * 約 7.8 MB，用到時才下載；classic、model 都可以用），每一格會多花一些時間。範例影片用影片腳本的手指，不下載模型
+   */
+  fingers?: boolean;
 }
 
 /** 虛擬按鈕的設定 */
@@ -318,8 +414,19 @@ export interface CamKitEvents {
   calibrated: { baseline: CamBaseline };
   /** 確認的姿勢改變 */
   pose: { pose: CamPose; previous: CamPose };
-  /** 一次性的動作；x、y 是動作的位置（畫面座標） */
-  gesture: { gesture: CamGesture; x?: number; y?: number };
+  /**
+   * 一次性的動作；x、y 是動作的位置（畫面座標）。hand：哪一隻手（punch、pinch；以玩家為準）；
+   * direction：揮的方向（slash；畫面座標的單位向量，例如往左下是 x < 0、y > 0）
+   */
+  gesture: {
+    gesture: CamGesture;
+    x?: number;
+    y?: number;
+    hand?: 'left' | 'right';
+    direction?: { x: number; y: number };
+  };
+  /** 手形改變（fingers: true 時） */
+  handShape: { hand: 'left' | 'right'; shape: CamHandShape; previous: CamHandShape };
   /** 虛擬按鈕觸發 */
   button: { id: string; button: CamButton; trigger: CamTrigger };
   /** 有人坐進來 */
@@ -363,11 +470,21 @@ export interface CamKit {
   readonly pose: CamPose;
   /** 傾斜量 -1～1（往玩家的右邊為正），當方向盤用 */
   readonly lean: number;
+  /** 前後量 -1～1（往前靠近鏡頭為正；頭的寬度和坐好時比，±25% 是 ±1），當油門、煞車用 */
+  readonly depth: number;
+  /** 雙手方向盤：兩手在胸前、像握著方向盤（steering 是 true）時，轉的角度 -1～1（往玩家的右邊轉為正） */
+  readonly steer: number;
+  /** 雙手像握著方向盤（兩隻手都在胸前、距離 0.45～1.6 個肩寬） */
+  readonly steering: boolean;
+  /**
+   * 左右手的手指（以玩家為準）：手形、伸直的手指、捏。要 fingers: true（另外載入手部模型）；沒有時 found 是 false
+   */
+  readonly fingers: { readonly left: Readonly<CamFingers>; readonly right: Readonly<CamFingers> };
   /** 手的游標：畫面右側、離肩膀最遠的手（停留按鈕也接受 hands 的左右手） */
   readonly hand: Readonly<CamHand>;
   /**
    * 左右手分開追蹤（以玩家為準，和姿勢的左右一樣）：頭左邊、右邊的膚色區塊各自離肩膀最遠的點。
-   * 偵錯圖層的 hand 畫左手綠色圈、右手紅色圈。兩隻手交叉到另一側時會對調
+   * 偵錯圖層的 hand 以畫面為準：畫面左邊的手綠色圈「左」、右邊紅色圈「右」（鏡像時就是玩家的左右手）。兩隻手交叉到另一側時會對調
    */
   readonly hands: { readonly left: Readonly<CamHand>; readonly right: Readonly<CamHand> };
   /** 坐好時的基準（校正後才有） */
@@ -441,7 +558,7 @@ export interface CamKit {
 
   /**
    * 收聽事件，傳回取消收聽的函式
-   * @param type 事件名稱：status、calibrated、pose、gesture、button、enter、leave、prompt
+   * @param type 事件名稱：status、calibrated、pose、gesture、handShape、button、enter、leave、relearn、prompt
    * @param fn 處理函式
    */
   on<K extends keyof CamKitEvents>(type: K, fn: (e: CamKitEvents[K]) => void): () => void;

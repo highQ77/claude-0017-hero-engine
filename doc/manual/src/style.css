@@ -543,6 +543,28 @@ kbd {
 .ex-btn.ex-reset {
   color: #ffc96b;
 }
+.ex-cam-source {
+  display: inline-flex;
+  gap: 0;
+}
+.ex-cam-source .ex-btn {
+  border-radius: 0;
+}
+.ex-cam-source .ex-btn:first-child {
+  border-radius: 7px 0 0 7px;
+}
+.ex-cam-source .ex-btn:last-child {
+  border-radius: 0 7px 7px 0;
+  border-left: none;
+}
+.ex-cam-source .ex-btn.active {
+  border-color: #9acd32;
+  color: #c8f07a;
+}
+.ex-cam-source .ex-btn.active + .ex-btn,
+.ex-cam-source .ex-btn + .ex-btn.active {
+  border-left: 1px solid #9acd32;
+}
 .ex-btn:focus-visible {
   outline: 2px solid #b4e05a;
   outline-offset: 1px;

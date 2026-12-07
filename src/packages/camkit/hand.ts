@@ -39,6 +39,8 @@ export interface SideHand {
   active: boolean;
   x: number;
   y: number;
+  /** 這一側膚色最上面的點（像素；方向盤用：手在胸前時，離肩膀最遠的點是手肘，最上面的點才是手） */
+  top?: { x: number; y: number };
 }
 
 const NO_SIDE: SideHand = { found: false, active: false, x: 0, y: 0 };
@@ -106,6 +108,7 @@ export class HandTracker {
     face: SkinBlob | null,
     fc: { x: number; y: number },
     fw: number,
+    H: number,
   ): SideHand {
     const dir = which === 'right' ? 1 : -1;
     const shoulder = { x: fc.x + dir * 0.85 * fw, y: fc.y + 0.95 * fw };
@@ -120,7 +123,12 @@ export class HandTracker {
     const c = this.side[which];
     const s = c ? { x: c.x + (p.x - c.x) * SMOOTH, y: c.y + (p.y - c.y) * SMOOTH } : p;
     this.side[which] = s;
-    return { found: true, active: p.y < shoulder.y + this.th().activeBelowShoulder * fw, x: s.x, y: s.y };
+    // 最上面的點：不看碰到畫面底邊的區塊（放在桌上的前臂：手在畫面外）
+    let top: { x: number; y: number } | undefined;
+    for (const b of blobs)
+      for (let i = 0; i < b.pts.length && b.r.y + b.r.height < H - 2; i += 2)
+        if (!top || b.pts[i + 1] < top.y) top = { x: b.pts[i], y: b.pts[i + 1] };
+    return { found: true, active: p.y < shoulder.y + this.th().activeBelowShoulder * fw, x: s.x, y: s.y, top };
   }
 
   /**
@@ -171,8 +179,8 @@ export class HandTracker {
     // 畫面右側的肩膀（鏡像時是玩家的右肩）
     const shoulder = { x: fc.x + 0.85 * fw, y: fc.y + 0.95 * fw };
     const sides = {
-      left: this.sideHand('left', list, f, fc, fw),
-      right: this.sideHand('right', list, f, fc, fw),
+      left: this.sideHand('left', list, f, fc, fw, H),
+      right: this.sideHand('right', list, f, fc, fw, H),
     };
 
     // 其他膚色區塊中，離肩膀最遠、而且不在畫面左半身的點就是游標手

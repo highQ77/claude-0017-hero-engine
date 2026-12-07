@@ -6,13 +6,25 @@ import { CamButtonImpl } from './buttons';
 import type { CV, Mat } from './cv';
 import { DEFAULT_THRESHOLDS } from './defaults';
 import { ClapDetector } from './clap';
+import { FingerTracker } from './fingers';
 import { HandTracker, type SideHand } from './hand';
+import { HeadGesture } from './headGesture';
 import { LightWatch } from './lighting';
-import type { PoseModel } from './mediapipe';
-import { type PoseHand, type PoseLandmarks, poseHands } from './pose';
-import { MotionTracker } from './motion';
-import { classifyPose, leanAmount, PoseFilter } from './posture';
-import { renderSamplePerson, SAMPLE_BUTTONS, sampleButtonShown, sampleLandmarks } from './sample';
+import type { HandModel, PoseModel } from './mediapipe';
+import { modelPose, type PoseHand, type PoseLandmarks, type PosePoint, poseHands, wristDepth } from './pose';
+import { type MotionGesture, MotionTracker } from './motion';
+import { classifyPose, depthAmount, leanAmount, PoseFilter } from './posture';
+import {
+  renderSamplePerson,
+  SAMPLE_BASIC,
+  SAMPLE_GESTURES,
+  type SampleClip,
+  sampleButtonShown,
+  sampleClip,
+  sampleHands,
+  sampleLandmarks,
+} from './sample';
+import { PunchDetector, SteerTracker } from './steer';
 import { defaultMirror, type FrameSource, openSource } from './source';
 import type {
   CamAnchor,
@@ -22,6 +34,8 @@ import type {
   CamButton,
   CamButtonDef,
   CamDebugLayer,
+  CamFingers,
+  CamGesture,
   CamHand,
   CamKit,
   CamKitEvents,
@@ -46,6 +60,8 @@ export interface DeviceButtons {
 /** 學背景幾秒、姿勢要連續幾秒才確認（預設；每秒 30 格時是 40 格、6 格） */
 const LEARN_TIME = 4 / 3;
 const HOLD_TIME = 0.2;
+/** 姿勢的那一刻也是手勢（gesture 事件）；'Cam:<名稱>' 由姿勢按著，不另外按一下 */
+const POSE_MOMENTS: ReadonlySet<string> = new Set(['duck', 'raiseLeft', 'raiseRight', 'raiseBoth']);
 /** 一格最多代表幾秒（暫停、切到別的分頁回來後，第一格不會一次把學背景、校正走完） */
 const MAX_FRAME_TIME = 0.25;
 /** 頭頂離畫面上緣不到這個比例：太近了，舉手會超出畫面 */
@@ -56,6 +72,8 @@ export const PROMPTS = {
   starting: '正在開啟攝影機…',
   /** detector: 'model' 第一次下載模型 */
   loadingModel: '正在載入身體偵測模型…',
+  /** fingers: true 第一次下載手部模型 */
+  loadingHands: '正在載入手部偵測模型…',
   learning: '請離開座位，正在學習背景',
   /** 倒數中：「請離開座位，3 秒後開始學背景」 */
   countdown: (seconds: number) => `請離開座位，${seconds} 秒後開始學背景`,
@@ -85,8 +103,11 @@ export function promptFor(s: {
   autoRelearn?: boolean;
   /** 正在下載身體偵測模型 */
   loadingModel?: boolean;
+  /** 正在下載手部模型 */
+  loadingHands?: boolean;
 }): string | null {
   if (s.loadingModel && s.status === 'starting') return PROMPTS.loadingModel;
+  if (s.loadingHands && s.status === 'starting') return PROMPTS.loadingHands;
   if (s.lightChanged && s.status !== 'learning' && s.status !== 'idle' && s.status !== 'error')
     return s.autoRelearn ? PROMPTS.lightAuto : PROMPTS.light;
   switch (s.status) {
@@ -121,6 +142,7 @@ export class CamKitImpl implements CamKit {
   fps = 0;
   body: CamBody | null = null;
   lean = 0;
+  depth = 0;
   hand: CamHand = { found: false, active: false, x: 0.5, y: 0.5, source: 'skin' };
   hands: { left: CamHand; right: CamHand } = { left: lostHand(null), right: lostHand(null) };
   baseline: CamBaseline | null = null;
@@ -135,6 +157,9 @@ export class CamKitImpl implements CamKit {
   /** 身體關鍵點模型（detector: 'model'、不是範例影片時才載入；載入一次之後一直用） */
   private model: PoseModel | null = null;
   private loadingModel = false;
+  /** 手部模型（fingers: true、不是範例影片時才載入） */
+  private handModel: HandModel | null = null;
+  private loadingHands = false;
   /** 範例影片的人像遮罩（model 模式）：只畫人的 480×360、灰階、縮小後 */
   private sampleMats: { person: Mat; gray: Mat; small: Mat } | null = null;
   private readonly emptyMask: { data: Uint8Array | null } = { data: null };
@@ -147,6 +172,22 @@ export class CamKitImpl implements CamKit {
   private readonly motion: MotionTracker;
   private readonly clap: ClapDetector;
   private readonly handTracker: HandTracker;
+  private readonly head: HeadGesture;
+  private readonly steerTracker: SteerTracker;
+  private readonly punch: PunchDetector;
+  private readonly fingerTrackers: { left: FingerTracker; right: FingerTracker };
+  /** 'Cam:hand:<手形>' 目前按著的 */
+  private heldShapes = new Set<string>();
+  /** 方向盤用的玩家左右手（像素）：classic 是每一側膚色最上面的點，model 是手腕附近 */
+  private wheelHands: {
+    left: { found: boolean; x: number; y: number };
+    right: { found: boolean; x: number; y: number };
+  } = {
+    left: { found: false, x: 0, y: 0 },
+    right: { found: false, x: 0, y: 0 },
+  };
+  /** 這一格剛捏下去的位置（畫面座標；pinch 按鈕用） */
+  private pinchesNow: { x: number; y: number }[] = [];
   private readonly buttonMap = new Map<string, CamButtonImpl>();
   private readonly listeners = new Map<keyof CamKitEvents, Set<Listener>>();
   private present = false;
@@ -158,6 +199,8 @@ export class CamKitImpl implements CamKit {
   pxBody: PxBody | null = null;
   /** 最近一格的身體關鍵點（像素，model 模式；偵錯畫面用） */
   pxPose: PoseLandmarks | null = null;
+  /** 最近一格的手指關鍵點（像素，fingers: true；偵錯畫面用） */
+  pxFingers: { left: readonly PosePoint[] | null; right: readonly PosePoint[] | null } = { left: null, right: null };
   /** 最近一格的手（像素，偵錯畫面用） */
   pxHand: { x: number; y: number; active: boolean; shoulder: { x: number; y: number } | null } | null = null;
   private sampleTime = 0;
@@ -185,14 +228,19 @@ export class CamKitImpl implements CamKit {
     this.motion = new MotionTracker(th, () => this.rate);
     this.clap = new ClapDetector(th);
     this.handTracker = new HandTracker(th);
+    this.head = new HeadGesture(th);
+    this.steerTracker = new SteerTracker(th);
+    this.punch = new PunchDetector(th);
+    this.fingerTrackers = { left: new FingerTracker(th), right: new FingerTracker(th) };
     this.syncSampleButtons();
   }
 
   /** 範例影片的虛擬按鈕：來源是範例影片時加上（鏡像時左右對調），別的來源時拿掉 */
   private syncSampleButtons(): void {
-    for (const { def } of SAMPLE_BUTTONS) this.removeButton(def.id);
-    if (this.sourceSpec !== 'sample' || this.options.sampleButtons === false) return;
-    for (const { def } of SAMPLE_BUTTONS) {
+    for (const clip of [SAMPLE_BASIC, SAMPLE_GESTURES]) for (const { def } of clip.buttons) this.removeButton(def.id);
+    const clip = this.specClip;
+    if (!clip || this.options.sampleButtons === false) return;
+    for (const { def } of clip.buttons) {
       const flip = this.mirror && def.x !== undefined;
       this.addButton({ ...def, x: flip ? 1 - (def.x ?? 0) : def.x, enabled: false });
     }
@@ -200,15 +248,34 @@ export class CamKitImpl implements CamKit {
 
   /** 範例影片的按鈕只在影片用到的那一段啟用 */
   private showSampleButtons(): void {
-    if (!this.source?.isSample) return;
-    for (const sb of SAMPLE_BUTTONS) {
+    const clip = this.source?.clip;
+    if (!clip) return;
+    for (const sb of clip.buttons) {
       const b = this.buttonMap.get(sb.def.id);
-      const on = sampleButtonShown(sb, this.sampleTime);
+      const on = sampleButtonShown(sb, this.sampleTime, clip);
       if (b && b.def.enabled !== on) b.set({ enabled: on });
     }
   }
 
+  /** 來源是範例影片時是哪一支 */
+  private get specClip(): SampleClip | null {
+    const s = this.sourceSpec;
+    return s === 'sample' || s === 'sampleGestures' ? sampleClip(s) : null;
+  }
+
   // ───────── 狀態 ─────────
+
+  get steer(): number {
+    return this.steerTracker.steer;
+  }
+
+  get steering(): boolean {
+    return this.steerTracker.steering;
+  }
+
+  get fingers(): { left: CamFingers; right: CamFingers } {
+    return { left: this.fingerTrackers.left.state, right: this.fingerTrackers.right.state };
+  }
 
   get detector(): CamDetector {
     return this.detectorKind;
@@ -303,6 +370,29 @@ export class CamKitImpl implements CamKit {
         return;
       }
     }
+    // fingers: true、真的影像：第一次要載入手部模型（範例影片用腳本的手指）
+    if (this.options.fingers && !source.isSample && !this.handModel) {
+      this.loadingHands = true;
+      this.updatePrompt();
+      try {
+        const { createHandModel } = await import('./mediapipe');
+        const model = await createHandModel();
+        if (this.disposed) model.close();
+        else this.handModel = model;
+      } catch (err) {
+        this.loadingHands = false;
+        if (gen !== this.generation) return;
+        source.stop();
+        this.error = `手部偵測模型載入失敗（${(err as Error)?.message ?? err}），請檢查網路後重試，或不要用 fingers`;
+        this.setStatus('error');
+        return;
+      }
+      this.loadingHands = false;
+      if (gen !== this.generation) {
+        source.stop();
+        return;
+      }
+    }
     this.source = source;
     this.sampleTime = 0;
     this.acc = Number.POSITIVE_INFINITY; // 下一幀馬上處理
@@ -364,7 +454,7 @@ export class CamKitImpl implements CamKit {
   /** 學背景前倒數幾秒：learnDelay；沒設定時攝影機 3 秒、範例影片 0；model 模式不學背景，不倒數 */
   private learnDelay(): number {
     if (this.isModel) return 0;
-    return this.options.learnDelay ?? (this.sourceSpec === 'sample' ? 0 : 3);
+    return this.options.learnDelay ?? (this.specClip ? 0 : 3);
   }
 
   recalibrate(): void {
@@ -566,8 +656,10 @@ export class CamKitImpl implements CamKit {
       this.baseline = null;
       this.setPose(this.filter.force('none'));
       this.lean = 0;
+      this.depth = 0;
       this.motion.reset();
       this.clap.reset();
+      this.head.reset();
       this.refreshAnchors();
       this.emit('leave', {});
     }
@@ -587,29 +679,57 @@ export class CamKitImpl implements CamKit {
     // 姿勢
     const base = this.upper.base;
     if (base && r.body) {
-      const change = this.filter.push(
-        classifyPose(r.body, base, th, this.mirror),
-        this.options.holdTime ?? HOLD_TIME,
-        dt,
-      );
+      // model：先看只有關鍵點分得出來的姿勢（交叉、拉弓、摸頭、摸肩），其他用剪影
+      const now =
+        (this.isModel ? modelPose(pose, W, H, this.mirror) : null) ?? classifyPose(r.body, base, th, this.mirror);
+      const change = this.filter.push(now, this.options.holdTime ?? HOLD_TIME, dt);
       this.setPose(change);
       this.lean = leanAmount(r.body.hx, base, this.mirror);
+      this.depth = depthAmount(r.body.headW, base);
     }
 
     // 揮手、滑動（辨識中才算：坐進來、離開時整個身體在動）
-    if (this.status === 'tracking') {
+    if (this.status === 'tracking' && base) {
       const m = v.motion && this.motion.areaOk(v.motion.area, W, H) ? v.motion : null;
-      const g = this.motion.push(now, m, W, H);
-      if (g) {
-        this.emit('gesture', { gesture: g.gesture, x: g.x / W, y: g.y / H });
-        this.devicePulse(g.gesture);
+      const moving = !!v.motion && v.motion.area > th.handMinArea * W * H;
+      const wh = this.wheelHands;
+      const seenHands = [wh.left, wh.right].filter((h) => h.found);
+      // 握著方向盤時兩手一起轉，不算滑動、揮手
+      if (this.steerTracker.steering) this.motion.reset();
+      else {
+        const g = this.motion.push(
+          now,
+          m,
+          W,
+          H,
+          { top: base.top, S: base.w, hx: r.body?.hx },
+          moving,
+          seenHands,
+          v.motion,
+        );
+        if (g) this.gesture(g, W, H);
       }
-    } else this.motion.reset();
+      // 點頭、搖頭
+      const h = r.body ? this.head.push(now, r.body.top, r.body.headCx, base.w) : null;
+      if (h) this.gesture({ gesture: h, x: r.body!.hx, y: r.body!.top }, W, H);
+      // 出拳（要手腕的前後：只有 model）
+      if (this.isModel) {
+        const wd = wristDepth(pose, W, H, this.mirror);
+        const p = this.punch.push(now, wd, wd.sW);
+        if (p) this.gesture({ gesture: 'punch', x: p.x, y: p.y }, W, H, p.hand);
+      }
+    } else {
+      this.motion.reset();
+      this.head.reset();
+      this.punch.reset();
+    }
 
     // 手的游標、左右手、拍手
     if (r.found && this.isModel) {
       const sides = this.modelHands(pose, W, H);
       this.stepClap(now, sides.left, sides.right, []);
+      const px = (h: CamHand) => ({ found: h.found, x: h.x * W, y: h.y * H });
+      this.wheelHands = { left: px(this.hands.left), right: px(this.hands.right) };
     } else if (r.found) {
       const h = this.handTracker.update(v.skin, W, H, r.body ? { x: r.body.hx, y: r.body.top } : undefined);
       this.pxHand = h.found ? { x: h.x, y: h.y, active: h.active, shoulder: h.shoulder } : null;
@@ -628,6 +748,9 @@ export class CamKitImpl implements CamKit {
         right,
         v.skin.map((b) => b.r),
       );
+      // 方向盤：每一側膚色最上面的點（手在胸前時，離肩膀最遠的點是手肘）
+      const top = (s: SideHand) => (s.top ? { found: true, ...s.top } : { found: false, x: 0, y: 0 });
+      this.wheelHands = this.mirror ? { left: top(left), right: top(right) } : { left: top(right), right: top(left) };
     } else if (!this.present) {
       this.handTracker.reset();
       this.pxHand = null;
@@ -635,11 +758,98 @@ export class CamKitImpl implements CamKit {
       this.hands = { left: lostHand(this.hands.left), right: lostHand(this.hands.right) };
     }
 
+    // 雙手方向盤（辨識中才算）
+    if (this.status === 'tracking' && base && r.found) {
+      const { left, right } = this.wheelHands;
+      // model：手要在肩膀前面（摸肩膀時兩手也在胸前兩側）
+      const wd = this.isModel ? wristDepth(pose, W, H, this.mirror) : null;
+      const front = (p: { z: number; sz: number } | null) => !!p && p.z < p.sz - 0.4 * (wd?.sW ?? 0);
+      const inFront = !wd || (front(wd.left) && front(wd.right));
+      this.steerTracker.push(left, right, this.mirror, base.top, r.body?.hx ?? base.hx, base.w, dt, inFront);
+    } else this.steerTracker.reset();
+
+    // 手指（fingers: true）
+    this.pinchesNow = [];
+    if (this.options.fingers) this.stepFingers(source, pose, W, H, dt);
+
     this.stepButtons(now, true);
     this.updatePrompt();
   }
 
   // ───────── 內部 ─────────
+
+  /** 一次性的動作：事件與 'Cam:<動作>' */
+  private gesture(g: MotionGesture, W: number, H: number, hand?: 'left' | 'right'): void {
+    this.emit('gesture', {
+      gesture: g.gesture,
+      x: g.x / W,
+      y: g.y / H,
+      ...(hand ? { hand } : {}),
+      ...(g.direction ? { direction: g.direction } : {}),
+    });
+    this.devicePulse(g.gesture);
+  }
+
+  /** 手指：範例影片用腳本，其他用手部模型；左右手的手形、捏 */
+  private stepFingers(source: FrameSource, pose: PoseLandmarks | null, W: number, H: number, dt: number): void {
+    let left: readonly PosePoint[] | null = null;
+    let right: readonly PosePoint[] | null = null;
+    if (this.present) {
+      if (source.clip) ({ left, right } = sampleHands(this.sampleTime, W, H, this.mirror, source.clip));
+      else if (this.handModel && this.frame) {
+        const found = this.handModel.detect(this.frame.data as Uint8Array, W, H, this.engineTime * 1000);
+        ({ left, right } = this.assignHands(found, pose, W, H));
+      }
+    }
+    this.pxFingers = { left, right };
+    const held = new Set<string>();
+    for (const side of ['left', 'right'] as const) {
+      const r = this.fingerTrackers[side].push(side === 'left' ? left : right, W, H, dt);
+      const f = this.fingerTrackers[side].state;
+      if (r.shape) this.emit('handShape', { hand: side, shape: r.shape[0], previous: r.shape[1] });
+      if (r.pinched) {
+        this.pinchesNow.push({ x: f.pinchX, y: f.pinchY });
+        this.emit('gesture', { gesture: 'pinch', x: f.pinchX, y: f.pinchY, hand: side });
+        this.devicePulse('pinch');
+      }
+      if (f.shape !== 'none' && f.shape !== 'other') held.add(`hand:${f.shape}`);
+    }
+    // 'Cam:hand:<手形>'：任何一隻手是這個手形時按著
+    for (const id of this.heldShapes) if (!held.has(id)) this.device?.release(id);
+    for (const id of held) if (!this.heldShapes.has(id)) this.device?.press(id);
+    this.heldShapes = held;
+  }
+
+  /**
+   * 手部模型找到的手 → 玩家的左右手：有身體關鍵點時找最近的手腕；沒有時用模型的標籤
+   * （模型假設畫面是鏡像的：鏡像時標籤就是玩家的左右，沒有鏡像時相反）
+   */
+  private assignHands(
+    found: readonly { landmarks: PosePoint[]; label: 'Left' | 'Right' }[],
+    pose: PoseLandmarks | null,
+    W: number,
+    H: number,
+  ): { left: PosePoint[] | null; right: PosePoint[] | null } {
+    const out: { left: PosePoint[] | null; right: PosePoint[] | null } = { left: null, right: null };
+    const wrists = wristDepth(pose, W, H, this.mirror);
+    for (const h of found) {
+      const w = h.landmarks[0];
+      let side: 'left' | 'right';
+      if (wrists.left || wrists.right) {
+        const d = (p: { x: number; y: number } | null) => (p ? Math.hypot(p.x - w.x, p.y - w.y) : Infinity);
+        side = d(wrists.left) <= d(wrists.right) ? 'left' : 'right';
+      } else {
+        const byLabel = h.label === 'Left' ? 'left' : 'right';
+        side = this.mirror ? byLabel : byLabel === 'left' ? 'right' : 'left';
+      }
+      if (!out[side]) out[side] = h.landmarks;
+      else {
+        const other = side === 'left' ? 'right' : 'left';
+        if (!out[other]) out[other] = h.landmarks;
+      }
+    }
+    return out;
+  }
 
   /** 拍手（辨識中才算）：兩隻手分開後很快合在一起；left、right 是畫面左右的手（像素） */
   private stepClap(
@@ -653,7 +863,7 @@ export class CamKitImpl implements CamKit {
       this.clap.reset();
       return;
     }
-    const c = this.clap.push(now, { left, right, skin, S: base.w, H: this.H });
+    const c = this.clap.push(now, { left, right, skin, S: base.w, H: this.H, head: { top: base.top, hx: base.hx } });
     if (c) {
       this.emit('gesture', { gesture: 'clap', x: c.x / this.W, y: c.y / this.H });
       this.devicePulse('clap');
@@ -684,14 +894,14 @@ export class CamKitImpl implements CamKit {
     if (source.isSample) {
       const cv = this.cv;
       const m = (this.sampleMats ??= { person: new cv.Mat(), gray: new cv.Mat(), small: new cv.Mat() });
-      renderSamplePerson(cv, m.person, this.sampleTime);
+      renderSamplePerson(cv, m.person, this.sampleTime, source.clip);
       cv.cvtColor(m.person, m.gray, cv.COLOR_RGBA2GRAY);
       cv.resize(m.gray, m.small, new cv.Size(W, H), 0, 0, cv.INTER_NEAREST);
       if (this.mirror) {
         cv.flip(m.small, m.gray, 1);
         cv.threshold(m.gray, m.small, 0, 255, cv.THRESH_BINARY);
       } else cv.threshold(m.small, m.small, 0, 255, cv.THRESH_BINARY);
-      const landmarks = sampleLandmarks(this.sampleTime, W, H, this.mirror);
+      const landmarks = sampleLandmarks(this.sampleTime, W, H, this.mirror, source.clip);
       return { landmarks: landmarks.some((p) => p.v > 0) ? landmarks : null, mask: m.small.data as Uint8Array };
     }
     if (!this.model || !this.frame) return { landmarks: null, mask: null };
@@ -723,7 +933,7 @@ export class CamKitImpl implements CamKit {
       const shape = measuring && vision ? b.shape(this.W, this.H) : null;
       let input = null;
       if (shape && vision) {
-        const m = b.trigger === 'dwell' ? { overlap: 0, change: 0 } : vision.measure(shape);
+        const m = b.trigger === 'dwell' || b.trigger === 'pinch' ? { overlap: 0, change: 0 } : vision.measure(shape);
         const h = this.hand;
         // 停留：游標、左手、右手，任何一隻舉起來的手在按鈕裡就算（畫面左邊的按鈕也按得到）
         let inside = false;
@@ -740,7 +950,21 @@ export class CamKitImpl implements CamKit {
               inside = true;
           }
         }
-        input = { ...m, cursorInside: inside };
+        // 捏：手指捏的位置在按鈕裡
+        let pinched = false;
+        if (b.trigger === 'pinch') {
+          const hit = (x: number, y: number) => {
+            const px = x * this.W;
+            const py = y * this.H;
+            return shape.kind === 'circle'
+              ? Math.hypot(px - shape.cx, py - shape.cy) < shape.r
+              : Math.abs(px - shape.cx) < shape.w / 2 && Math.abs(py - shape.cy) < shape.h / 2;
+          };
+          for (const f of [this.fingerTrackers.left.state, this.fingerTrackers.right.state])
+            if (f.found && hit(f.pinchX, f.pinchY)) inside = true;
+          pinched = this.pinchesNow.some((p) => hit(p.x, p.y));
+        }
+        input = { ...m, cursorInside: inside, pinched };
       }
       if (b.step(now, input)) {
         this.emit('button', { id: b.id, button: b, trigger: b.trigger });
@@ -751,8 +975,8 @@ export class CamKitImpl implements CamKit {
 
   /** 一次性的按鍵：這一幀按下又放開（wasPressed 成立一幀） */
   private devicePulse(id: string): void {
-    // duck 手勢就是進入 duck 姿勢的那一刻，'Cam:duck' 已經由姿勢按下
-    if (id === 'duck') return;
+    // duck、舉手的手勢就是進入姿勢的那一刻，'Cam:duck'、'Cam:raiseLeft'… 已經由姿勢按下
+    if (POSE_MOMENTS.has(id)) return;
     this.device?.press(id);
     this.device?.release(id);
   }
@@ -764,6 +988,20 @@ export class CamKitImpl implements CamKit {
     if (pose !== 'none') this.device?.press(pose);
     this.emit('pose', { pose, previous });
     if (pose === 'duck' && previous === 'neutral') this.emit('gesture', { gesture: 'duck', x: this.body?.headX });
+    // 舉手的那一刻：從沒舉手變成舉手（張開雙臂放下來經過舉手不算）；舉了一隻再舉另一隻是 raiseBoth
+    const raised = (p: CamPose) => p === 'raiseLeft' || p === 'raiseRight' || p === 'raiseBoth' || p === 'armsOpen';
+    if (
+      (pose === 'raiseBoth' && previous !== 'raiseBoth' && previous !== 'armsOpen') ||
+      (raised(pose) && pose !== 'armsOpen' && pose !== 'raiseBoth' && !raised(previous))
+    ) {
+      const sides = this.body?.sideTop;
+      const x = pose === 'raiseBoth' ? this.body?.headX : this.hands[pose === 'raiseLeft' ? 'left' : 'right'].x;
+      this.emit('gesture', {
+        gesture: pose as CamGesture,
+        x,
+        y: sides ? Math.min(sides.left, sides.right) : undefined,
+      });
+    }
   }
 
   private setStatus(status: CamStatus): void {
@@ -787,6 +1025,7 @@ export class CamKitImpl implements CamKit {
             countdown: this.countdown,
             autoRelearn: this.options.autoRelearn !== false,
             loadingModel: this.loadingModel,
+            loadingHands: this.loadingHands,
           });
     if (p !== this.prompt) {
       this.prompt = p;
@@ -810,6 +1049,14 @@ export class CamKitImpl implements CamKit {
     this.pxHand = null;
     this.pxPose = null;
     this.lean = 0;
+    this.depth = 0;
+    this.head.reset();
+    this.steerTracker.reset();
+    this.punch.reset();
+    for (const f of [this.fingerTrackers.left, this.fingerTrackers.right]) f.reset();
+    this.pxFingers = { left: null, right: null };
+    for (const id of this.heldShapes) this.device?.release(id);
+    this.heldShapes.clear();
     this.lightChanged = false;
     this.lightWatch.reset();
     this.hand = { found: false, active: false, x: 0.5, y: 0.5, source: 'skin' };
@@ -842,6 +1089,8 @@ export class CamKitImpl implements CamKit {
     this.listeners.clear();
     this.model?.close();
     this.model = null;
+    this.handModel?.close();
+    this.handModel = null;
     this.disposed = true;
   }
 }

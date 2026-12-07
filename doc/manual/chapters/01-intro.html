@@ -53,12 +53,13 @@
   <tbody>
     <tr><td>OpenBone 骨骼動畫（<code>@engine/openbone</code>）</td><td>播放 <code>.obonb</code>／<code>.obon</code>、<code>&lt;UIOpenBone&gt;</code>、<code>/obone-viewer</code></td><td>引擎自己的程式，和引擎一樣是 MIT</td><td>不用另外處理。<code>.obonb</code> 檔裡的圖片、音效、動作屬於製作者，依各自的授權使用</td></tr>
     <tr><td>opencv.js（<code>@techstark/opencv-js</code> 4.10.0，OpenCV 4.10）</td><td><code>@engine/packages/opencv</code>、<code>@engine/packages/camkit</code></td><td>Apache License 2.0</td><td>附上授權條文（<code>node_modules/@techstark/opencv-js/LICENSE</code>）</td></tr>
-    <tr><td>MediaPipe Tasks Vision（<code>@mediapipe/tasks-vision</code> 1.3.0，含 WASM 執行環境）</td><td>CamKit 的 <code>detector: 'model'</code></td><td>Apache License 2.0</td><td>附上 <code>node_modules/@mediapipe/tasks-vision/</code> 的 <code>LICENSE</code> 與 <code>NOTICE</code>（NOTICE 列出它內含的其他程式庫，例如 Abseil）</td></tr>
+    <tr><td>MediaPipe Tasks Vision（<code>@mediapipe/tasks-vision</code> 1.3.0，含 WASM 執行環境）</td><td>CamKit 的 <code>detector: 'model'</code>、<code>fingers: true</code></td><td>Apache License 2.0</td><td>附上 <code>node_modules/@mediapipe/tasks-vision/</code> 的 <code>LICENSE</code> 與 <code>NOTICE</code>（NOTICE 列出它內含的其他程式庫，例如 Abseil）</td></tr>
     <tr><td>MediaPipe 姿勢模型（<code>pose_landmarker_lite.task</code>，BlazePose GHUM 3D）</td><td>同上，跟著專案發布</td><td>Apache License 2.0（見 <a href="https://storage.googleapis.com/mediapipe-assets/Model%20Card%20BlazePose%20GHUM%203D.pdf" target="_blank" rel="noopener">模型說明（model card）</a>）</td><td>模型說明把監視、辨識身分列為不適用的用途</td></tr>
+    <tr><td>MediaPipe 手部模型（<code>hand_landmarker.task</code>，Hand Tracking Full）</td><td>CamKit 的 <code>fingers: true</code>，跟著專案發布</td><td>Apache License 2.0（見 <a href="https://storage.googleapis.com/mediapipe-assets/Model%20Card%20Hand%20Tracking%20(Lite_Full)%20with%20Fairness%20Oct%202021.pdf" target="_blank" rel="noopener">模型說明（model card）</a>）</td><td>模型說明把監視、辨識身分列為不適用的用途</td></tr>
   </tbody>
 </table>
 <p>Apache License 2.0 也可以免費用在商業遊戲，條件是散布時附上授權條文與 NOTICE、標出自己修改過的檔案（引擎沒有修改這兩個程式庫）。打包後的遊戲裡有 opencv.js 或 MediaPipe 時，把上面的檔案放進遊戲的「授權」或「關於」頁面、或和遊戲一起發布。</p>
-<p><b>MediaPipe 的使用統計</b>：MediaPipe 處理影像都在玩家的電腦上，影像不會送出去；但依它的 <code>NOTICE</code>，它會把效能與使用情形的統計傳給 Google（1.3.0 版每 60 秒一次，送到 <code>odml.pa.googleapis.com</code>，沒有可以關掉的選項）。只有 CamKit 用 <code>detector: 'model'</code> 時才會載入 MediaPipe；用到時請在遊戲的隱私權說明告知玩家，必要時取得同意。classic 模式與 opencv 套件不會傳任何資料。</p>
+<p><b>MediaPipe 的使用統計</b>：MediaPipe 處理影像都在玩家的電腦上，影像不會送出去；但依它的 <code>NOTICE</code>，它會把效能與使用情形的統計傳給 Google（1.3.0 版每 60 秒一次，送到 <code>odml.pa.googleapis.com</code>，沒有可以關掉的選項）。只有 CamKit 用 <code>detector: 'model'</code> 或 <code>fingers: true</code> 時才會載入 MediaPipe；用到時請在遊戲的隱私權說明告知玩家，必要時取得同意。classic 模式（沒有開手指）與 opencv 套件不會傳任何資料。</p>
 
 <h2>章節導覽</h2>
 <div class="cards">
