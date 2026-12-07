@@ -3,7 +3,7 @@
  * Mat 全部預先配置、每格重複使用，delete() 時全部釋放。
  *
  *   亮度補償：背景區域（不是人的地方）現在的平均亮度 → 學到的亮度，整個畫面乘上倍率（自動曝光沒鎖住時）
- *   剪影：MOG2 背景相減（學 learnFrames 格後只用來比較）、去陰影、開運算、閉運算
+ *   剪影：MOG2 背景相減（學 learnTime 秒後只用來比較）、去陰影、開運算、閉運算
  *   detector: 'model' 時剪影是外面給的人像遮罩（MediaPipe），不學背景、不補償、不更新背景
  *   選擇性更新背景：每 UPDATE_EVERY 格，把人的位置（放大一圈）換成背景，其他地方慢慢學（光線慢慢變也跟得上，人不會被學進去）
  *   最大區塊：外框、只有它的遮罩（給 upperBody.ts 讀像素）
@@ -16,6 +16,7 @@ import type { PxShape } from './buttons';
 import type { SkinBlob } from './hand';
 import type { MotionSample } from './motion';
 import { gridGain } from './lighting';
+import { Streak } from './streak';
 import type { CamKitThresholds } from './types';
 import type { PxBox } from './upperBody';
 
@@ -42,6 +43,8 @@ export interface VisionFrame {
 /** 亮度補償的格子（16×12） */
 const GRID_W = 16;
 const GRID_H = 12;
+/** 學背景至少要幾格（背景模型是統計出來的，處理次數很低時也要有足夠的樣本） */
+const MIN_LEARN_FRAMES = 20;
 /** 每幾格更新一次背景（更新要多跑一次背景相減） */
 const UPDATE_EVERY = 10;
 /** 背景區域少於畫面的這個比例時不補償亮度、不更新背景（大概是光線大變化，交給重新學背景） */
@@ -105,6 +108,10 @@ export class Vision {
   private readonly gridRef: Mat;
   private readonly gridBg: Mat;
   private gain = 1;
+  /** 學背景：學了多久、學完了沒、最近一格是不是學背景的格 */
+  private readonly learned = new Streak();
+  private learnDone: boolean;
+  private lastLearning: boolean;
   private hasPrev = false;
   private hasBody = false;
   private deleted = false;
@@ -115,14 +122,16 @@ export class Vision {
    * @param cv opencv.js
    * @param W 處理的寬
    * @param H 處理的高
-   * @param learnFrames 學背景的格數
+   * @param learnTime 學背景幾秒（至少 MIN_LEARN_FRAMES 格）；0：不學（剪影由外面給）
    */
   constructor(
     private readonly cv: CV,
     W: number,
     H: number,
-    private readonly learnFrames: number,
+    private readonly learnTime: number,
   ) {
+    this.learnDone = learnTime <= 0;
+    this.lastLearning = !this.learnDone;
     this.W = W;
     this.H = H;
     const s = W / 480;
@@ -169,9 +178,9 @@ export class Vision {
     return this.gain;
   }
 
-  /** 還在學背景 */
+  /** 還在學背景（最近一格是學背景的格） */
   get learning(): boolean {
-    return this.frames <= this.learnFrames;
+    return this.lastLearning;
   }
 
   /** 已經處理的格數 */
@@ -201,7 +210,8 @@ export class Vision {
     const cv = this.cv;
     const { W, H } = this;
     const external = opts.silhouette;
-    const learnNow = !external && this.frames < this.learnFrames;
+    const learnNow = !external && !this.learnDone;
+    this.lastLearning = learnNow;
     cv.cvtColor(src, this.rgb, cv.COLOR_RGBA2RGB);
     cv.cvtColor(src, this.gray, cv.COLOR_RGBA2GRAY);
     cv.GaussianBlur(this.gray, this.gray, new cv.Size(this.blur, this.blur), 0);
@@ -232,11 +242,15 @@ export class Vision {
     } else {
       if (gain !== 1) this.rgb.convertTo(this.input, -1, gain, 0);
       else this.rgb.copyTo(this.input);
-      // 1. 剪影：前 learnFrames 格學背景，之後只比較（坐著不動是常態，人不能被學進背景）
+      // 1. 剪影：前 learnTime 秒學背景，之後只比較（坐著不動是常態，人不能被學進背景）
       this.fgbg.apply(this.input, this.fg, learnNow ? -1 : 0);
       cv.threshold(this.fg, this.fg, 200, 255, cv.THRESH_BINARY); // 去掉陰影（127）
     }
     this.frames++;
+    if (learnNow) {
+      this.learned.push(true, opts.frameTime ?? 1 / 30);
+      if (this.learned.reached(this.learnTime, MIN_LEARN_FRAMES)) this.learnDone = true;
+    }
     cv.morphologyEx(this.fg, this.raw, cv.MORPH_OPEN, this.k3); // 去雜點
     this.closeDisk(this.raw, this.sil); // 補破洞
 
@@ -269,7 +283,7 @@ export class Vision {
     this.hasPrev = true;
 
     const empty: VisionFrame = {
-      learning: this.learning,
+      learning: learnNow,
       silArea: 0,
       body: null,
       box: null,
@@ -278,7 +292,7 @@ export class Vision {
       skin: [],
       gain,
     };
-    if (this.learning) {
+    if (learnNow) {
       this.hasBody = false;
       return empty;
     }

@@ -8,7 +8,7 @@
 /** 狀態：idle（還沒開始）→ starting（開攝影機）→ learning（學背景，請離開座位）→ waiting（沒有坐著的人）→ calibrating（請坐好不動）→ tracking（辨識中）；error：出錯了（看 error） */
 export type CamStatus = 'idle' | 'starting' | 'learning' | 'waiting' | 'calibrating' | 'tracking' | 'error';
 
-/** 持續的姿勢（連續 hold 格才確認）。左右以玩家自己為準（鏡像時玩家的右手在畫面右邊） */
+/** 持續的姿勢（連續 holdTime 秒才確認）。左右以玩家自己為準（鏡像時玩家的右手在畫面右邊） */
 export type CamPose =
   | 'none'
   | 'neutral'
@@ -100,12 +100,12 @@ export interface CamKitThresholds {
   headSide: number;
   /** 找頭頂的範圍（左右各幾個 S），預設 0.12 */
   headCore: number;
-  /** 一格內頭頂往上跳超過幾個 S 就當成手（沿用上一格的頭頂），預設 0.12 */
+  /** 一格內頭頂往上跳超過幾個 S 就當成手（沿用上一格的頭頂），預設 0.12（每秒 30 格時；處理次數少時依兩格的間隔放大） */
   headJump: number;
-  /** 坐好不動幾格後校正，預設 15 */
-  calibrateFrames: number;
-  /** 連續幾格看不到人算離開（清掉基準），預設 15 */
-  leaveFrames: number;
+  /** 坐好不動幾秒後校正，預設 0.5（至少 5 格） */
+  calibrateTime: number;
+  /** 連續幾秒看不到人算離開（清掉基準），預設 0.5（至少 3 格） */
+  leaveTime: number;
   /** 滑動：0.5 秒內水平移動超過畫面寬的比例，預設 0.18 */
   swipeDistance: number;
   /** 滑動：垂直移動不超過畫面高的比例，預設 0.08 */
@@ -188,17 +188,17 @@ export interface CamKitOptions {
   mirror?: boolean;
   /** 處理用的解析度（寬，像素），預設 480：越小越快，門檻都是比例 */
   processWidth?: number;
-  /** 每秒處理幾次，預設 30；15 以上時結果幾乎一樣（學背景、校正、姿勢確認用格數計算，太低時要等比較久） */
+  /** 每秒處理幾次，預設 30；只影響效能與辨識的細緻程度，各種時間（學背景、校正、姿勢確認、停留…）都用秒數計算 */
   rate?: number;
-  /** 學習背景的格數，預設 40（約 1.3 秒，這段時間座位要是空的） */
-  learnFrames?: number;
+  /** 學習背景幾秒，預設 1.3（至少 20 格；這段時間座位要是空的） */
+  learnTime?: number;
   /**
    * 開始學背景前倒數幾秒，讓玩家離開座位（開始時、relearn() 時）。預設：攝影機 3 秒；範例影片 0（影片開頭本來就是空位）。
    * 倒數時不處理畫面，提示是「請離開座位，3 秒後開始學背景」
    */
   learnDelay?: number;
-  /** 姿勢要連續幾格才確認，預設 6 */
-  hold?: number;
+  /** 姿勢要連續幾秒才確認，預設 0.2（至少 2 格） */
+  holdTime?: number;
   /** 各種門檻（只寫要改的） */
   thresholds?: Partial<CamKitThresholds>;
   /** 內建的提示（請離開座位、請坐好不動…，由 <UICamView> 顯示），預設 true */

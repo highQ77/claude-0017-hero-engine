@@ -25,6 +25,7 @@ import { ClapDetector } from '../src/packages/camkit/clap';
 import { HandTracker, type SkinBlob } from '../src/packages/camkit/hand';
 import { MotionTracker, type MotionSample } from '../src/packages/camkit/motion';
 import { poseHands } from '../src/packages/camkit/pose';
+import { Streak } from '../src/packages/camkit/streak';
 import { brightnessGain, exposureConstraints, LightWatch } from '../src/packages/camkit/lighting';
 import { Vision } from '../src/packages/camkit/vision';
 import { DEFAULT_THRESHOLDS } from '../src/packages/camkit/defaults';
@@ -132,7 +133,7 @@ describe('半身（upperBody）', () => {
     expect(topIn(mask, 200, 150, 0, 5)).toBe(150);
   });
 
-  test('坐好不動 calibrateFrames 格後校正：記下頭頂、頭的位置、肩寬', () => {
+  test('坐好不動 calibrateTime 秒後校正（每秒 30 格時 15 格）：記下頭頂、頭的位置、肩寬', () => {
     const ub = new UpperBody(th());
     const { mask, box } = silhouette(200, 150);
     let r = ub.update(mask, 200, 150, box);
@@ -141,7 +142,7 @@ describe('半身（upperBody）', () => {
       r = ub.update(mask, 200, 150, box);
       n++;
     }
-    expect(n).toBe(CAM_DEFAULT_THRESHOLDS.calibrateFrames + 1);
+    expect(n).toBe(CAM_DEFAULT_THRESHOLDS.calibrateTime * 30 + 1);
     expect(r.base!.top).toBe(30);
     expect(r.base!.hx).toBeCloseTo(100, 0);
     expect(r.base!.w).toBe(box.width);
@@ -175,13 +176,14 @@ describe('半身（upperBody）', () => {
     expect(r.body!.top).toBe(30);
   });
 
-  test('人離開 leaveFrames 格後清掉基準（left），換人要重新校正', () => {
+  test('人離開超過 leaveTime 秒（每秒 30 格時 15 格）後清掉基準（left），換人要重新校正', () => {
     const ub = new UpperBody(th());
     const { mask, box } = silhouette(200, 150);
     for (let i = 0; i < 20; i++) ub.update(mask, 200, 150, box);
     expect(ub.base).not.toBeNull();
     let left = 0;
-    for (let i = 0; i < CAM_DEFAULT_THRESHOLDS.leaveFrames; i++) left += ub.update(null, 200, 150, null).left ? 1 : 0;
+    for (let i = 0; i < CAM_DEFAULT_THRESHOLDS.leaveTime * 30; i++)
+      left += ub.update(null, 200, 150, null).left ? 1 : 0;
     expect(ub.base).not.toBeNull(); // 短暫看不到不算離開
     const r = ub.update(null, 200, 150, null);
     expect([left, r.left, ub.base]).toEqual([0, true, null]);
@@ -242,15 +244,64 @@ describe('姿勢（posture）', () => {
     expect(leanAmount(280, base, false)).toBeCloseTo(-0.5);
   });
 
-  test('PoseFilter：連續 hold 格才確認，換姿勢時傳回 [新, 舊]', () => {
+  test('PoseFilter：連續 holdTime 秒才確認，換姿勢時傳回 [新, 舊]', () => {
     const f = new PoseFilter();
     const seen: unknown[] = [];
     for (const p of ['neutral', 'neutral', 'duck', 'neutral', 'neutral', 'neutral'] as CamPose[])
-      seen.push(f.push(p, 3));
+      seen.push(f.push(p, 0.1, 1 / 30));
     expect(seen).toEqual([null, null, null, null, null, ['neutral', 'none']]);
     expect(f.confirmed).toBe('neutral');
     expect(f.force('none')).toEqual(['none', 'neutral']);
     expect(f.force('none')).toBeNull();
+  });
+});
+
+describe('用秒數計算（處理次數不同，時間一樣）', () => {
+  test('Streak：累加每一格代表的時間，要夠久也要夠多格；不成立時從頭算', () => {
+    const k = new Streak();
+    for (let i = 0; i < 2; i++) k.push(true, 0.25);
+    expect([k.seconds, k.frames, k.reached(0.5, 2), k.reached(0.5, 3)]).toEqual([0.5, 2, true, false]);
+    k.push(false, 0.25);
+    expect([k.seconds, k.frames, k.reached(0, 1)]).toEqual([0, 0, false]);
+    // 浮點數誤差：6 × (1/30) 也算 0.2 秒
+    for (let i = 0; i < 6; i++) k.push(true, 1 / 30);
+    expect(k.reached(0.2, 1)).toBe(true);
+  });
+
+  test('確認姿勢：每秒 10 格時 0.2 秒是 2 格；每秒 4 格時也至少要 2 格', () => {
+    const confirmAt = (dt: number) => {
+      const f = new PoseFilter();
+      for (let i = 1; i <= 10; i++) if (f.push('duck', 0.2, dt)) return i;
+      return -1;
+    };
+    expect([confirmAt(1 / 30), confirmAt(0.1), confirmAt(0.25)]).toEqual([6, 2, 2]);
+  });
+
+  test('校正、判定離開：每秒 10 格時 0.5 秒（校正 5 格、離開要超過 0.5 秒）', () => {
+    const ub = new UpperBody(th());
+    const { mask, box } = silhouette(200, 150);
+    let n = 0;
+    while (!ub.base && n < 30) {
+      ub.update(mask, 200, 150, box, 0.1);
+      n++;
+    }
+    expect(n).toBe(6); // 第一格沒有上一格可以比，之後 5 格 = 0.5 秒
+    const lefts: boolean[] = [];
+    for (let i = 0; i < 6; i++) lefts.push(ub.update(null, 200, 150, null, 0.1).left);
+    expect(lefts).toEqual([false, false, false, false, false, true]);
+  });
+
+  test('頭頂一格往上跳的門檻依兩格的間隔放大：每秒 10 格時低頭後抬起來，頭頂跟得上', () => {
+    const follow = (dt: number) => {
+      const ub = new UpperBody(th());
+      const still = silhouette(200, 150);
+      for (let i = 0; i < 30; i++) ub.update(still.mask, 200, 150, still.box, dt);
+      const low = silhouette(200, 150, { top: 50 }); // 低頭（肩寬 80，門檻每秒 30 格時 9.6、每秒 10 格時 28.8 像素）
+      ub.update(low.mask, 200, 150, low.box, dt);
+      return ub.update(still.mask, 200, 150, still.box, dt).body!.top; // 抬起來：一格往上 20 像素
+    };
+    expect(follow(0.1)).toBe(30);
+    expect(follow(1 / 30)).toBe(50); // 每秒 30 格時一格跳 20 像素太多，當成手（沿用上一格）
   });
 });
 
@@ -553,7 +604,7 @@ describe('光線（lighting）', () => {
       frames: { bright?: number; person?: boolean; spot?: number }[],
       opts: { compensate?: boolean } = {},
     ) => {
-      const v = new Vision(cv, W, H, 20);
+      const v = new Vision(cv, W, H, 20 / 30);
       let last = null as ReturnType<Vision['process']> | null;
       frames.forEach((f, i) => {
         const m = frame(i, f);
@@ -565,6 +616,21 @@ describe('光線（lighting）', () => {
       return { last: last!, gain };
     };
     const learn = Array.from({ length: 25 }, () => ({}));
+
+    test('學背景用秒數，但至少 20 格（樣本太少時背景模型不準）', () => {
+      const count = (learnTime: number, frameTime: number) => {
+        const v = new Vision(cv, W, H, learnTime);
+        let n = 0;
+        for (let i = 0; i < 60; i++) {
+          const m = frame(i);
+          if (v.process(m, DEFAULT_THRESHOLDS, false, { frameTime }).learning) n++;
+          m.delete();
+        }
+        v.delete();
+        return n;
+      };
+      expect([count(4 / 3, 1 / 30), count(4 / 3, 0.1), count(0.1, 1 / 30), count(0, 1 / 30)]).toEqual([40, 20, 20, 0]);
+    });
 
     test('整個畫面變亮（自動曝光、開燈）：補償後只剩人，沒補償時整個畫面都是剪影；變暗本來就當成影子', () => {
       const th = { ...DEFAULT_THRESHOLDS };
@@ -687,7 +753,60 @@ async function install(options: Parameters<typeof camkit.setup>[1], withUI = fal
   return { engine, ecs, plugins, cam, frames, input: inputPlugin.input };
 }
 
-describe('處理次數少時的手勢（範例影片整段）', () => {
+describe('處理次數少時（範例影片整段）', () => {
+  test('每秒 15、10 次：狀態、姿勢、手勢、按鈕和每秒 30 次一樣', async () => {
+    for (const rate of [15, 10]) {
+      const { cam, frames, plugins } = await install({ source: 'sample', rate });
+      const poses: string[] = [];
+      const gestures: string[] = [];
+      const buttons: string[] = [];
+      let calibratedAt = -1;
+      cam.on('pose', (e) => poses.push(e.pose));
+      cam.on('gesture', (e) => gestures.push(e.gesture));
+      cam.on('button', (e) => buttons.includes(e.id) || buttons.push(e.id));
+      cam.on('calibrated', () => (calibratedAt = cam.time));
+      frames(33 * 30);
+      const at = `rate ${rate}`;
+      expect(calibratedAt, at).toBeGreaterThan(2.5);
+      expect(calibratedAt, at).toBeLessThan(3.2);
+      expect(poses, at).toEqual([
+        'neutral',
+        'raiseLeft',
+        'raiseBoth',
+        'neutral',
+        'leanLeft',
+        'neutral',
+        'leanRight',
+        'neutral',
+        'duck',
+        'neutral',
+        'armsOpen',
+        'raiseLeft',
+        'neutral',
+        'raiseRight',
+        'neutral',
+        'raiseLeft',
+        'neutral',
+        'raiseRight',
+        'armsOpen',
+        'neutral',
+        'leanRight',
+        'duck',
+        'none',
+      ]);
+      expect(gestures, at).toEqual(['duck', 'wave', 'wave', 'swipeLeft', 'clap', 'clap', 'clap']);
+      expect(buttons, at).toEqual([
+        'sample:waveRight',
+        'sample:waveLeft',
+        'sample:start',
+        'sample:next',
+        'sample:bubbleRight',
+        'sample:bubbleLeft',
+      ]);
+      plugins.uninstall('camkit');
+    }
+  }, 120_000);
+
   test('每秒 20、15 次：揮手兩次、往左滑一次，不會把舉手準備滑動當成往右滑', async () => {
     for (const rate of [20, 15]) {
       const { cam, frames, plugins } = await install({ source: 'sample', rate });

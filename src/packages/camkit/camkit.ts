@@ -43,6 +43,11 @@ export interface DeviceButtons {
   releaseAll(): void;
 }
 
+/** 學背景幾秒、姿勢要連續幾秒才確認（預設；每秒 30 格時是 40 格、6 格） */
+const LEARN_TIME = 4 / 3;
+const HOLD_TIME = 0.2;
+/** 一格最多代表幾秒（暫停、切到別的分頁回來後，第一格不會一次把學背景、校正走完） */
+const MAX_FRAME_TIME = 0.25;
 /** 頭頂離畫面上緣不到這個比例：太近了，舉手會超出畫面 */
 const TOO_CLOSE = 0.08;
 
@@ -159,6 +164,8 @@ export class CamKitImpl implements CamKit {
   private engineTime = 0;
   private acc = 0;
   private lastProcess = -1;
+  /** 上一格的處理時間（算這一格代表多久）；重新開始時 -1 */
+  private prevFrameTime = -1;
   private _time = 0;
   /** 開始的次數（stop、setSource 後，還在等的 start 就作廢） */
   private generation = 0;
@@ -501,7 +508,7 @@ export class CamKitImpl implements CamKit {
       this.W = W;
       this.H = H;
       // model 模式不學背景（剪影是人像遮罩）
-      this.vision = new Vision(this.cv, W, H, this.isModel ? 0 : (this.options.learnFrames ?? 40));
+      this.vision = new Vision(this.cv, W, H, this.isModel ? 0 : (this.options.learnTime ?? LEARN_TIME));
       this.frame = new this.cv.Mat(H, W, this.cv.CV_8UC4);
       if (this.status !== 'learning' && !this.isModel) {
         this.resetTracking();
@@ -511,6 +518,12 @@ export class CamKitImpl implements CamKit {
     const now = source.isSample ? this.sampleTime : this.engineTime;
     if (!source.grab(this.frame!, W, H, this.mirror, this.sampleTime)) return;
     this._time = now;
+    // 這一格代表的時間：和上一格的間隔（電腦忙、少處理幾格時比較長）；暫停後的第一格最多算 MAX_FRAME_TIME
+    const dt =
+      this.prevFrameTime >= 0 && now > this.prevFrameTime
+        ? Math.min(MAX_FRAME_TIME, now - this.prevFrameTime)
+        : 1 / Math.max(1, this.rate);
+    this.prevFrameTime = now;
     if (this.lastProcess >= 0 && this.engineTime > this.lastProcess) {
       const inst = 1 / (this.engineTime - this.lastProcess);
       this.fps = this.fps ? this.fps * 0.9 + inst * 0.1 : inst;
@@ -529,7 +542,7 @@ export class CamKitImpl implements CamKit {
     this.pxPose = pose;
     const v = this.vision!.process(this.frame!, th, !this.isModel, {
       compensate: this.options.compensateBrightness !== false,
-      frameTime: 1 / Math.max(1, this.rate),
+      frameTime: dt,
       silhouette,
     });
     this.gain = v.gain;
@@ -547,7 +560,7 @@ export class CamKitImpl implements CamKit {
     }
 
     // 半身：頭、基準
-    const r = this.upper.update(v.body, W, H, v.box);
+    const r = this.upper.update(v.body, W, H, v.box, dt);
     if (r.left) {
       this.present = false;
       this.baseline = null;
@@ -574,7 +587,11 @@ export class CamKitImpl implements CamKit {
     // 姿勢
     const base = this.upper.base;
     if (base && r.body) {
-      const change = this.filter.push(classifyPose(r.body, base, th, this.mirror), this.options.hold ?? 6);
+      const change = this.filter.push(
+        classifyPose(r.body, base, th, this.mirror),
+        this.options.holdTime ?? HOLD_TIME,
+        dt,
+      );
       this.setPose(change);
       this.lean = leanAmount(r.body.hx, base, this.mirror);
     }
@@ -814,6 +831,7 @@ export class CamKitImpl implements CamKit {
     if (this.sampleMats) for (const m of Object.values(this.sampleMats)) m.delete();
     this.sampleMats = null;
     this.W = this.H = 0;
+    this.prevFrameTime = -1;
   }
 
   /** 移除套件時：關攝影機、釋放所有 Mat、放開按鍵 */

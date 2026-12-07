@@ -123,7 +123,7 @@ engine.start();
 <table>
   <tr><th>狀態</th><th>意思</th><th>內建的提示</th></tr>
   <tr><td><code>starting</code></td><td>開攝影機、要求權限</td><td>正在開啟攝影機…</td></tr>
-  <tr><td><code>learning</code></td><td>先倒數（<code>cam.countdown</code>，攝影機預設 3 秒、<code>learnDelay</code>），讓玩家離開座位；倒數時不處理畫面。接著學背景（約 1.3 秒，<code>learnFrames</code>）：座位要是空的</td><td>請離開座位，3 秒後開始學背景／請離開座位，正在學習背景</td></tr>
+  <tr><td><code>learning</code></td><td>先倒數（<code>cam.countdown</code>，攝影機預設 3 秒、<code>learnDelay</code>），讓玩家離開座位；倒數時不處理畫面。接著學背景（約 1.3 秒，<code>learnTime</code>）：座位要是空的</td><td>請離開座位，3 秒後開始學背景／請離開座位，正在學習背景</td></tr>
   <tr><td><code>waiting</code></td><td>沒有坐著的人（碰到畫面底邊的剪影）</td><td>請坐到畫面中間</td></tr>
   <tr><td><code>calibrating</code></td><td>人坐進來了：坐好不動約半秒，記下<b>基準</b></td><td>請坐好不動</td></tr>
   <tr><td><code>tracking</code></td><td>開始辨識姿勢、手勢、按鈕</td><td>（沒有）</td></tr>
@@ -133,7 +133,7 @@ engine.start();
 <p><b>最常見的問題是人被學進背景裡</b>：學背景的時候玩家還坐在鏡頭前（剛打開網頁、剛按了「重新學背景」），之後坐著不動就看不到人，剪影只剩邊緣。所以學背景前會先倒數（<code>learnDelay</code>，攝影機預設 3 秒；範例影片是 0，影片開頭本來就是空位），畫面中間顯示大數字、提示「請離開座位，3 秒後開始學背景」。按鈕觸發的重新學背景也一樣：<code>cam.relearn()</code> 用 <code>learnDelay</code>，<code>cam.relearn(5)</code> 倒數 5 秒，<code>cam.relearn(0)</code> 馬上開始（例如玩家已經離開座位時）。</p>
 
 <h2>姿勢</h2>
-<p>持續的姿勢，要連續 6 格（<code>hold</code>）才確認，換姿勢時觸發 <code>pose</code> 事件，每一幀也可以直接問 <code>cam.pose</code>。依優先順序（S = 肩寬）：</p>
+<p>持續的姿勢，要連續 0.2 秒（<code>holdTime</code>）才確認，換姿勢時觸發 <code>pose</code> 事件，每一幀也可以直接問 <code>cam.pose</code>。依優先順序（S = 肩寬）：</p>
 <table>
   <tr><th>姿勢</th><th>規則</th></tr>
   <tr><td><code>armsOpen</code></td><td>剪影的寬度超過 1.8 S（人近時手會伸出畫面，外框直接碰到左右邊）</td></tr>
@@ -345,7 +345,7 @@ input.actions.bind('start', ['Enter', 'Pad:Start', 'Cam:button:start']);
   <tr><td><code>energyTrigger</code></td><td>0.6</td><td>揮動按鈕：改小比較容易觸發（也比較容易誤觸）</td></tr>
   <tr><td><code>diffThreshold</code></td><td>15</td><td>手和背景顏色接近（淺色的手在窗戶前）時改小</td></tr>
 </table>
-<p>效能：預設每秒處理 30 次、處理寬度 480 像素。比較慢的電腦用 <code>processWidth: 320</code>、<code>rate: 20</code>（門檻都是比例，滑動、揮手的門檻也跟著處理次數換算，每秒 15 次以上結果幾乎一樣）。學背景（<code>learnFrames</code>）、校正（<code>calibrateFrames</code>）、姿勢確認（<code>hold</code>）是用格數算的，處理次數少時要等比較久：每秒 10 次時學背景要 4 秒。<code>cam.fps</code> 是實際每秒處理的次數。</p>
+<p>效能：預設每秒處理 30 次、處理寬度 480 像素。比較慢的電腦用 <code>processWidth: 320</code>、<code>rate: 20</code>：門檻都是比例，各種時間（學背景 <code>learnTime</code>、校正 <code>calibrateTime</code>、判定離開 <code>leaveTime</code>、姿勢確認 <code>holdTime</code>、停留、冷卻）都用秒數計算，一格的門檻（滑動、頭頂的跳動）也跟著兩格的間隔換算，所以每秒 10 次也能用，只是動作比較粗。電腦忙、實際處理得比 <code>rate</code> 少時也一樣。為了穩定，學背景至少 20 格、校正 5 格、確認姿勢 2 格。<code>cam.fps</code> 是實際每秒處理的次數。</p>
 
 <h2>限制</h2>
 <p>標著 classic 的是背景相減與膚色的限制，model 沒有（見「偵測方式」）。</p>

@@ -3,6 +3,7 @@
  * 座標是處理解析度的像素（W×H）；門檻用肩寬 S 表示。
  * 照 kinect-gesture-half 的 createUpperBody。
  */
+import { Streak } from './streak';
 import type { CamAnchor, CamKitThresholds } from './types';
 
 /** 外框（像素） */
@@ -66,15 +67,21 @@ export function topIn(mask: Uint8Array, W: number, H: number, x0: number, x1: nu
   return H;
 }
 
+/** 校正至少要坐好不動幾格、判定離開至少要看不到人幾格（處理次數很低時不會一兩格就決定） */
+const MIN_CALIBRATE_FRAMES = 5;
+const MIN_LEAVE_FRAMES = 3;
+
 /**
  * 半身追蹤：每一格給最大區塊的遮罩（沒有區塊時給 null），算出頭與基準。
  * 狀態：基準、校正的穩定格數、上一格的頭、連續看不到人的格數。
  */
 export class UpperBody {
   base: PxBaseline | null = null;
-  private stable = 0;
+  /** 坐好不動（外框、頭頂幾乎不變）連續多久 */
+  private readonly stable = new Streak();
   private prev: { w: number; top: number } | null = null;
-  private missing = 0;
+  /** 連續多久看不到人 */
+  private readonly missing = new Streak();
   private hx = 0;
   private lastTop = -1;
 
@@ -84,14 +91,16 @@ export class UpperBody {
   reset(): void {
     this.base = null;
     this.prev = null;
-    this.stable = 0;
+    this.stable.reset();
     this.lastTop = -1;
   }
 
-  /** 這一格沒有坐著的人；連續 leaveFrames 格沒有就清掉基準（left：之前有人，現在判定離開） */
-  private lost(): UpperBodyResult {
+  /** 這一格沒有坐著的人；連續超過 leaveTime 秒（至少 3 格）沒有就清掉基準（left：之前有人，現在判定離開） */
+  private lost(dt: number): UpperBodyResult {
     let left = false;
-    if (++this.missing > this.th().leaveFrames && (this.base || this.prev)) {
+    this.missing.push(true, dt);
+    const m = this.missing;
+    if (m.frames > MIN_LEAVE_FRAMES && m.seconds > this.th().leaveTime + 1e-6 && (this.base || this.prev)) {
       left = true;
       this.reset();
     }
@@ -103,12 +112,13 @@ export class UpperBody {
    * @param W 寬
    * @param H 高
    * @param box 區塊的外框
+   * @param dt 這一格代表的時間（秒，和上一格的間隔），預設每秒 30 格
    */
-  update(mask: Uint8Array | null, W: number, H: number, box: PxBox | null): UpperBodyResult {
-    if (!mask || !box) return this.lost();
+  update(mask: Uint8Array | null, W: number, H: number, box: PxBox | null, dt = 1 / 30): UpperBodyResult {
+    if (!mask || !box) return this.lost(dt);
     // 半身：腰以下在畫面外，剪影一定碰到底邊（沒碰到 = 有人走過、站著，不算）
-    if (box.y + box.height < H - 2) return this.lost();
-    this.missing = 0;
+    if (box.y + box.height < H - 2) return this.lost(dt);
+    this.missing.reset();
     const th = this.th();
     const base = this.base;
 
@@ -129,7 +139,9 @@ export class UpperBody {
       }
     }
     let top = topIn(mask, W, H, this.hx - core, this.hx + core, box.y);
-    if (base && this.lastTop >= 0 && top < this.lastTop - th.headJump * S) top = this.lastTop;
+    // headJump 是每秒 30 格時一格的跳動；處理次數少時兩格之間頭移動得比較遠（低頭後抬起來），門檻跟著放大
+    const jump = th.headJump * S * Math.max(1, dt * 30);
+    if (base && this.lastTop >= 0 && top < this.lastTop - jump) top = this.lastTop;
     this.lastTop = top;
     // 頭的中心：頭頂往下 0.25 個肩寬、左右各 headSide 個肩寬內的剪影像素平均（傾斜時跟著頭移動）
     const x0 = Math.max(0, Math.round(this.hx - half));
@@ -160,17 +172,17 @@ export class UpperBody {
       }
     }
 
-    // 校正：沒碰到左右邊、外框和頭頂連續 calibrateFrames 格幾乎不變，就記下坐好時的頭頂、頭的位置、肩寬
+    // 校正：沒碰到左右邊、外框和頭頂連續 calibrateTime 秒（至少 5 格）幾乎不變，就記下坐好時的頭頂、頭的位置、肩寬
     let calibrated = false;
     if (!base) {
       const inside = box.x > 2 && box.x + box.width < W - 2;
       const prev = this.prev;
-      this.stable =
-        inside && prev && Math.abs(box.width - prev.w) < STABLE_W * W && Math.abs(top - prev.top) < STABLE_TOP * W
-          ? this.stable + 1
-          : 0;
+      this.stable.push(
+        !!inside && !!prev && Math.abs(box.width - prev.w) < STABLE_W * W && Math.abs(top - prev.top) < STABLE_TOP * W,
+        dt,
+      );
       this.prev = { w: box.width, top };
-      if (this.stable >= th.calibrateFrames) {
+      if (this.stable.reached(th.calibrateTime, MIN_CALIBRATE_FRAMES)) {
         this.base = { top, hx, w: box.width };
         calibrated = true;
       }

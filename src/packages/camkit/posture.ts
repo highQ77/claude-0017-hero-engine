@@ -2,11 +2,12 @@
  * 姿勢：和坐好時的基準比較（純函式，不用 opencv）。門檻用肩寬 S 表示；左右以玩家為準。
  * 照 kinect-gesture-half 的第 3 步。
  */
+import { Streak } from './streak';
 import type { CamKitThresholds, CamPose } from './types';
 import type { PxBaseline, PxBody } from './upperBody';
 
 /**
- * 這一格的姿勢（還沒經過 hold 確認）。依優先順序：張開雙臂、舉雙手、舉單手、低頭、傾斜、坐好
+ * 這一格的姿勢（還沒經過 holdTime 確認）。依優先順序：張開雙臂、舉雙手、舉單手、低頭、傾斜、坐好
  * @param b 這一格的身體（像素）
  * @param base 基準（像素）
  * @param th 門檻
@@ -38,25 +39,29 @@ export function leanAmount(hx: number, base: PxBaseline, mirror: boolean): numbe
   return Math.max(-1, Math.min(1, signed)) || 0;
 }
 
-/** 連續 hold 格是同一個姿勢才確認（避免轉換途中閃過別的姿勢） */
+/** 確認姿勢至少要幾格（處理次數很低時，一兩格的雜訊不會被確認） */
+const MIN_HOLD_FRAMES = 2;
+
+/** 同一個姿勢連續 holdTime 秒（至少 2 格）才確認（避免轉換途中閃過別的姿勢） */
 export class PoseFilter {
   /** 確認的姿勢 */
   confirmed: CamPose = 'none';
   private candidate: CamPose = 'none';
-  private count = 0;
+  private readonly streak = new Streak();
 
   /**
    * @param now 這一格的姿勢
-   * @param hold 要連續幾格
+   * @param holdTime 要連續幾秒
+   * @param dt 這一格代表的時間（秒）
    * @returns 確認的姿勢改變時傳回 [新的, 之前的]，沒改變時 null
    */
-  push(now: CamPose, hold: number): [CamPose, CamPose] | null {
-    if (now === this.candidate) this.count++;
-    else {
+  push(now: CamPose, holdTime: number, dt: number): [CamPose, CamPose] | null {
+    if (now !== this.candidate) {
       this.candidate = now;
-      this.count = 1;
+      this.streak.reset();
     }
-    if (this.count >= hold && now !== this.confirmed) {
+    this.streak.push(true, dt);
+    if (this.streak.reached(holdTime, MIN_HOLD_FRAMES) && now !== this.confirmed) {
       const previous = this.confirmed;
       this.confirmed = now;
       return [now, previous];
@@ -70,7 +75,7 @@ export class PoseFilter {
    */
   force(pose: CamPose): [CamPose, CamPose] | null {
     this.candidate = pose;
-    this.count = 0;
+    this.streak.reset();
     if (pose === this.confirmed) return null;
     const previous = this.confirmed;
     this.confirmed = pose;

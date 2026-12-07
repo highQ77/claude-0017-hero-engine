@@ -75,7 +75,7 @@ engine.start();
 ```
 
 ## CamKitOptions
-安裝的設定：來源、偵測方式（`detector`：`'classic'` 預設、`'model'` 身體關鍵點模型）、鏡像、處理解析度（越小越快）、每秒處理次數、學背景的格數、學背景前倒數幾秒（`learnDelay`，攝影機預設 3、範例影片 0）、姿勢的確認格數、門檻、提示、自動開始、範例影片的按鈕（`sampleButtons`，預設 true：來源是範例影片時自動加上影片裡的人會去按的按鈕，id 是 `sample:waveRight`、`sample:waveLeft`、`sample:start`、`sample:next`、`sample:bubbleLeft`、`sample:bubbleRight`；自己放按鈕時設成 false）、光線（`lockExposure` 學背景時鎖住攝影機的自動曝光與白平衡、`compensateBrightness` 亮度補償、`autoRelearn` 光線大變化時自動重新學背景，預設都是 true）。
+安裝的設定：來源、偵測方式（`detector`：`'classic'` 預設、`'model'` 身體關鍵點模型）、鏡像、處理解析度（越小越快）、每秒處理次數（只影響效能，各種時間都用秒數計算）、學背景幾秒（`learnTime`，預設約 1.3）、學背景前倒數幾秒（`learnDelay`，攝影機預設 3、範例影片 0）、姿勢要連續幾秒才確認（`holdTime`，預設 0.2）、門檻、提示、自動開始、範例影片的按鈕（`sampleButtons`，預設 true：來源是範例影片時自動加上影片裡的人會去按的按鈕，id 是 `sample:waveRight`、`sample:waveLeft`、`sample:start`、`sample:next`、`sample:bubbleLeft`、`sample:bubbleRight`；自己放按鈕時設成 false）、光線（`lockExposure` 學背景時鎖住攝影機的自動曝光與白平衡、`compensateBrightness` 亮度補償、`autoRelearn` 光線大變化時自動重新學背景，預設都是 true）。
 
 ```ts height=360
 import camkit, { CamKitKey, type CamKitOptions } from '@engine/packages/camkit';
@@ -85,7 +85,7 @@ const options: CamKitOptions = {
   source: 'sample',
   processWidth: 320, // 比預設的 480 快
   rate: 20,
-  hold: 4,
+  holdTime: 0.15, // 姿勢連續 0.15 秒就確認（預設 0.2）
   thresholds: { lean: 0.15 }, // 稍微傾斜就算
   autoStart: false,
   autoRelearn: false, // 光線大變化時只提示，不自動重新學背景
