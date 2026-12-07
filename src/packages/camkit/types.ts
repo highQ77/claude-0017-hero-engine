@@ -33,7 +33,15 @@ export type CamTrigger = 'touch' | 'wave' | 'dwell';
 export type CamAnchor = 'aboveLeft' | 'aboveRight' | 'shoulderLeft' | 'shoulderRight' | 'sideLeft' | 'sideRight';
 
 /** drawDebug 畫的圖層 */
-export type CamDebugLayer = 'silhouette' | 'head' | 'baseline' | 'sides' | 'hand' | 'buttons';
+export type CamDebugLayer = 'silhouette' | 'head' | 'baseline' | 'sides' | 'hand' | 'buttons' | 'skeleton';
+
+/**
+ * 偵測方式：
+ * - classic（預設）：背景相減找人、膚色找手。不用下載模型、小、快；開始時座位要是空的、怕光線變化與暖色燈光
+ * - model：身體關鍵點模型（MediaPipe Pose）找人與手。不用學背景、不怕光線與長袖，手交叉也分得出左右；
+ *   第一次要下載約 21 MB（模型與執行環境），比較慢的電腦每秒處理的次數會少一些
+ */
+export type CamDetector = 'classic' | 'model';
 
 /** 影像來源：'camera'（攝影機）、'sample'（內建的範例影片）、影片、畫布或 MediaStream */
 export type CamSource = 'camera' | 'sample' | HTMLVideoElement | HTMLCanvasElement | MediaStream;
@@ -74,8 +82,8 @@ export interface CamHand {
   x: number;
   /** 平滑後的位置（畫面座標 y） */
   y: number;
-  /** 怎麼找到的：skin（膚色） */
-  source: 'skin';
+  /** 怎麼找到的：skin（膚色，classic）、pose（身體關鍵點，model） */
+  source: 'skin' | 'pose';
 }
 
 /** 門檻（S = 肩寬，W、H = 畫面寬高）。用比例表示，坐得遠近不同、處理解析度不同都不用改 */
@@ -169,13 +177,18 @@ export interface CamLighting {
 export interface CamKitOptions {
   /** 影像來源：'camera'（預設）、'sample'（內建的範例影片，沒有攝影機也能開發、測試）、影片、畫布、MediaStream */
   source?: CamSource;
+  /**
+   * 偵測方式：'classic'（預設，背景相減＋膚色）或 'model'（身體關鍵點模型，用到時才下載）。
+   * model 播範例影片時用影片腳本的骨架（程式畫的人形模型認不出來），不下載模型
+   */
+  detector?: CamDetector;
   /** 攝影機：deviceId（listCameras 列出）、解析度（預設 640×480） */
   camera?: { deviceId?: string; width?: number; height?: number };
   /** 鏡像（像照鏡子）：預設 camera、MediaStream 時 true，其他 false */
   mirror?: boolean;
   /** 處理用的解析度（寬，像素），預設 480：越小越快，門檻都是比例 */
   processWidth?: number;
-  /** 每秒處理幾次，預設 30 */
+  /** 每秒處理幾次，預設 30（低於 20 時滑動比較容易誤判） */
   rate?: number;
   /** 學習背景的格數，預設 40（約 1.3 秒，這段時間座位要是空的） */
   learnFrames?: number;
@@ -378,6 +391,13 @@ export interface CamKit {
    * @param source 新的來源
    */
   setSource(source: CamSource): Promise<void>;
+  /** 偵測方式（classic、model） */
+  readonly detector: CamDetector;
+  /**
+   * 換偵測方式（重新開始：classic 會重新學背景）；換成 model 時第一次要下載模型
+   * @param detector 'classic' 或 'model'
+   */
+  setDetector(detector: CamDetector): Promise<void>;
   /** 列出攝影機（要先允許權限，名稱才會出現） */
   listCameras(): Promise<{ deviceId: string; label: string }[]>;
   /**

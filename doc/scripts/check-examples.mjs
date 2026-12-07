@@ -266,7 +266,10 @@ async function runInBrowser(list) {
     };
 
     // TypeScript：在 runner.html 直接執行
-    const onlyChapters = process.argv.find((a) => a.startsWith('--chapter='))?.slice(10).split(',');
+    const onlyChapters = process.argv
+      .find((a) => a.startsWith('--chapter='))
+      ?.slice(10)
+      .split(',');
     const ts = process.argv.includes('--api-only')
       ? []
       : list.filter((e) => e.lang === 'ts' && e.runnable && (!onlyChapters || onlyChapters.includes(e.chapter)));

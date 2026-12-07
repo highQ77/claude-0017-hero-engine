@@ -195,7 +195,15 @@ export function createCamViewClass(Base: typeof UICanvas, cam: CamKitImpl) {
         const layers: CamDebugLayer[] =
           overlay === 'silhouette'
             ? ['silhouette']
-            : ['silhouette', 'head', 'baseline', 'sides', 'hand', ...(drawButtons ? [] : (['buttons'] as const))];
+            : [
+                'silhouette',
+                'head',
+                'baseline',
+                'sides',
+                'hand',
+                'skeleton',
+                ...(drawButtons ? [] : (['buttons'] as const)),
+              ];
         ctx.save();
         ctx.translate(r.x, r.y);
         cam.drawDebug(ctx, r.width, r.height, layers);

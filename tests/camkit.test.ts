@@ -15,6 +15,7 @@ import camkit, {
   type CamHand,
   type CamKit,
   type CamPose,
+  type DebugCanvas,
   type UICamButton,
 } from '../src/packages/camkit';
 import { CamButtonImpl } from '../src/packages/camkit/buttons';
@@ -23,11 +24,18 @@ import type { CV } from '../src/packages/camkit/cv';
 import { ClapDetector } from '../src/packages/camkit/clap';
 import { HandTracker, type SkinBlob } from '../src/packages/camkit/hand';
 import { MotionTracker, type MotionSample } from '../src/packages/camkit/motion';
+import { poseHands } from '../src/packages/camkit/pose';
 import { brightnessGain, exposureConstraints, LightWatch } from '../src/packages/camkit/lighting';
 import { Vision } from '../src/packages/camkit/vision';
 import { DEFAULT_THRESHOLDS } from '../src/packages/camkit/defaults';
 import { classifyPose, leanAmount, PoseFilter } from '../src/packages/camkit/posture';
-import { renderSampleFrame, SAMPLE_LOOP, sampleLabelAt, SAMPLE_SCRIPT } from '../src/packages/camkit/sample';
+import {
+  renderSampleFrame,
+  SAMPLE_LOOP,
+  sampleLabelAt,
+  sampleLandmarks,
+  SAMPLE_SCRIPT,
+} from '../src/packages/camkit/sample';
 import { camToUI, fitRect, uiToCam } from '../src/packages/camkit/ui';
 import { anchorPosition, type PxBody, topIn, UpperBody } from '../src/packages/camkit/upperBody';
 import type { CamKitThresholds } from '../src/packages/camkit/types';
@@ -643,6 +651,156 @@ async function install(options: Parameters<typeof camkit.setup>[1], withUI = fal
   };
   return { engine, ecs, plugins, cam, frames, input: inputPlugin.input };
 }
+
+describe('身體關鍵點（detector: model）', () => {
+  const W = 480;
+  const H = 360;
+  const th = { activeBelowShoulder: 0.8 };
+  /** 面對鏡頭的人（沒有鏡像）：標籤「左」在畫面右邊 */
+  const person = (o: { lw?: [number, number]; rw?: [number, number]; hide?: number[] } = {}) => {
+    const p = Array.from({ length: 33 }, () => ({ x: 0, y: 0, v: 0 }));
+    const set = (i: number, x: number, y: number) => (p[i] = { x, y, v: o.hide?.includes(i) ? 0 : 1 });
+    set(0, 240, 110);
+    set(7, 270, 105); // 左耳（畫面右）
+    set(8, 210, 105);
+    set(11, 320, 200); // 左肩
+    set(12, 160, 200);
+    const [lx, ly] = o.lw ?? [330, 330];
+    const [rx, ry] = o.rw ?? [150, 330];
+    for (const k of [15, 17, 19]) set(k, lx, ly);
+    for (const k of [16, 18, 20]) set(k, rx, ry);
+    return p;
+  };
+
+  test('左右手：沒有鏡像時標籤左 = 玩家的左手，鏡像時對調；游標是畫面右側的手；舉到肩膀附近才算舉起', () => {
+    const lm = person({ lw: [340, 120] });
+    const a = poseHands(lm, W, H, false, th);
+    expect(a.left).toMatchObject({ found: true, active: true, x: 340, y: 120 });
+    expect(a.right).toMatchObject({ found: true, active: false });
+    expect(a.screenRight).toBe(a.left);
+    expect(a.cursor).toBe(a.screenRight);
+    expect(a.faceW).toBe(60);
+    // 鏡像：模型看到左右顛倒的人，標籤「左」是玩家的右手
+    const b = poseHands(lm, W, H, true, th);
+    expect(b.right).toMatchObject({ found: true, active: true, x: 340 });
+    expect(b.left).toMatchObject({ found: true, active: false });
+    // 肩膀下方 0.8 個臉寬（48 像素）以內算舉起
+    expect(poseHands(person({ lw: [330, 245] }), W, H, false, th).left.active).toBe(true);
+    expect(poseHands(person({ lw: [330, 252] }), W, H, false, th).left.active).toBe(false);
+  });
+
+  test('雙手交叉：還是同一隻手（用標籤分，不是畫面的左右）；看不到的手、沒有人', () => {
+    const crossed = poseHands(person({ lw: [150, 120], rw: [330, 120] }), W, H, false, th);
+    expect(crossed.left.x).toBe(150);
+    expect(crossed.right.x).toBe(330);
+    expect(crossed.screenRight).toBe(crossed.left); // 畫面的左右用肩膀分
+    const hidden = poseHands(person({ hide: [15, 17, 19] }), W, H, false, th);
+    expect(hidden.left.found).toBe(false);
+    expect(hidden.right.found).toBe(true);
+    // 看不到耳朵：臉寬用肩寬的 0.45
+    expect(poseHands(person({ hide: [7, 8] }), W, H, false, th).faceW).toBeCloseTo(160 * 0.45);
+    expect(poseHands(null, W, H, false, th).left.found).toBe(false);
+  });
+
+  test('範例影片的骨架：標籤左在畫面右邊（鏡像時也是）；舉左手時玩家的左手舉起', () => {
+    for (const mirror of [false, true]) {
+      const lm = sampleLandmarks(5, W, H, mirror);
+      expect(lm[11].x).toBeGreaterThan(lm[12].x);
+      expect(lm[7].x).toBeGreaterThan(lm[8].x);
+      const h = poseHands(lm, W, H, mirror, th);
+      expect(h.left).toMatchObject({ found: true, active: true });
+      expect(h.right.active).toBe(false);
+    }
+    // 空位：人在畫面外
+    expect(sampleLandmarks(0.5, W, H, false).every((p) => p.v === 0)).toBe(true);
+  });
+
+  describe('範例影片整段（detector: model，用腳本的骨架，不載入模型）', () => {
+    let r: {
+      cam: CamKit;
+      statuses: string[];
+      events: string[];
+      sources: Set<string>;
+      claps: number[];
+      skeleton: number;
+      plugins: PluginManager;
+    };
+    beforeAll(async () => {
+      const { cam, frames, plugins, input: inp } = await install({ source: 'sample', detector: 'model' });
+      const statuses: string[] = [];
+      const events: string[] = [];
+      const sources = new Set<string>();
+      const claps: number[] = [];
+      let skeleton = 0;
+      expect([cam.detector, cam.status, cam.countdown]).toEqual(['model', 'waiting', 0]);
+      cam.on('status', (e) => statuses.push(e.status));
+      cam.on('pose', (e) => events.push(e.pose));
+      cam.on('gesture', (e) => events.push(`gesture:${e.gesture}`));
+      cam.on('button', (e) => events.push(`button:${e.id}`));
+      frames(33 * 30, () => {
+        for (const h of [cam.hand, cam.hands.left, cam.hands.right]) if (h.found) sources.add(h.source);
+        if (inp.wasPressed('Cam:clap')) claps.push(cam.time);
+        if (Math.abs(cam.time - 6) < 0.02) {
+          // 舉雙手時的偵錯圖層：畫出骨架的線
+          let lines = 0;
+          const ctx = new Proxy({} as Record<string, unknown>, {
+            get: (_t, k) => (k === 'lineTo' ? () => lines++ : k === 'measureText' ? () => ({ width: 0 }) : () => {}),
+            set: () => true,
+          });
+          cam.drawDebug(ctx as unknown as DebugCanvas, 480, 360, ['skeleton']);
+          skeleton = lines;
+        }
+      });
+      r = { cam, statuses, events, sources, claps, skeleton, plugins };
+    }, 120_000);
+
+    test('不學背景：一開始就是「沒有人」，坐進來後校正、辨識，離開後回到沒有人', () => {
+      expect(r.statuses).toEqual(['calibrating', 'tracking', 'waiting']);
+      expect(r.cam.lighting.changed).toBe(false);
+    });
+
+    test('姿勢、手勢、按鈕和 classic 一樣', () => {
+      const order = (...names: string[]) => {
+        let at = -1;
+        for (const n of names) {
+          at = r.events.indexOf(n, at + 1);
+          expect(at, n).toBeGreaterThanOrEqual(0);
+        }
+      };
+      order('raiseLeft', 'raiseBoth', 'leanLeft', 'leanRight', 'duck', 'armsOpen');
+      order('button:sample:waveRight', 'gesture:wave', 'button:sample:waveLeft', 'gesture:swipeLeft');
+      order('button:sample:start', 'button:sample:next', 'button:sample:bubbleRight', 'button:sample:bubbleLeft');
+      expect(r.events.filter((e) => e === 'gesture:clap')).toHaveLength(3);
+      expect(r.claps).toHaveLength(3);
+    });
+
+    test('手來自身體關鍵點；偵錯圖層畫骨架', () => {
+      expect([...r.sources]).toEqual(['pose']);
+      expect(r.skeleton).toBe(7);
+    });
+
+    test('relearn()：沒有背景要學，不倒數；setDetector 換回 classic 重新學背景', async () => {
+      r.cam.relearn();
+      expect([r.cam.status, r.cam.countdown]).toEqual(['waiting', 0]);
+      await r.cam.setDetector('classic');
+      expect([r.cam.detector, r.cam.status]).toEqual(['classic', 'learning']);
+      r.plugins.uninstall('camkit');
+    });
+  });
+
+  test('提示：載入模型時', () => {
+    expect(
+      promptFor({
+        status: 'starting',
+        error: null,
+        top: null,
+        baselineTop: null,
+        lightChanged: false,
+        loadingModel: true,
+      }),
+    ).toBe(PROMPTS.loadingModel);
+  });
+});
 
 describe('範例影片整段（套件安裝、sample 來源）', () => {
   let run: Run;

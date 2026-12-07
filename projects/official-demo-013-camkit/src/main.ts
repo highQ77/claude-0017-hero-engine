@@ -261,6 +261,7 @@ ui.setHandlers({
   pop,
   source: (e) => void cam.setSource(e.value === 'sample' ? 'sample' : 'camera'),
   debug: (e) => el<UICamView>('camView').set('overlay', e.checked ? 'debug' : 'silhouette'),
+  detector: (e) => void cam.setDetector(e.value === 'model' ? 'model' : 'classic'),
   relearn: () => cam.relearn(),
   recalibrate: () => cam.recalibrate(),
   leanThreshold: (e) => cam.setThresholds({ lean: Number(e.value) }),
@@ -275,9 +276,16 @@ cam.on('gesture', (e) => {
   else if (e.gesture === 'wave' && page() !== 'menu') pages.show('menu', true);
 });
 
-// 打不開攝影機（沒有攝影機、沒有權限）：改用範例影片
+// 打不開攝影機（沒有攝影機、沒有權限）：改用範例影片；身體偵測模型載入失敗：改回 classic
 cam.on('status', (e) => {
   if (e.status !== 'error') return;
+  if (cam.detector === 'model' && cam.error?.includes('身體偵測模型')) {
+    ui.toast(`${cam.error}：改回 classic`, { color: '#ffd166' });
+    el<UIRadioButton>('detClassic').set('checked', 'true');
+    el<UIRadioButton>('detModel').set('checked', 'false');
+    void cam.setDetector('classic');
+    return;
+  }
   ui.toast(`${cam.error ?? '打不開攝影機'}：改用範例影片`, { color: '#ffd166' });
   el<UIRadioButton>('srcSample').set('checked', 'true');
   el<UIRadioButton>('srcCamera').set('checked', 'false');

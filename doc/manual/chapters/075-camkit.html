@@ -1,8 +1,8 @@
 <!-- group: 畫面與操作 -->
 <h1>體感（CamKit）</h1>
-<p class="lead">用一般的攝影機做體感遊戲：玩家坐在電腦前、離攝影機約 1 公尺，不用任何控制器，用上半身玩——舉手、張開雙臂、左右傾斜、低頭閃躲、揮手、滑動，還可以用手去「碰」畫面上的按鈕。CamKit 是一個套件（<code>@engine/packages/camkit</code>），遊戲只看到姿勢名稱、數字與事件；底下的影像處理（背景相減、剪影、膚色）封裝在套件裡面（套件自己載入 opencv.js），CamKit 的 API 不會用到它。不需要模型檔，影像只在瀏覽器裡處理、不會上傳。</p>
+<p class="lead">用一般的攝影機做體感遊戲：玩家坐在電腦前、離攝影機約 1 公尺，不用任何控制器，用上半身玩——舉手、張開雙臂、左右傾斜、低頭閃躲、揮手、滑動，還可以用手去「碰」畫面上的按鈕。CamKit 是一個套件（<code>@engine/packages/camkit</code>），遊戲只看到姿勢名稱、數字與事件；底下的影像處理（背景相減、剪影、膚色；選用的身體關鍵點模型）封裝在套件裡面（套件自己載入 opencv.js 與 MediaPipe），CamKit 的 API 不會用到它們。預設不需要模型檔；影像只在瀏覽器裡處理、不會上傳。</p>
 
-<div class="tip">完整的範例在 <code>projects/official-demo-013-camkit</code>：選單用體感按鈕（停留觸發）開始、揮手與滑動切換分頁；「碰泡泡」泡泡出現在玩家身邊手搆得到的地方；「閃避」左右傾斜移動、低頭閃過飛來的東西、舉手接星星。可以切換範例影片／攝影機、顯示偵錯畫面、重新學背景、重新校正。</div>
+<div class="tip">完整的範例在 <code>projects/official-demo-013-camkit</code>：選單用體感按鈕（停留觸發）開始、揮手與滑動切換分頁；「碰泡泡」泡泡出現在玩家身邊手搆得到的地方；「閃避」左右傾斜移動、低頭閃過飛來的東西、舉手接星星。可以切換範例影片／攝影機、偵測方式（classic／model）、顯示偵錯畫面、重新學背景、重新校正。</div>
 
 <h2>安裝</h2>
 <p>用 <code>PluginManager</code> 安裝 camkit 就好：套件自己載入內部用的影像處理程式庫（約 10 MB，安裝時才下載，第一次要等幾秒；之後瀏覽器有快取）。<code>api</code> 要有 <code>ui2d</code>（<code>&lt;UICamView&gt;</code>、<code>&lt;UICamButton&gt;</code>）與 <code>input</code>（<code>'Cam:'</code> 綁定），<code>engineApi</code> 全部都有：</p>
@@ -43,6 +43,37 @@ engine.start();
   <li>攝影機預設<b>鏡像</b>（像照鏡子）：玩家舉右手，畫面右邊的手舉起來，姿勢是 <code>raiseRight</code>。所有座標都是鏡像後的「畫面座標」0～1（左上 (0, 0)、右下 (1, 1)）。</li>
   <li><code>cam.setSource('sample' | 'camera' | 影片 | 畫布 | MediaStream)</code> 隨時換來源（會重新學背景）。</li>
 </ul>
+
+<h2>偵測方式（classic／model）</h2>
+<p>安裝時 <code>detector</code> 選怎麼找人與手，之後也可以 <code>await cam.setDetector('model')</code> 隨時換（會重新開始）。兩種方式的姿勢、手勢、按鈕、事件、門檻都一樣，遊戲程式不用改：</p>
+<table>
+  <tr><th></th><th><code>'classic'</code>（預設）</th><th><code>'model'</code></th></tr>
+  <tr><td>怎麼找人</td><td>背景相減：和學到的空位比</td><td>身體關鍵點模型（MediaPipe Pose）的人像遮罩</td></tr>
+  <tr><td>怎麼找手</td><td>膚色</td><td>手腕、手指的關鍵點（<code>CamHand.source</code> 是 <code>'pose'</code>）</td></tr>
+  <tr><td>開始時</td><td>倒數、離開座位、學背景</td><td>不用學背景，坐著也能直接開始</td></tr>
+  <tr><td>光線、衣服</td><td>怕光線大變化（會自動處理一部分）、暖色燈光、長袖</td><td>不怕</td></tr>
+  <tr><td>雙手交叉、手在臉前面</td><td>左右可能對調、找不到手</td><td>分得出左右</td></tr>
+  <tr><td>下載</td><td>只有影像處理程式庫（約 10 MB）</td><td>另外約 21 MB（模型 5.8 MB＋執行環境），第一次用到時才下載，跟著專案發布、不依賴外部網站</td></tr>
+  <tr><td>速度</td><td>很快</td><td>模型一格比較久：有 GPU 時幾毫秒，只有 CPU 時 20～40 毫秒；先用 GPU，不能用（或讀不回人像遮罩）時自動改用 CPU</td></tr>
+</table>
+<p>載入模型時 <code>cam.status</code> 是 <code>'starting'</code>，提示「正在載入身體偵測模型…」；載入失敗時 <code>status</code> 是 <code>'error'</code>，可以 <code>setDetector('classic')</code> 改回來。<code>overlay="debug"</code> 的偵錯圖層多了紫色的骨架（頭、肩膀、手臂，圖層名稱 <code>skeleton</code>）。<code>relearn()</code> 在 model 模式只清掉辨識狀態，不倒數；光線處理（<code>lockExposure</code> 等）只用在 classic。</p>
+<p>範例影片是程式畫的人形，模型認不出來，所以 model 模式播範例影片時用影片腳本的骨架代替模型（不下載模型），結果和 classic 幾乎一樣；要看模型真正的效果請用攝影機。</p>
+<script type="text/plain" class="example" data-lang="ts" data-title="model 模式（範例影片用腳本的骨架）" data-height="400">
+import { engineApi, PluginManager } from '@engine/plugins';
+import { spawn } from '@engine/render';
+import camkit, { CamKitKey } from '@engine/packages/camkit';
+import { engine, ui, world } from './engine';
+
+spawn.camera(world);
+const plugins = new PluginManager(engine, { api: engineApi });
+await plugins.install(camkit, { source: 'sample', detector: 'model' });
+const cam = world.getResource(CamKitKey)!;
+// 偵錯圖層：人像遮罩、紫色的骨架、左手綠圈、右手紅圈
+ui.loadString(`<UI><UICamView overlay="debug"/></UI>`);
+console.log('偵測方式：', cam.detector, '，一開始的狀態：', cam.status); // 不用學背景
+cam.on('pose', (e) => console.log(`${cam.time.toFixed(1)} 秒：${e.pose}（手：${cam.hands.left.source}）`));
+engine.start();
+</script>
 
 <h2>建議的遊玩環境</h2>
 <table>
@@ -314,16 +345,18 @@ input.actions.bind('start', ['Enter', 'Pad:Start', 'Cam:button:start']);
   <tr><td><code>energyTrigger</code></td><td>0.6</td><td>揮動按鈕：改小比較容易觸發（也比較容易誤觸）</td></tr>
   <tr><td><code>diffThreshold</code></td><td>15</td><td>手和背景顏色接近（淺色的手在窗戶前）時改小</td></tr>
 </table>
-<p>效能：預設每秒處理 30 次、處理寬度 480 像素。比較慢的電腦用 <code>processWidth: 320</code>、<code>rate: 20</code>（門檻都是比例，結果幾乎一樣）。<code>cam.fps</code> 是實際每秒處理的次數。</p>
+<p>效能：預設每秒處理 30 次、處理寬度 480 像素。比較慢的電腦用 <code>processWidth: 320</code>、<code>rate: 20</code>（門檻都是比例，姿勢、揮手、按鈕幾乎一樣；但滑動比較容易誤判：手舉起來準備滑動的那一下可能被當成反方向的滑動）。<code>cam.fps</code> 是實際每秒處理的次數。</p>
 
 <h2>限制</h2>
+<p>標著 classic 的是背景相減與膚色的限制，model 沒有（見「偵測方式」）。</p>
 <ul>
-  <li>需要固定的攝影機與背景：開始時座位要是空的；攝影機被移動要 <code>relearn()</code>。</li>
-  <li>背景只在人以外的地方慢慢更新（<code>backgroundAdapt</code>）：人沒被偵測到的部分（顏色和背景一樣的衣服）久了也會被學進背景。</li>
-  <li>只追蹤一個人（碰到畫面底邊的最大剪影）；後面有人走過時，剪影會暫時黏在一起。</li>
-  <li>衣服顏色和背景接近時剪影會有破洞（會補一部分）。</li>
-  <li>手的游標靠膚色：怕暖色燈光；木頭家具的顏色在膚色範圍裡，靠「只在剪影裡找」排除。</li>
+  <li>classic：需要固定的攝影機與背景：開始時座位要是空的；攝影機被移動要 <code>relearn()</code>。</li>
+  <li>classic：背景只在人以外的地方慢慢更新（<code>backgroundAdapt</code>）：人沒被偵測到的部分（顏色和背景一樣的衣服）久了也會被學進背景。</li>
+  <li>只追蹤一個人（最大的剪影）；classic 在後面有人走過時，剪影會暫時黏在一起。</li>
+  <li>classic：衣服顏色和背景接近時剪影會有破洞（會補一部分）。</li>
+  <li>classic：手的游標靠膚色：怕暖色燈光；木頭家具的顏色在膚色範圍裡，靠「只在剪影裡找」排除。</li>
   <li>手在顏色接近的背景前揮動，前後格的差異小，揮動按鈕不容易觸發：按鈕位置避開窗戶，或調低 <code>diffThreshold</code>。</li>
   <li>起身離開時頭會往下、往旁邊移動，可能短暫出現 <code>duck</code>、<code>lean</code>；遊戲在 <code>leave</code> 事件或 <code>cam.status !== 'tracking'</code> 時暫停就好。</li>
   <li>只有半身：看不到腳，沒有跳、蹲；不辨識表情、手指；不支援多人。</li>
+  <li>model：第一次要下載約 21 MB；比較慢的電腦用 CPU 跑時每格要 20～40 毫秒，遊戲會變卡時把 <code>rate</code> 調低（滑動會比較不準，見「調整門檻」的效能）。手的關鍵點在畫面外（手放在桌上、畫面底邊以下）時找不到手。</li>
 </ul>

@@ -48,7 +48,7 @@ console.log('停留按鈕：', CAM_DEFAULT_THRESHOLDS.dwell, '秒');
 ```
 
 ## CamKit
-CamKit 的狀態、辨識結果與控制：`status`、`pose`、`lean`、`body`、`hand`、`baseline`；`relearn(秒)` 重新學背景（先倒數 `learnDelay` 秒讓玩家離開座位，`countdown` 是剩下的秒數）、`recalibrate()` 重新校正、`setSource()` 換來源。按「重新校正」後要再坐好不動一下。
+CamKit 的狀態、辨識結果與控制：`status`、`pose`、`lean`、`body`、`hand`、`baseline`；`relearn(秒)` 重新學背景（先倒數 `learnDelay` 秒讓玩家離開座位，`countdown` 是剩下的秒數）、`recalibrate()` 重新校正、`setSource()` 換來源、`setDetector()` 換偵測方式（`detector`）。按「重新校正」後要再坐好不動一下。
 
 ```ts height=360
 import camkit, { CamKitKey } from '@engine/packages/camkit';
@@ -75,7 +75,7 @@ engine.start();
 ```
 
 ## CamKitOptions
-安裝的設定：來源、鏡像、處理解析度（越小越快）、每秒處理次數、學背景的格數、學背景前倒數幾秒（`learnDelay`，攝影機預設 3、範例影片 0）、姿勢的確認格數、門檻、提示、自動開始、範例影片的按鈕（`sampleButtons`，預設 true：來源是範例影片時自動加上影片裡的人會去按的按鈕，id 是 `sample:waveRight`、`sample:waveLeft`、`sample:start`、`sample:next`、`sample:bubbleLeft`、`sample:bubbleRight`；自己放按鈕時設成 false）、光線（`lockExposure` 學背景時鎖住攝影機的自動曝光與白平衡、`compensateBrightness` 亮度補償、`autoRelearn` 光線大變化時自動重新學背景，預設都是 true）。
+安裝的設定：來源、偵測方式（`detector`：`'classic'` 預設、`'model'` 身體關鍵點模型）、鏡像、處理解析度（越小越快）、每秒處理次數、學背景的格數、學背景前倒數幾秒（`learnDelay`，攝影機預設 3、範例影片 0）、姿勢的確認格數、門檻、提示、自動開始、範例影片的按鈕（`sampleButtons`，預設 true：來源是範例影片時自動加上影片裡的人會去按的按鈕，id 是 `sample:waveRight`、`sample:waveLeft`、`sample:start`、`sample:next`、`sample:bubbleLeft`、`sample:bubbleRight`；自己放按鈕時設成 false）、光線（`lockExposure` 學背景時鎖住攝影機的自動曝光與白平衡、`compensateBrightness` 亮度補償、`autoRelearn` 光線大變化時自動重新學背景，預設都是 true）。
 
 ```ts height=360
 import camkit, { CamKitKey, type CamKitOptions } from '@engine/packages/camkit';
@@ -114,6 +114,27 @@ const cam = world.getResource(CamKitKey)!;
 ui.loadString(`<UI><UICamView overlay="debug"/></UI>`);
 console.log('舉手門檻：', cam.thresholds.raise);
 cam.on('pose', (e) => console.log(`${cam.time.toFixed(1)} 秒：${e.pose}`));
+engine.start();
+```
+
+## CamDetector
+偵測方式：`'classic'`（預設，背景相減找人、膚色找手；不用下載模型）或 `'model'`（MediaPipe Pose 身體關鍵點模型的人像遮罩與手的關鍵點；不用學背景、不怕光線與長袖；第一次用攝影機時下載約 21 MB）。安裝時 `detector`，之後 `cam.setDetector()` 換。model 播範例影片時用影片腳本的骨架代替模型（程式畫的人形模型認不出來），不會下載。
+
+```ts height=360
+import camkit, { CamKitKey, type CamDetector } from '@engine/packages/camkit';
+
+spawn.camera(world);
+const plugins = new PluginManager(engine, { api: engineApi });
+await plugins.install(camkit, { source: 'sample' });
+const cam = world.getResource(CamKitKey)!;
+ui.loadString(`<UI><UICamView overlay="debug"/></UI>`);
+const show = () => console.log(`${cam.detector}：狀態 ${cam.status}，手 ${cam.hands.left.source}`);
+show(); // classic：先學背景
+setTimeout(async () => {
+  const next: CamDetector = 'model';
+  await cam.setDetector(next); // 重新開始；model 不用學背景
+  show();
+}, 8000);
 engine.start();
 ```
 
@@ -242,7 +263,7 @@ engine.start();
 ```
 
 ## CamHand
-手（膚色）：`found` 找到手、`active` 手舉到肩膀附近以上（手放在桌上時停用）、`x`、`y` 平滑後的位置（畫面座標）。`cam.hand` 是游標（畫面右側的手；停留按鈕游標、左手、右手都接受）；`cam.hands.left`、`cam.hands.right` 是分開追蹤的左右手（以玩家為準，和姿勢的左右一樣）。這裡左手畫綠色圈、右手畫紅色圈、游標畫白點：範例影片 4 秒舉左手、5.6 秒舉雙手、19～23 秒左手停在兩個位置上。畫面座標換成介面座標用 `<UICamView>` 的 `videoRect`（畫面在介面上的範圍）。
+手（classic 用膚色、model 用身體關鍵點，`source` 是 `'skin'` 或 `'pose'`）：`found` 找到手、`active` 手舉到肩膀附近以上（手放在桌上時停用）、`x`、`y` 平滑後的位置（畫面座標）。`cam.hand` 是游標（畫面右側的手；停留按鈕游標、左手、右手都接受）；`cam.hands.left`、`cam.hands.right` 是分開追蹤的左右手（以玩家為準，和姿勢的左右一樣）。這裡左手畫綠色圈、右手畫紅色圈、游標畫白點：範例影片 4 秒舉左手、5.6 秒舉雙手、19～23 秒左手停在兩個位置上。畫面座標換成介面座標用 `<UICamView>` 的 `videoRect`（畫面在介面上的範圍）。
 
 ```ts height=360
 import camkit, { CamKitKey, type CamHand, type UICamView } from '@engine/packages/camkit';
@@ -437,7 +458,7 @@ engine.start();
 ```
 
 ## CamDebugLayer
-偵錯圖層：`silhouette`（剪影）、`head`（頭的範圍與外框）、`baseline`（基準線）、`sides`（頭兩側最高點）、`hand`（左手綠色圈、右手紅色圈、游標白點、肩膀）、`buttons`。`cam.drawDebug(ctx, 寬, 高, 圖層)` 畫在任何畫布上，座標是 0～寬、0～高：疊在 `<UICamView>` 上時先移到它的 `videoRect`。
+偵錯圖層：`silhouette`（剪影）、`head`（頭的範圍與外框）、`baseline`（基準線）、`sides`（頭兩側最高點）、`hand`（左手綠色圈、右手紅色圈、游標白點、肩膀）、`buttons`、`skeleton`（身體關鍵點的骨架，`detector: 'model'` 時才有）。`cam.drawDebug(ctx, 寬, 高, 圖層)` 畫在任何畫布上，座標是 0～寬、0～高：疊在 `<UICamView>` 上時先移到它的 `videoRect`。
 
 ```ts height=360
 import camkit, { CamKitKey, type CamDebugLayer, type UICamView } from '@engine/packages/camkit';

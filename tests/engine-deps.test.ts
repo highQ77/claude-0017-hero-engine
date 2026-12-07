@@ -19,6 +19,8 @@ test('import 的第三方套件都列在 ENGINE_DEPS', () => {
     )) {
       const spec = m[1];
       if (spec.startsWith('@engine') || spec.startsWith('virtual:') || spec.startsWith('node:')) continue;
+      // 檔案的網址（'套件/檔案?url'）：是素材，不是要預先打包的程式
+      if (spec.includes('?')) continue;
       if (!ENGINE_DEPS.includes(spec)) missing.add(`${spec}（${file.replace('../', '')}）`);
     }
   }

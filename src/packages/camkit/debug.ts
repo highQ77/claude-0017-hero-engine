@@ -2,10 +2,11 @@
  * 偵錯畫面：剪影、頭的範圍、基準線、頭兩側最高點、手、按鈕。
  * 只用數字與剪影遮罩畫（不用 opencv）；座標是畫面座標 × width、height。
  */
+import { POSE_LINES } from './pose';
 import type { CamKitImpl } from './camkit';
 import type { CamDebugLayer, DebugCanvas } from './types';
 
-const ALL: readonly CamDebugLayer[] = ['silhouette', 'head', 'baseline', 'sides', 'hand', 'buttons'];
+const ALL: readonly CamDebugLayer[] = ['silhouette', 'head', 'baseline', 'sides', 'hand', 'buttons', 'skeleton'];
 
 /** 剪影的圖片（每一格重新填）：key 是 CamKit，避免多個 CamKit 互相覆蓋 */
 const silCanvas = new WeakMap<object, { canvas: HTMLCanvasElement | OffscreenCanvas; image: ImageData }>();
@@ -142,6 +143,28 @@ export function drawDebug(
       ctx.arc(cam.hand.x * width, cam.hand.y * height, 4, 0, Math.PI * 2);
       ctx.fill();
     }
+  }
+  // 身體關鍵點（detector: 'model'）：頭、肩膀、手臂
+  const lm = cam.pxPose;
+  if (on.has('skeleton') && lm && W) {
+    const ok = (i: number) => (lm[i]?.v ?? 0) >= 0.5;
+    ctx.strokeStyle = '#b48cff';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    for (const [a, b] of POSE_LINES) {
+      if (!ok(a) || !ok(b)) continue;
+      ctx.moveTo(lm[a].x * sx, lm[a].y * sy);
+      ctx.lineTo(lm[b].x * sx, lm[b].y * sy);
+    }
+    ctx.stroke();
+    ctx.fillStyle = '#b48cff';
+    for (const [a, b] of POSE_LINES)
+      for (const i of [a, b]) {
+        if (!ok(i)) continue;
+        ctx.beginPath();
+        ctx.arc(lm[i].x * sx, lm[i].y * sy, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
   }
   if (on.has('buttons')) {
     for (const btn of cam.buttons) {

@@ -4,6 +4,7 @@
  *
  *   亮度補償：背景區域（不是人的地方）現在的平均亮度 → 學到的亮度，整個畫面乘上倍率（自動曝光沒鎖住時）
  *   剪影：MOG2 背景相減（學 learnFrames 格後只用來比較）、去陰影、開運算、閉運算
+ *   detector: 'model' 時剪影是外面給的人像遮罩（MediaPipe），不學背景、不補償、不更新背景
  *   選擇性更新背景：每 UPDATE_EVERY 格，把人的位置（放大一圈）換成背景，其他地方慢慢學（光線慢慢變也跟得上，人不會被學進去）
  *   最大區塊：外框、只有它的遮罩（給 upperBody.ts 讀像素）
  *   移動：前後格相減 → 按鈕用的變化遮罩、滑動用的移動區域（面積、重心、分散程度）
@@ -188,17 +189,19 @@ export class Vision {
    * @param src 這一格的畫面（W×H CV_8UC4，已經鏡像）
    * @param th 門檻
    * @param wantSkin 要不要找膚色（手的游標）
-   * @param opts compensate：亮度補償；frameTime：一格幾秒（背景更新的速度用）
+   * @param opts compensate：亮度補償；frameTime：一格幾秒（背景更新的速度用）；
+   *   silhouette：外面給的剪影（W×H，0／255，人像遮罩），有給時不做背景相減
    */
   process(
     src: Mat,
     th: CamKitThresholds,
     wantSkin = true,
-    opts: { compensate?: boolean; frameTime?: number } = {},
+    opts: { compensate?: boolean; frameTime?: number; silhouette?: Uint8Array } = {},
   ): VisionFrame {
     const cv = this.cv;
     const { W, H } = this;
-    const learnNow = this.frames < this.learnFrames;
+    const external = opts.silhouette;
+    const learnNow = !external && this.frames < this.learnFrames;
     cv.cvtColor(src, this.rgb, cv.COLOR_RGBA2RGB);
     cv.cvtColor(src, this.gray, cv.COLOR_RGBA2GRAY);
     cv.GaussianBlur(this.gray, this.gray, new cv.Size(this.blur, this.blur), 0);
@@ -206,7 +209,9 @@ export class Vision {
     // 0. 亮度補償：背景區域的平均亮度和學到的比，整個畫面乘上倍率
     let gain = 1;
     let bgShare = 1;
-    if (learnNow) {
+    if (external) {
+      // 人像遮罩：不用背景
+    } else if (learnNow) {
       this.gray.copyTo(this.refGray);
       cv.resize(this.refGray, this.gridRef, new cv.Size(GRID_W, GRID_H), 0, 0, cv.INTER_AREA);
     } else {
@@ -221,13 +226,17 @@ export class Vision {
       }
     }
     this.gain = gain;
-    if (gain !== 1) this.rgb.convertTo(this.input, -1, gain, 0);
-    else this.rgb.copyTo(this.input);
-
-    // 1. 剪影：前 learnFrames 格學背景，之後只比較（坐著不動是常態，人不能被學進背景）
-    this.fgbg.apply(this.input, this.fg, learnNow ? -1 : 0);
+    if (external) {
+      // 1. 剪影：人像遮罩
+      (this.fg.data as Uint8Array).set(external.subarray(0, W * H));
+    } else {
+      if (gain !== 1) this.rgb.convertTo(this.input, -1, gain, 0);
+      else this.rgb.copyTo(this.input);
+      // 1. 剪影：前 learnFrames 格學背景，之後只比較（坐著不動是常態，人不能被學進背景）
+      this.fgbg.apply(this.input, this.fg, learnNow ? -1 : 0);
+      cv.threshold(this.fg, this.fg, 200, 255, cv.THRESH_BINARY); // 去掉陰影（127）
+    }
     this.frames++;
-    cv.threshold(this.fg, this.fg, 200, 255, cv.THRESH_BINARY); // 去掉陰影（127）
     cv.morphologyEx(this.fg, this.raw, cv.MORPH_OPEN, this.k3); // 去雜點
     this.closeDisk(this.raw, this.sil); // 補破洞
 
@@ -274,7 +283,9 @@ export class Vision {
       return empty;
     }
     empty.silArea = cv.countNonZero(this.sil) / (W * H);
-    const update = () => this.updateBackground(th, empty.silArea, bgShare, opts.frameTime ?? 1 / 30);
+    const update = () => {
+      if (!external) this.updateBackground(th, empty.silArea, bgShare, opts.frameTime ?? 1 / 30);
+    };
 
     // 3. 面積最大的區塊，只留下它（其他雜點不算）
     const cs = new cv.MatVector();

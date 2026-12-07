@@ -6,6 +6,7 @@
  * 投影到 480×360 的畫面。人面對鏡頭（不是鏡像）：畫面右邊是他的左手。
  */
 import type { CamButtonDef } from './types';
+import type { PosePoint } from './pose';
 import type { CV, Mat } from './cv';
 
 /** 範例影片的寬、高（像素） */
@@ -400,6 +401,60 @@ function drawPerson(cv: CV, m: Mat, J: Joints): void {
     limb(J[`el${s}`], J[`ha${s}`], 0.085, skin);
     cv.circle(m, P(J[`ha${s}`]), w(0.055, J[`ha${s}`].z), skin, -1, cv.LINE_AA);
   }
+}
+
+/**
+ * 範例影片某個時間的身體關鍵點（MediaPipe Pose 的 33 點編號，只填頭、肩、肘、手），用腳本的骨架算出來：
+ * detector: 'model' 播範例影片時用它代替模型（程式畫的人形模型認不出來）。
+ * 標籤和模型一樣：面對鏡頭的人，標籤「左」在畫面右邊（鏡像時也是）
+ * @param time 秒
+ * @param W 處理的寬
+ * @param H 處理的高
+ * @param mirror 畫面有沒有鏡像
+ * @returns 33 個點（像素）；人不在畫面裡的點 v 是 0
+ */
+export function sampleLandmarks(time: number, W: number, H: number, mirror: boolean): PosePoint[] {
+  const J = sampleScriptAt(time).joints;
+  const sx = W / SAMPLE_WIDTH;
+  const sy = H / SAMPLE_HEIGHT;
+  const pt = (p: V3): PosePoint => {
+    const q = proj(p);
+    const x = (mirror ? SAMPLE_WIDTH - q.x : q.x) * sx;
+    const y = q.y * sy;
+    return { x, y, v: x >= 0 && x <= W && y >= 0 && y <= H ? 1 : 0 };
+  };
+  const out: PosePoint[] = Array.from({ length: 33 }, () => ({ x: 0, y: 0, v: 0 }));
+  // 標籤「左」在畫面右邊：沒有鏡像時是腳本的 R（畫面右邊），鏡像時是 L（翻到右邊）
+  const [A, B] = mirror ? (['L', 'R'] as const) : (['R', 'L'] as const);
+  const ear = (dx: number) => pt(add(J.head, V(dx, 0, 0)));
+  out[0] = pt(J.head);
+  // 耳朵：頭的兩側；標籤左耳和左肩同一邊
+  const leftEarDx = (J[`sh${A}`].x > J[`sh${B}`].x ? 1 : -1) * 0.07;
+  out[7] = ear(leftEarDx);
+  out[8] = ear(-leftEarDx);
+  for (const [side, s] of [
+    [0, A],
+    [1, B],
+  ] as const) {
+    out[11 + side] = pt(J[`sh${s}`]);
+    out[13 + side] = pt(J[`el${s}`]);
+    const hand = pt(J[`ha${s}`]);
+    for (const k of [15, 17, 19, 21]) out[k + side] = { ...hand };
+    out[23 + side] = pt(J[`hp${s}`]);
+  }
+  return out;
+}
+
+/**
+ * 只畫範例影片裡的人（黑色背景）：detector: 'model' 播範例影片時當成人像遮罩
+ * @param out 480×360 的 CV_8UC4（不是時重新配置）
+ * @param time 秒
+ */
+export function renderSamplePerson(cv: CV, out: Mat, time: number): void {
+  if (out.rows !== SAMPLE_HEIGHT || out.cols !== SAMPLE_WIDTH || out.type() !== cv.CV_8UC4)
+    out.create(SAMPLE_HEIGHT, SAMPLE_WIDTH, cv.CV_8UC4);
+  out.setTo(new cv.Scalar(0, 0, 0, 0));
+  drawPerson(cv, out, sampleScriptAt(time).joints);
 }
 
 /**

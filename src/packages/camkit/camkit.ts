@@ -8,14 +8,17 @@ import { DEFAULT_THRESHOLDS } from './defaults';
 import { ClapDetector } from './clap';
 import { HandTracker, type SideHand } from './hand';
 import { LightWatch } from './lighting';
+import type { PoseModel } from './mediapipe';
+import { type PoseHand, type PoseLandmarks, poseHands } from './pose';
 import { MotionTracker } from './motion';
 import { classifyPose, leanAmount, PoseFilter } from './posture';
-import { SAMPLE_BUTTONS, sampleButtonShown } from './sample';
+import { renderSamplePerson, SAMPLE_BUTTONS, sampleButtonShown, sampleLandmarks } from './sample';
 import { defaultMirror, type FrameSource, openSource } from './source';
 import type {
   CamAnchor,
   CamBaseline,
   CamBody,
+  CamDetector,
   CamButton,
   CamButtonDef,
   CamDebugLayer,
@@ -46,6 +49,8 @@ const TOO_CLOSE = 0.08;
 /** 提示文字 */
 export const PROMPTS = {
   starting: '正在開啟攝影機…',
+  /** detector: 'model' 第一次下載模型 */
+  loadingModel: '正在載入身體偵測模型…',
   learning: '請離開座位，正在學習背景',
   /** 倒數中：「請離開座位，3 秒後開始學背景」 */
   countdown: (seconds: number) => `請離開座位，${seconds} 秒後開始學背景`,
@@ -73,7 +78,10 @@ export function promptFor(s: {
   countdown?: number;
   /** 光線大變化時會自動重新學背景 */
   autoRelearn?: boolean;
+  /** 正在下載身體偵測模型 */
+  loadingModel?: boolean;
 }): string | null {
+  if (s.loadingModel && s.status === 'starting') return PROMPTS.loadingModel;
   if (s.lightChanged && s.status !== 'learning' && s.status !== 'idle' && s.status !== 'error')
     return s.autoRelearn ? PROMPTS.lightAuto : PROMPTS.light;
   switch (s.status) {
@@ -96,7 +104,7 @@ export function promptFor(s: {
 
 /** 沒找到的手：位置留在上一次（沒有時在畫面中間） */
 function lostHand(prev: CamHand | null): CamHand {
-  return { found: false, active: false, x: prev?.x ?? 0.5, y: prev?.y ?? 0.5, source: 'skin' };
+  return { found: false, active: false, x: prev?.x ?? 0.5, y: prev?.y ?? 0.5, source: prev?.source ?? 'skin' };
 }
 
 export class CamKitImpl implements CamKit {
@@ -118,6 +126,13 @@ export class CamKitImpl implements CamKit {
   private readonly options: CamKitOptions;
   private sourceSpec: CamSource;
   private source: FrameSource | null = null;
+  private detectorKind: CamDetector;
+  /** 身體關鍵點模型（detector: 'model'、不是範例影片時才載入；載入一次之後一直用） */
+  private model: PoseModel | null = null;
+  private loadingModel = false;
+  /** 範例影片的人像遮罩（model 模式）：只畫人的 480×360、灰階、縮小後 */
+  private sampleMats: { person: Mat; gray: Mat; small: Mat } | null = null;
+  private readonly emptyMask: { data: Uint8Array | null } = { data: null };
   private vision: Vision | null = null;
   private frame: Mat | null = null;
   private W = 0;
@@ -136,6 +151,8 @@ export class CamKitImpl implements CamKit {
   private readonly lightWatch = new LightWatch(() => this.thresholds);
   /** 最近一格的身體（像素，偵錯畫面用） */
   pxBody: PxBody | null = null;
+  /** 最近一格的身體關鍵點（像素，model 模式；偵錯畫面用） */
+  pxPose: PoseLandmarks | null = null;
   /** 最近一格的手（像素，偵錯畫面用） */
   pxHand: { x: number; y: number; active: boolean; shoulder: { x: number; y: number } | null } | null = null;
   private sampleTime = 0;
@@ -153,6 +170,7 @@ export class CamKitImpl implements CamKit {
   ) {
     this.options = options;
     this.sourceSpec = options.source ?? 'camera';
+    this.detectorKind = options.detector ?? 'classic';
     this.mirror = options.mirror ?? defaultMirror(this.sourceSpec);
     this.thresholds = { ...DEFAULT_THRESHOLDS, ...options.thresholds };
     const th = () => this.thresholds;
@@ -184,6 +202,20 @@ export class CamKitImpl implements CamKit {
   }
 
   // ───────── 狀態 ─────────
+
+  get detector(): CamDetector {
+    return this.detectorKind;
+  }
+
+  /** 每秒處理幾次（預設 30） */
+  private get rate(): number {
+    return this.options.rate ?? 30;
+  }
+
+  /** model 模式：不學背景（人像遮罩） */
+  private get isModel(): boolean {
+    return this.detectorKind === 'model';
+  }
 
   get pose(): CamPose {
     return this.filter.confirmed;
@@ -241,6 +273,29 @@ export class CamKitImpl implements CamKit {
       source.stop();
       return;
     }
+    // model 模式、真的影像：第一次要載入模型（範例影片用腳本的骨架，不用模型）
+    if (this.isModel && !source.isSample && !this.model) {
+      this.loadingModel = true;
+      this.updatePrompt();
+      try {
+        const { createPoseModel } = await import('./mediapipe');
+        const model = await createPoseModel();
+        if (this.disposed) model.close();
+        else this.model = model;
+      } catch (err) {
+        this.loadingModel = false;
+        if (gen !== this.generation) return;
+        source.stop();
+        this.error = `身體偵測模型載入失敗（${(err as Error)?.message ?? err}），請檢查網路後重試，或改用 detector: 'classic'`;
+        this.setStatus('error');
+        return;
+      }
+      this.loadingModel = false;
+      if (gen !== this.generation) {
+        source.stop();
+        return;
+      }
+    }
     this.source = source;
     this.sampleTime = 0;
     this.acc = Number.POSITIVE_INFINITY; // 下一幀馬上處理
@@ -248,7 +303,7 @@ export class CamKitImpl implements CamKit {
     this.disposeVision();
     this.countdown = this.learnDelay();
     if (this.countdown <= 0) this.setExposureLock(true);
-    this.setStatus('learning');
+    this.setStatus(this.isModel ? 'waiting' : 'learning');
     this.updatePrompt();
   }
 
@@ -275,7 +330,7 @@ export class CamKitImpl implements CamKit {
     this.countdown = Math.max(0, delay ?? this.learnDelay());
     // 倒數時放開自動曝光（讓攝影機適應現在的光線），開始學背景時再鎖住
     this.setExposureLock(this.countdown <= 0);
-    this.setStatus('learning');
+    this.setStatus(this.isModel ? 'waiting' : 'learning');
     this.emit('relearn', { reason });
     this.updatePrompt();
   }
@@ -283,7 +338,8 @@ export class CamKitImpl implements CamKit {
   /** 鎖住／放開攝影機的自動曝光與白平衡（lockExposure: false、不支援時不做事） */
   private setExposureLock(lock: boolean): void {
     const source = this.source;
-    if (!source?.setExposureLock || this.options.lockExposure === false) return;
+    // model 模式不用背景，攝影機自動調整比較好
+    if (!source?.setExposureLock || this.options.lockExposure === false || this.isModel) return;
     if (!lock) this.exposureLocked = false;
     // 放開後再鎖住：先放開讓攝影機回到自動，鎖住時用的是自動調好的值
     source.setExposureLock(lock).then(
@@ -298,8 +354,9 @@ export class CamKitImpl implements CamKit {
     return { exposureLocked: this.exposureLocked, gain: this.gain, changed: this.lightChanged };
   }
 
-  /** 學背景前倒數幾秒：learnDelay；沒設定時攝影機 3 秒、範例影片 0 */
+  /** 學背景前倒數幾秒：learnDelay；沒設定時攝影機 3 秒、範例影片 0；model 模式不學背景，不倒數 */
   private learnDelay(): number {
+    if (this.isModel) return 0;
     return this.options.learnDelay ?? (this.sourceSpec === 'sample' ? 0 : 3);
   }
 
@@ -320,6 +377,14 @@ export class CamKitImpl implements CamKit {
     this.mirror = this.options.mirror ?? defaultMirror(source);
     this.syncSampleButtons();
     if (running || this.options.autoStart !== false) await this.start();
+  }
+
+  async setDetector(detector: CamDetector): Promise<void> {
+    if (detector === this.detectorKind) return;
+    const running = this.status !== 'idle';
+    this.stop();
+    this.detectorKind = detector;
+    if (running) await this.start();
   }
 
   async listCameras(): Promise<{ deviceId: string; label: string }[]> {
@@ -413,7 +478,7 @@ export class CamKitImpl implements CamKit {
       this.updatePrompt();
       return;
     }
-    const interval = 1 / Math.max(1, this.options.rate ?? 30);
+    const interval = 1 / Math.max(1, this.rate);
     this.acc += dt;
     if (this.acc < interval - 1e-6) return;
     // 跟不上時不補（丟掉落後的格數）
@@ -435,9 +500,10 @@ export class CamKitImpl implements CamKit {
       this.disposeVision();
       this.W = W;
       this.H = H;
-      this.vision = new Vision(this.cv, W, H, this.options.learnFrames ?? 40);
+      // model 模式不學背景（剪影是人像遮罩）
+      this.vision = new Vision(this.cv, W, H, this.isModel ? 0 : (this.options.learnFrames ?? 40));
       this.frame = new this.cv.Mat(H, W, this.cv.CV_8UC4);
-      if (this.status !== 'learning') {
+      if (this.status !== 'learning' && !this.isModel) {
         this.resetTracking();
         this.setStatus('learning');
       }
@@ -452,9 +518,19 @@ export class CamKitImpl implements CamKit {
     this.lastProcess = this.engineTime;
 
     const th = this.thresholds;
-    const v = this.vision!.process(this.frame!, th, true, {
+    // model 模式：身體關鍵點與人像遮罩（範例影片用腳本的骨架）
+    let pose: PoseLandmarks | null = null;
+    let silhouette: Uint8Array | undefined;
+    if (this.isModel) {
+      const d = this.detectPose(source, W, H);
+      pose = d.landmarks;
+      silhouette = d.mask ?? this.blankMask(W * H);
+    }
+    this.pxPose = pose;
+    const v = this.vision!.process(this.frame!, th, !this.isModel, {
       compensate: this.options.compensateBrightness !== false,
-      frameTime: 1 / Math.max(1, this.options.rate ?? 30),
+      frameTime: 1 / Math.max(1, this.rate),
+      silhouette,
     });
     this.gain = v.gain;
     if (v.learning) {
@@ -463,9 +539,9 @@ export class CamKitImpl implements CamKit {
       this.updatePrompt();
       return;
     }
-    this.lightChanged = v.silArea > th.lightArea;
-    // 光線大變化持續一陣子：自動重新學背景（先倒數讓玩家離開座位）
-    if (this.options.autoRelearn !== false && this.lightWatch.push(now, v.silArea)) {
+    // 光線大變化持續一陣子：自動重新學背景（先倒數讓玩家離開座位）；model 模式沒有背景
+    this.lightChanged = !this.isModel && v.silArea > th.lightArea;
+    if (!this.isModel && this.options.autoRelearn !== false && this.lightWatch.push(now, v.silArea)) {
       this.relearnFor('light');
       return;
     }
@@ -513,8 +589,11 @@ export class CamKitImpl implements CamKit {
       }
     } else this.motion.reset();
 
-    // 手的游標
-    if (r.found) {
+    // 手的游標、左右手、拍手
+    if (r.found && this.isModel) {
+      const sides = this.modelHands(pose, W, H);
+      this.stepClap(now, sides.left, sides.right, []);
+    } else if (r.found) {
       const h = this.handTracker.update(v.skin, W, H, r.body ? { x: r.body.hx, y: r.body.top } : undefined);
       this.pxHand = h.found ? { x: h.x, y: h.y, active: h.active, shoulder: h.shoulder } : null;
       if (h.found) this.hand = { found: true, active: h.active, x: h.x / W, y: h.y / H, source: 'skin' };
@@ -526,15 +605,12 @@ export class CamKitImpl implements CamKit {
       this.hands = this.mirror
         ? { left: side(left, this.hands.left), right: side(right, this.hands.right) }
         : { left: side(right, this.hands.left), right: side(left, this.hands.right) };
-      // 拍手（辨識中才算）：兩隻手分開後很快合在一起
-      const base = this.upper.base;
-      if (this.status === 'tracking' && base) {
-        const c = this.clap.push(now, { left, right, skin: v.skin.map((b) => b.r), S: base.w, H });
-        if (c) {
-          this.emit('gesture', { gesture: 'clap', x: c.x / W, y: c.y / H });
-          this.devicePulse('clap');
-        }
-      } else this.clap.reset();
+      this.stepClap(
+        now,
+        left,
+        right,
+        v.skin.map((b) => b.r),
+      );
     } else if (!this.present) {
       this.handTracker.reset();
       this.pxHand = null;
@@ -547,6 +623,69 @@ export class CamKitImpl implements CamKit {
   }
 
   // ───────── 內部 ─────────
+
+  /** 拍手（辨識中才算）：兩隻手分開後很快合在一起；left、right 是畫面左右的手（像素） */
+  private stepClap(
+    now: number,
+    left: SideHand,
+    right: SideHand,
+    skin: { x: number; y: number; width: number; height: number }[],
+  ): void {
+    const base = this.upper.base;
+    if (this.status !== 'tracking' || !base) {
+      this.clap.reset();
+      return;
+    }
+    const c = this.clap.push(now, { left, right, skin, S: base.w, H: this.H });
+    if (c) {
+      this.emit('gesture', { gesture: 'clap', x: c.x / this.W, y: c.y / this.H });
+      this.devicePulse('clap');
+    }
+  }
+
+  /** model 模式的手：關鍵點 → 游標、玩家的左右手；傳回畫面左右的手（拍手用） */
+  private modelHands(pose: PoseLandmarks | null, W: number, H: number): { left: SideHand; right: SideHand } {
+    const ph = poseHands(pose, W, H, this.mirror, this.thresholds);
+    const toCam = (s: PoseHand, prev: CamHand): CamHand =>
+      s.found ? { found: true, active: s.active, x: s.x / W, y: s.y / H, source: 'pose' } : lostHand(prev);
+    const c = ph.cursor;
+    this.pxHand = c.found ? { x: c.x, y: c.y, active: c.active, shoulder: c.shoulder } : null;
+    this.hand = toCam(c, this.hand);
+    this.hands = { left: toCam(ph.left, this.hands.left), right: toCam(ph.right, this.hands.right) };
+    return { left: ph.screenLeft, right: ph.screenRight };
+  }
+
+  /**
+   * model 模式的一格：範例影片用腳本的骨架與只畫人的遮罩；其他來源用模型
+   * @returns 關鍵點（像素）與人像遮罩（W×H，0／255；下一格之前有效）
+   */
+  private detectPose(
+    source: FrameSource,
+    W: number,
+    H: number,
+  ): { landmarks: PoseLandmarks | null; mask: Uint8Array | null } {
+    if (source.isSample) {
+      const cv = this.cv;
+      const m = (this.sampleMats ??= { person: new cv.Mat(), gray: new cv.Mat(), small: new cv.Mat() });
+      renderSamplePerson(cv, m.person, this.sampleTime);
+      cv.cvtColor(m.person, m.gray, cv.COLOR_RGBA2GRAY);
+      cv.resize(m.gray, m.small, new cv.Size(W, H), 0, 0, cv.INTER_NEAREST);
+      if (this.mirror) {
+        cv.flip(m.small, m.gray, 1);
+        cv.threshold(m.gray, m.small, 0, 255, cv.THRESH_BINARY);
+      } else cv.threshold(m.small, m.small, 0, 255, cv.THRESH_BINARY);
+      const landmarks = sampleLandmarks(this.sampleTime, W, H, this.mirror);
+      return { landmarks: landmarks.some((p) => p.v > 0) ? landmarks : null, mask: m.small.data as Uint8Array };
+    }
+    if (!this.model || !this.frame) return { landmarks: null, mask: null };
+    return this.model.detect(this.frame.data as Uint8Array, W, H, this.engineTime * 1000);
+  }
+
+  /** 全黑的遮罩（沒有人） */
+  private blankMask(n: number): Uint8Array {
+    if (this.emptyMask.data?.length !== n) this.emptyMask.data = new Uint8Array(n);
+    return this.emptyMask.data;
+  }
 
   private toBody(b: PxBody, area: number): CamBody {
     const { W, H } = this;
@@ -630,6 +769,7 @@ export class CamKitImpl implements CamKit {
             lightChanged: this.lightChanged,
             countdown: this.countdown,
             autoRelearn: this.options.autoRelearn !== false,
+            loadingModel: this.loadingModel,
           });
     if (p !== this.prompt) {
       this.prompt = p;
@@ -651,6 +791,7 @@ export class CamKitImpl implements CamKit {
     this.body = null;
     this.pxBody = null;
     this.pxHand = null;
+    this.pxPose = null;
     this.lean = 0;
     this.lightChanged = false;
     this.lightWatch.reset();
@@ -670,6 +811,8 @@ export class CamKitImpl implements CamKit {
     this.vision = null;
     this.frame?.delete();
     this.frame = null;
+    if (this.sampleMats) for (const m of Object.values(this.sampleMats)) m.delete();
+    this.sampleMats = null;
     this.W = this.H = 0;
   }
 
@@ -679,6 +822,8 @@ export class CamKitImpl implements CamKit {
     this.device?.releaseAll();
     this.device = null;
     this.listeners.clear();
+    this.model?.close();
+    this.model = null;
     this.disposed = true;
   }
 }

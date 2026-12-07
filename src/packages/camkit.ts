@@ -47,6 +47,7 @@ export type {
   CamButtonDef,
   CamButtonEvents,
   CamDebugLayer,
+  CamDetector,
   CamGesture,
   CamHand,
   CamKit,

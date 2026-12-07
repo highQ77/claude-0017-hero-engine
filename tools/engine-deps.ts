@@ -21,6 +21,8 @@ export const ENGINE_DEPS = [
   'd3-zoom',
   // opencv.js（套件 @engine/packages/opencv，電腦視覺；約 10 MB，安裝套件時才動態載入）
   '@techstark/opencv-js',
+  // MediaPipe Pose（套件 @engine/packages/camkit 的 detector: 'model'；只在 camkit 內部用，用到時才動態載入）
+  '@mediapipe/tasks-vision',
   ...[
     'controls/OrbitControls.js',
     'controls/TransformControls.js',
