@@ -331,8 +331,9 @@ export function createCamButtonClass(
     override tick(): boolean {
       if (this.isDestroyed) return false;
       this.sync();
-      // 進度、閃爍改變時重畫
-      const p = Math.round(this.camButton.progress * 50) / 50;
+      // 進度、閃爍改變時重畫。showProgress="false"：不畫進度（遊戲自己畫在分層的畫布上），進度改變時不用重畫介面
+      //（停留時進度每秒變 40 次，每次都要重畫按鈕那一塊；Safari 用 CPU 畫介面，很耗時間）
+      const p = bool(this.attrs.showProgress, true) ? Math.round(this.camButton.progress * 50) / 50 : 0;
       if (p !== this.lastProgress || this.camButton.hover !== this.lastHover || this.flash > 0) {
         this.lastProgress = p;
         this.lastHover = this.camButton.hover;
@@ -419,7 +420,7 @@ export function createCamButtonClass(
         ctx.roundRect(x, y, w, h, Math.min(numAttr(this.attrs.radius, 14), w / 2, h / 2));
         ctx.fill();
       }
-      if (b.progress > 0 && !b.coolingDown) {
+      if (b.progress > 0 && !b.coolingDown && bool(this.attrs.showProgress, true)) {
         ctx.strokeStyle = this.attrs.progressColor ?? '#ffd23f';
         ctx.fillStyle = this.attrs.progressColor ?? '#ffd23f';
         if (b.trigger === 'dwell') {

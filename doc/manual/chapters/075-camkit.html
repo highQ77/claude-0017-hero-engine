@@ -453,6 +453,7 @@ engine.start();
   <tr><td><code>sideLeft</code>／<code>sideRight</code></td><td>頭的旁邊</td><td>停留按鈕：手伸到頭旁邊停住</td></tr>
 </table>
 <p>介面裡用 <code>&lt;UICamButton&gt;</code>：外觀是一般按鈕，加上停留的圓環、揮動的能量條，觸發時閃一下，事件 <code>press</code>（<code>onPress="…"</code>）、<code>enter</code>、<code>leave</code>。有 <code>anchor</code> 時跟著玩家擺放（校正前不顯示）；沒有時照一般排版，位置換算成攝影機座標（對齊 <code>&lt;UICamView&gt;</code> 的顯示範圍）。開發時也可以用滑鼠按。</p>
+<p>停留、揮動時進度一直變，按鈕每次都要重畫（停留時每秒約 40 次）；Safari 用 CPU 畫介面，每次都要幾毫秒。在意效能時加上 <code>showProgress="false"</code>：按鈕不畫圓環、能量條，進度改變時也不重畫，改由遊戲讀 <code>button.camButton.progress</code>（或 <code>cam.button(id).progress</code>）畫在最上層的 <code>&lt;UICanvas&gt;</code> 上（最上層、上面沒有東西的畫布會分層顯示，畫圖時介面不用重畫）。</p>
 <script type="text/plain" class="example" data-lang="ts" data-title="體感按鈕" data-height="400">
 import { engineApi, PluginManager } from '@engine/plugins';
 import { spawn } from '@engine/render';
