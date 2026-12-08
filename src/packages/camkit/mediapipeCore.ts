@@ -5,7 +5,7 @@
  * 這裡的偵測器是同步的（呼叫 detect 的執行緒會等推論做完）。平常由 mediapipe.worker.ts 在 Web Worker 裡執行，
  * 不能用 Worker 時 mediapipe.ts 才在主執行緒上直接用。
  */
-import { HandLandmarker, PoseLandmarker } from '@mediapipe/tasks-vision';
+import { HandLandmarker, type MPMask, PoseLandmarker } from '@mediapipe/tasks-vision';
 import type { PosePoint } from './pose';
 
 /** 模型的檔案網址（Worker 裡相對網址的基準不同，要給完整網址） */
@@ -50,6 +50,69 @@ const OPTIONS = {
 
 /** GPU 找到人、遮罩卻一直是空的（有些顯示卡讀不回遮罩）幾格後改用 CPU */
 const EMPTY_MASK_FRAMES = 5;
+
+/** 讀 GPU 遮罩用的 framebuffer 與緩衝（每個 WebGL context 一份，重複用） */
+const maskReaders = new WeakMap<WebGL2RenderingContext, { fb: WebGLFramebuffer; buf: Uint8Array }>();
+
+/**
+ * GPU 的遮罩（WebGL 貼圖）用 RGBA／UNSIGNED_BYTE 讀回來（R 通道是 0～255 的機率）。
+ * MediaPipe 1.3.0 的 getAsFloat32Array 一律用 FLOAT 讀貼圖，但有些 GPU（實測 Apple GPU 的 Safari、Chrome）
+ * 遮罩貼圖只能用 RGBA／UNSIGNED_BYTE 讀（IMPLEMENTATION_COLOR_READ_TYPE），FLOAT 會 INVALID_OPERATION、
+ * 讀回來全是 0，遮罩一直是空的就改用 CPU 了。在 320×240 讀一次約 1 毫秒
+ * @returns RGBA 像素（m.width×m.height×4）；這個 GPU 可以用 FLOAT 讀、或讀失敗時 null（改用 MediaPipe 的讀法）
+ */
+function readMaskTexture(m: MPMask): Uint8Array | null {
+  const gl = m.canvas?.getContext('webgl2') as WebGL2RenderingContext | null | undefined;
+  if (!gl) return null;
+  let r = maskReaders.get(gl);
+  if (!r) {
+    const fb = gl.createFramebuffer();
+    if (!fb) return null;
+    r = { fb, buf: new Uint8Array(0) };
+    maskReaders.set(gl, r);
+  }
+  const n = m.width * m.height * 4;
+  if (r.buf.length !== n) r.buf = new Uint8Array(n);
+  // 借用 MediaPipe 的 context：改過的綁定都要還原
+  const prevFb = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
+  const pack = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING) as WebGLBuffer | null;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, r.fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, m.getAsWebGLTexture(), 0);
+  let ok =
+    gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE &&
+    gl.getParameter(gl.IMPLEMENTATION_COLOR_READ_TYPE) === gl.UNSIGNED_BYTE;
+  if (ok) {
+    if (pack) gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    while (gl.getError() !== gl.NO_ERROR) {
+      // 清掉之前的錯誤，才知道這次讀有沒有成功
+    }
+    gl.readPixels(0, 0, m.width, m.height, gl.RGBA, gl.UNSIGNED_BYTE, r.buf);
+    ok = gl.getError() === gl.NO_ERROR;
+    if (pack) gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack);
+  }
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, prevFb);
+  return ok ? r.buf : null;
+}
+
+/**
+ * 遮罩（機率）→ 0／255，縮放成 W×H（最近的點）
+ * @param m MediaPipe 的遮罩（只在 callback 裡有效）
+ * @param out 結果（W×H）
+ */
+function writeMask(m: MPMask, W: number, H: number, out: Uint8Array): void {
+  const u8 = !m.hasFloat32Array() && !m.hasUint8Array() && m.hasWebGLTexture() ? readMaskTexture(m) : null;
+  const f = u8 ? null : m.getAsFloat32Array();
+  const mw = m.width;
+  const mh = m.height;
+  for (let y = 0; y < H; y++) {
+    const row = (mh === H ? y : Math.min(mh - 1, Math.floor((y * mh) / H))) * mw;
+    for (let x = 0; x < W; x++) {
+      const k = row + (mw === W ? x : Math.min(mw - 1, Math.floor((x * mw) / W)));
+      out[y * W + x] = (u8 ? u8[k * 4] > 127 : f![k] > 0.5) ? 255 : 0;
+    }
+  }
+}
 
 const create = (paths: ModelPaths, delegate: 'GPU' | 'CPU') =>
   PoseLandmarker.createFromOptions(
@@ -109,20 +172,10 @@ export async function createPoseCore(paths: ModelPaths): Promise<PoseModel> {
         const lm = result.landmarks[0];
         if (!lm) return;
         out.landmarks = lm.map((p) => ({ x: p.x * W, y: p.y * H, z: p.z * W, v: p.visibility ?? 1 }));
-        // 遮罩只在 callback 裡有效：複製出來（0～1 的機率 → 0／255）
+        // 遮罩只在 callback 裡有效：複製出來（0～1 的機率 → 0／255；大小和畫面不同時取最近的點）
         const m = result.segmentationMasks?.[0];
         if (m && mask) {
-          const f = m.getAsFloat32Array();
-          if (m.width === W && m.height === H) {
-            for (let i = 0; i < f.length; i++) mask[i] = f[i] > 0.5 ? 255 : 0;
-          } else {
-            // 遮罩的大小和畫面不同：最近的點
-            for (let y = 0; y < H; y++) {
-              const row = Math.min(m.height - 1, Math.floor((y * m.height) / H)) * m.width;
-              for (let x = 0; x < W; x++)
-                mask[y * W + x] = f[row + Math.min(m.width - 1, Math.floor((x * m.width) / W))] > 0.5 ? 255 : 0;
-            }
-          }
+          writeMask(m, W, H, mask);
           out.mask = mask;
         }
       });
