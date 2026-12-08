@@ -357,6 +357,16 @@ export interface PresenceDetection {
 
 /** 手部模型多久沒看到這隻手就算不在（秒）：手揮太快、影像模糊時模型會短暫看不到，這段時間內靠身體模型 */
 const PRESENCE_KEEP = 0.5;
+/** 手部模型的手腕離身體模型某一邊的手腕幾個臉寬以內，算是「那一邊的手腕在這隻手上」 */
+const PRESENCE_WRIST_FACES = 1;
+/** 兩邊的手腕都在這隻手上時，另一邊看得到的程度要高出這麼多才扣分 */
+const PRESENCE_WRIST_MARGIN = 0.1;
+/** 扣多少（接在手臂上的代價是 0～1） */
+const PRESENCE_WRIST_PENALTY = 0.5;
+/** 兩隻手的位置近到這麼多個臉寬以內：疊在一起（dropOverlap） */
+const PRESENCE_OVERLAP_FACES = 1;
+/** 兩邊身體模型看得到的程度都至少這麼多：真的是兩隻手靠在一起（交叉），不拿掉 */
+const PRESENCE_OVERLAP_CLEAR = 0.85;
 /** 手部模型多久沒有新的結果就不用它（秒；模型太慢、卡住時改回只看身體模型，手不會全部消失） */
 const PRESENCE_STALE = 1;
 /** 手部模型的兩隻手，手心距離小於這麼多個臉寬：其實是同一隻手（模型偶爾把一隻手回報兩次，一左一右） */
@@ -505,6 +515,8 @@ export class HandPresence {
   private recent: { t: number; hands: PresenceHand[] } | null = null;
   /** 手部模型確認過、接著由身體模型跟著的位置（每格更新） */
   private readonly track: Record<HandSide, { x: number; y: number; t: number } | null> = { left: null, right: null };
+  /** 兩顆球疊在一起時拿掉的那一邊（dropOverlap；分開後清掉） */
+  private overlapDrop: HandSide | null = null;
   /** 上一格的結果（身體模型亂掉一格時沿用） */
   private lastOut: { left: PoseHand; right: PoseHand } | null = null;
   /** 每隻手的位置與速度（手部模型看到、配給這一邊時更新；像素、像素／秒） */
@@ -521,6 +533,7 @@ export class HandPresence {
     this.track.left = this.track.right = null;
     this.motion.left = this.motion.right = null;
     this.lastOut = null;
+    this.overlapDrop = null;
   }
 
   /** 這隻手現在應該在哪裡（照速度推算）；太久沒看到時 null */
@@ -641,8 +654,38 @@ export class HandPresence {
       return { ...h, found: true, active, x: s.hand.x, y: s.hand.y, wx: s.hand.wx, wy: s.hand.wy };
     };
     const result = { left: out('left'), right: out('right') };
+    this.dropOverlap(result, now, unit);
     this.lastOut = result;
     return result;
+  }
+
+  /**
+   * 兩顆球疊在同一隻手上：手部模型在那裡只看到一隻手、而且有一邊身體模型看得不夠清楚時，只留看得清楚的那一邊。
+   * 一隻手放下、在畫面外時，身體模型常把那隻手的手腕猜在舉起來的手上（看得到的程度 0.6～0.8）。
+   * 兩手真的交叉、靠在一起時兩邊都看得很清楚（接近 1），不會拿掉。拿掉哪一邊記下來，疊著的期間不換邊（不會閃）
+   */
+  private dropOverlap(result: { left: PoseHand; right: PoseHand }, now: number, unit: number): void {
+    const { left: l, right: r } = result;
+    if (!l.found || !r.found || Math.hypot(l.x - r.x, l.y - r.y) > PRESENCE_OVERLAP_FACES * unit) {
+      this.overlapDrop = null;
+      return;
+    }
+    const mx = (l.x + r.x) / 2;
+    const my = (l.y + r.y) / 2;
+    const recent = this.recent && now - this.recent.t <= PRESENCE_RECENT ? this.recent.hands : [];
+    const seenThere = recent.filter((h) => Math.hypot(h.x - mx, h.y - my) <= PRESENCE_AGREE_FACES * unit).length;
+    if (seenThere >= 2 || Math.min(l.v, r.v) >= PRESENCE_OVERLAP_CLEAR) {
+      this.overlapDrop = null;
+      return;
+    }
+    if (!this.overlapDrop) {
+      // 看得比較不清楚的那一邊；一樣時拿掉手部模型比較久沒確認的那一邊
+      const seenAt = (side: HandSide) => this.seen[side]?.t ?? Number.NEGATIVE_INFINITY;
+      this.overlapDrop =
+        l.v !== r.v ? (l.v < r.v ? 'left' : 'right') : seenAt('left') < seenAt('right') ? 'left' : 'right';
+    }
+    const side = this.overlapDrop;
+    result[side] = { ...result[side], found: false, active: false };
   }
 
   /**
@@ -691,6 +734,14 @@ export class HandPresence {
       if (arm) {
         // 接在這隻手臂上：手腕離手肘在前臂的長度以內（上臂長當作前臂長；看不到肩膀時用 1.5 個臉寬）
         c = armReach(h.wx, h.wy, arm, unit);
+        // 身體模型另一邊的手腕就在這隻手上，這一邊的手腕不在、或也在但看得比較不清楚：多半是另一隻手。
+        // 一隻手放下、看不到時，身體模型常把那隻手臂的手肘亂放（前臂的長度剛好也接得上舉起來的手），
+        // 手腕也常猜在舉起來的手上，但看得到的程度比較低（錄影：手舉過頭、另一隻手在畫面外，0.5～0.6 比 0.7～0.9）
+        const claim = (s: HandSide) =>
+          pose[s].found && Math.hypot(h.wx - pose[s].wx, h.wy - pose[s].wy) <= PRESENCE_WRIST_FACES * unit
+            ? pose[s].v
+            : Number.NEGATIVE_INFINITY;
+        if (claim(otherSide(side)) > claim(side) + PRESENCE_WRIST_MARGIN) c += PRESENCE_WRIST_PENALTY;
       } else if (pose[side].found) {
         // 沒有手肘：用身體模型的手腕
         const d = Math.hypot(h.wx - pose[side].wx, h.wy - pose[side].wy);

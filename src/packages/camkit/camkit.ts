@@ -214,6 +214,9 @@ export class CamKitImpl implements CamKit {
   /** 平常的肩寬（像素，平滑過）與連續差很多的格數：找出身體模型亂掉的那一格 */
   private spanAvg = 0;
   private spanGlitches = 0;
+  /** 平常左右肩在畫面上的順序（右肩 x − 左肩 x 的正負；0 是還不知道）與連續對調的格數 */
+  private shoulderOrder = 0;
+  private flipFrames = 0;
   /** 平滑過的臉寬（像素；HandPresence、handFocus 的距離單位）：身體模型暫時找不到人時照舊 */
   private lastFaceW = 0;
   /** 範例影片的人像遮罩（model 模式）：只畫人的 480×360、灰階、縮小後 */
@@ -1082,6 +1085,17 @@ export class CamKitImpl implements CamKit {
         glitch = false;
       } else if (!glitch) this.spanAvg = this.spanAvg > 0 ? this.spanAvg + (span - this.spanAvg) * FACE_SMOOTH : span;
     }
+    // 左右肩對調（肩寬差不多，上面查不出來）：整個骨架左右翻過來一格，左手腕會放在右手上。
+    // 平常左右肩在畫面上的順序固定（玩家面對鏡頭）；翻過來好幾格才當作真的轉身了
+    const ls = ph.arms.left?.shoulder;
+    const rs = ph.arms.right?.shoulder;
+    if (ls && rs && span > 0) {
+      const order = Math.sign(rs.x - ls.x);
+      const flipped = this.shoulderOrder !== 0 && order !== this.shoulderOrder && Math.abs(rs.x - ls.x) > span * 0.3;
+      this.flipFrames = flipped ? this.flipFrames + 1 : 0;
+      if (flipped && this.flipFrames <= SPAN_GLITCH_FRAMES) glitch = true;
+      else if (Math.abs(rs.x - ls.x) > span * 0.3) this.shoulderOrder = order;
+    }
     if (ph.faceW > 0 && !glitch) {
       const measured = Math.max(ph.faceW, span * FACE_MIN_SPAN);
       this.lastFaceW = this.lastFaceW > 0 ? this.lastFaceW + (measured - this.lastFaceW) * FACE_SMOOTH : measured;
@@ -1338,6 +1352,8 @@ export class CamKitImpl implements CamKit {
     this.lastFaceW = 0;
     this.spanAvg = 0;
     this.spanGlitches = 0;
+    this.shoulderOrder = 0;
+    this.flipFrames = 0;
   }
 
   /** 移除套件時：關攝影機、釋放所有 Mat、放開按鍵 */

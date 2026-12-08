@@ -201,6 +201,69 @@ describe('HandPresence（handCheck：手部模型確認手在不在、用手肘�
     expect(out.right.x).toBe(250);
   });
 
+  // 錄影 4.55.10 PM 1.24 秒（真的模型輸出）：右手舉過頭、左手放下在畫面外。身體模型把左手肘亂放，
+  // 前臂的長度剛好也接得上舉起來的手；身體模型的右手腕在那隻手上
+  it('另一邊身體模型的手腕在這隻手上、這一邊沒有：手給另一邊（不會給亂放的手肘那一邊）', () => {
+    const p = new HandPresence();
+    const span = 100;
+    const arms = {
+      left: { elbow: { x: 101, y: 184 }, shoulder: { x: 100, y: 217 }, span },
+      right: { elbow: { x: 214, y: 143 }, shoulder: { x: 196, y: 207 }, span },
+    };
+    const out = run(p, 5, 0, none, { ...pose(105, 80), v: 0.8 }, arms, [det(116, 71, 'Left')]);
+    expect(out.right.found).toBe(true);
+    expect(out.left.found).toBe(false);
+  });
+
+  it('兩邊的手腕都在這隻手上：給看得比較清楚的那一邊', () => {
+    const p = new HandPresence();
+    const span = 100;
+    const arms = {
+      left: { elbow: { x: 101, y: 184 }, shoulder: { x: 100, y: 217 }, span },
+      right: { elbow: { x: 214, y: 143 }, shoulder: { x: 196, y: 207 }, span },
+    };
+    const out = run(p, 5, 0, { ...pose(112, 75), v: 0.5 }, { ...pose(105, 80), v: 0.8 }, arms, [det(116, 71, 'Left')]);
+    expect(out.right.found).toBe(true);
+    expect(out.left.found).toBe(false);
+  });
+
+  it('兩顆球疊在同一隻手上、手部模型那裡只看到一隻手：拿掉看得比較不清楚的那一邊', () => {
+    const p = new HandPresence();
+    // 一開始手部模型把這隻手給了左邊（沒有右手臂）
+    const leftArm = { elbow: { x: 200, y: 110 }, shoulder: { x: 120, y: 150 }, span: 80 };
+    run(p, 3, 0, { ...pose(250, 60), v: 0.6 }, none, { left: leftArm, right: null }, [det(250, 60, 'Left')]);
+    // 之後右手臂看到了，手給右邊；左邊身體模型的手腕還猜在同一隻手上（0.6）
+    let out = { left: none, right: none };
+    for (let i = 3; i <= 8; i++)
+      out = p.push(
+        { ...pose(248, 58), v: 0.6 },
+        pose(250, 60),
+        { left: leftArm, right: ARMS_UP.right },
+        [det(250, 60, 'Right')],
+        i / 30,
+        FACE,
+        W,
+        MIRROR,
+      );
+    expect(out.right.found).toBe(true);
+    expect(out.left.found).toBe(false);
+  });
+
+  it('兩手真的靠在一起（不到 1 個臉寬、兩邊都看得清楚，錄影裡交叉時 0.9～1）：兩顆球都留著', () => {
+    const p = new HandPresence();
+    const out = run(
+      p,
+      5,
+      0,
+      { ...pose(146, 60), v: 0.9 },
+      { ...pose(174, 60), v: 0.9 },
+      { left: arm(110, 110, 120, 150), right: arm(210, 110, 200, 150) },
+      [det(146, 60, 'Left'), det(174, 60, 'Right')],
+    );
+    expect(out.left.found).toBe(true);
+    expect(out.right.found).toBe(true);
+  });
+
   // 錄影 7 秒（真的模型輸出）：左手臂橫過來遮住頭，上臂朝向鏡頭，畫面上只有 61 像素，前臂卻有 129 像素
   it('上臂在畫面上很短（朝向鏡頭）：前臂能伸多遠看肩寬，手還接得上這隻手臂', () => {
     const p = new HandPresence();
