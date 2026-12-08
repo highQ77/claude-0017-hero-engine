@@ -54,9 +54,18 @@ export const POSE_LINES: readonly (readonly [number, number])[] = [
 
 /** 看得到的程度超過這個才算 */
 const VISIBLE = 0.5;
+/**
+ * 已經在追蹤的手，看得到的程度掉到這個以下才算不見（遲滯：在 VISIBLE 附近上下跳時，手不會一下有一下沒有）。
+ * 手放下到畫面外時，模型還是會猜一個手腕的位置，看得到的程度會掉到這附近
+ */
+const VISIBLE_KEEP = 0.3;
 
 /** 一隻手（標籤的左或右）：手心、肩膀、有沒有舉起 */
 export interface PoseHand extends SideHand {
+  /** 手腕（像素）與看得到的程度（HandStabilizer 用） */
+  wx: number;
+  wy: number;
+  v: number;
   shoulder: { x: number; y: number } | null;
 }
 
@@ -69,14 +78,17 @@ export interface PoseHands {
   screenRight: PoseHand;
   /** 游標：畫面右側那一邊的手（和膚色的游標一樣） */
   cursor: PoseHand;
+  /** 玩家的左手、右手，用比較低的門檻（VISIBLE_KEEP）找：HandStabilizer 用（已經在追蹤的手不要因為一格看不清楚就不見） */
+  weakLeft: PoseHand;
+  weakRight: PoseHand;
   /** 臉寬（兩耳的距離；看不到時用肩寬的 0.45） */
   faceW: number;
 }
 
-const NONE: PoseHand = { found: false, active: false, x: 0, y: 0, shoulder: null };
+const NONE: PoseHand = { found: false, active: false, x: 0, y: 0, shoulder: null, wx: 0, wy: 0, v: 0 };
 
-const seen = (p: PosePoint | undefined, W: number, H: number): p is PosePoint =>
-  !!p && p.v >= VISIBLE && p.x >= -0.05 * W && p.x <= 1.05 * W && p.y >= -0.05 * H && p.y <= 1.05 * H;
+const seen = (p: PosePoint | undefined, W: number, H: number, min = VISIBLE): p is PosePoint =>
+  !!p && p.v >= min && p.x >= -0.05 * W && p.x <= 1.05 * W && p.y >= -0.05 * H && p.y <= 1.05 * H;
 
 /**
  * 從關鍵點找左右手
@@ -94,7 +106,16 @@ export function poseHands(
   th: Pick<CamKitThresholds, 'activeBelowShoulder'>,
 ): PoseHands {
   if (!lm || lm.length < 23) {
-    return { left: NONE, right: NONE, screenLeft: NONE, screenRight: NONE, cursor: NONE, faceW: 0 };
+    return {
+      left: NONE,
+      right: NONE,
+      screenLeft: NONE,
+      screenRight: NONE,
+      cursor: NONE,
+      weakLeft: NONE,
+      weakRight: NONE,
+      faceW: 0,
+    };
   }
   const ls = lm[LM.leftShoulder];
   const rs = lm[LM.rightShoulder];
@@ -104,17 +125,17 @@ export function poseHands(
   const faceW =
     seen(le, W, H) && seen(re, W, H) ? Math.hypot(le.x - re.x, le.y - re.y) : shoulderW ? shoulderW * 0.45 : 0;
 
-  const hand = (wrist: number, index: number, pinky: number, shoulder: number): PoseHand => {
+  const hand = (wrist: number, index: number, pinky: number, shoulder: number, min = VISIBLE): PoseHand => {
     const w = lm[wrist];
-    if (!seen(w, W, H)) return NONE;
+    if (!seen(w, W, H, min)) return NONE;
     // 手心：手腕、食指、小指的平均（看不到手指時用手腕）
-    const pts = [w, lm[index], lm[pinky]].filter((p) => seen(p, W, H));
+    const pts = [w, lm[index], lm[pinky]].filter((p) => seen(p, W, H, min));
     const x = pts.reduce((s, p) => s + p.x, 0) / pts.length;
     const y = pts.reduce((s, p) => s + p.y, 0) / pts.length;
     const sh = lm[shoulder];
     const s = seen(sh, W, H) ? { x: sh.x, y: sh.y } : null;
     const active = s ? y < s.y + th.activeBelowShoulder * faceW : y < H * 0.6;
-    return { found: true, active, x, y, shoulder: s };
+    return { found: true, active, x, y, shoulder: s, wx: w.x, wy: w.y, v: w.v };
   };
   const labelLeft = hand(LM.leftWrist, LM.leftIndex, LM.leftPinky, LM.leftShoulder);
   const labelRight = hand(LM.rightWrist, LM.rightIndex, LM.rightPinky, LM.rightShoulder);
@@ -124,7 +145,177 @@ export function poseHands(
   const labelLeftOnRight = seen(ls, W, H) && seen(rs, W, H) ? ls.x >= rs.x : true;
   const screenRight = labelLeftOnRight ? labelLeft : labelRight;
   const screenLeft = labelLeftOnRight ? labelRight : labelLeft;
-  return { left, right, screenLeft, screenRight, cursor: screenRight, faceW };
+  const weakL = hand(LM.leftWrist, LM.leftIndex, LM.leftPinky, LM.leftShoulder, VISIBLE_KEEP);
+  const weakR = hand(LM.rightWrist, LM.rightIndex, LM.rightPinky, LM.rightShoulder, VISIBLE_KEEP);
+  return {
+    left,
+    right,
+    screenLeft,
+    screenRight,
+    cursor: screenRight,
+    weakLeft: mirror ? weakR : weakL,
+    weakRight: mirror ? weakL : weakR,
+    faceW,
+  };
+}
+
+/** 兩手分開超過這麼多個臉寬（約一個肩寬）時，模型的左右標籤很可靠，以標籤為準 */
+const HAND_APART_FACES = 2.2;
+/** 對調後的總移動距離要小於不對調的這個比例才對調（避免兩手一起快速移動時亂換） */
+const HAND_SWAP_RATIO = 0.6;
+
+/**
+ * 左右手不要交換：兩隻手靠近、高度差不多時（例如在胸前），身體關鍵點模型偶爾會把左右手腕的標籤對調幾格，
+ * 圈圈的顏色、cam.hands 的左右就會跳來跳去。用上一格的位置追蹤：兩隻手都看得到時，這一格的兩個點
+ * 「對調後」離上一格的左右手明顯比較近，就當作標籤翻了、換回來（之後每一格都和上一格比，換回來的狀態會一直維持）。
+ * 兩手分得夠開（模型這時很可靠）、或有一隻手看不到時，改回以標籤為準，不會一直錯下去
+ */
+export class HandIdentity {
+  private prev: { left: { x: number; y: number }; right: { x: number; y: number } } | null = null;
+  private swapped = false;
+
+  /** 重新開始（沒有人、換偵測方式時） */
+  reset(): void {
+    this.prev = null;
+    this.swapped = false;
+  }
+
+  /**
+   * @param left 模型標籤的玩家左手
+   * @param right 模型標籤的玩家右手
+   * @param faceW 臉寬（像素；0 為不知道）
+   * @returns 修正後的左右手
+   */
+  push<T extends SideHand>(left: T, right: T, faceW: number): { left: T; right: T } {
+    if (!left.found || !right.found) {
+      this.reset();
+      return { left, right };
+    }
+    const apart = faceW > 0 && Math.abs(left.x - right.x) > HAND_APART_FACES * faceW;
+    if (apart || !this.prev) this.swapped = false;
+    else {
+      // 和上一格（修正後的）左右手比：照這一格的標籤（考慮目前是否已對調）與再對調一次，哪一種移動得少
+      const [l, r] = this.swapped ? [right, left] : [left, right];
+      const d = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y);
+      const keep = d(l, this.prev.left) + d(r, this.prev.right);
+      const flip = d(r, this.prev.left) + d(l, this.prev.right);
+      if (flip < keep * HAND_SWAP_RATIO) this.swapped = !this.swapped;
+    }
+    const out = this.swapped ? { left: right, right: left } : { left, right };
+    this.prev = { left: { x: out.left.x, y: out.left.y }, right: { x: out.right.x, y: out.right.y } };
+    return out;
+  }
+}
+
+/** 新出現的手要離畫面邊緣多遠（畫面寬高的比例）：手放下到畫面外時，邊緣上猜的位置不要一下出現一下消失 */
+const HAND_ENTER_MARGIN = 0.03;
+/** 偵測不到（或不可信）幾格以內，手留在原地（不會閃一下消失再出現） */
+const HAND_GRACE_FRAMES = 3;
+/** 看不太清楚（低於 VISIBLE）的手一格移動超過這麼多個臉寬：當作猜錯，不採用 */
+const HAND_JUMP_FACES = 2.5;
+/** 兩隻手腕近到這麼多個臉寬以內時，移動比較多的那一隻多半是被擋住、跳到另一隻手上：不採用 */
+const HAND_MERGE_FACES = 0.4;
+/** 手心相對手腕的位置每一格靠近多少（手指一下看得到一下看不到時，手心不會跳） */
+const HAND_OFFSET_SMOOTH = 0.3;
+
+interface StableHand {
+  x: number;
+  y: number;
+  /** 手腕 */
+  wx: number;
+  wy: number;
+  /** 手心 − 手腕（平滑過） */
+  ox: number;
+  oy: number;
+  active: boolean;
+  /** 連續幾格沒有採用 */
+  misses: number;
+}
+
+/**
+ * 手的位置穩定：用在 HandIdentity 之後（poseHands 的 weakLeft、weakRight）。
+ * - 遲滯：新的手要看得清楚（VISIBLE）、離畫面邊緣有一點距離才出現；已經在追蹤的手，看得到的程度掉到 VISIBLE_KEEP 以下、
+ *   或手腕出了畫面才算不見（手放下到畫面外時，不會在邊緣一下出現一下消失）
+ * - 短暫不見：HAND_GRACE_FRAMES 格以內留在原地
+ * - 不可信的跳動：看不太清楚的手一格跳很遠、兩隻手靠在一起時跳到另一隻手上，都不採用（留在原地）
+ * - 手心：手腕＋平滑過的「手心 − 手腕」（手指一下看得到一下看不到時，手心不會跳）
+ */
+export class HandStabilizer {
+  private readonly hands: { left: StableHand | null; right: StableHand | null } = { left: null, right: null };
+
+  /** 重新開始（沒有人、換偵測方式時） */
+  reset(): void {
+    this.hands.left = this.hands.right = null;
+  }
+
+  /**
+   * @param left 玩家的左手（weakLeft，HandIdentity 修正過左右）
+   * @param right 玩家的右手
+   * @param faceW 臉寬（像素；0 為不知道，用畫面寬的 0.1）
+   * @param W 畫面寬
+   * @param H 畫面高
+   * @returns 穩定後的左右手（found、x、y、active；其他欄位照輸入）
+   */
+  push<T extends PoseHand>(left: T, right: T, faceW: number, W: number, H: number): { left: T; right: T } {
+    const unit = faceW > 0 ? faceW : W * 0.1;
+    const accept = {
+      left: this.acceptable('left', left, unit, W, H),
+      right: this.acceptable('right', right, unit, W, H),
+    };
+    // 兩隻手腕靠在一起：移動比較多的那一隻不採用（多半是被擋住，模型把它放到另一隻手上）
+    const pl = this.hands.left;
+    const pr = this.hands.right;
+    if (accept.left && accept.right && pl && pr) {
+      if (Math.hypot(left.wx - right.wx, left.wy - right.wy) < HAND_MERGE_FACES * unit) {
+        const ml = Math.hypot(left.wx - pl.wx, left.wy - pl.wy);
+        const mr = Math.hypot(right.wx - pr.wx, right.wy - pr.wy);
+        if (Math.max(ml, mr) > unit * 0.5) {
+          if (ml > mr) accept.left = false;
+          else accept.right = false;
+        }
+      }
+    }
+    return { left: this.update('left', left, accept.left), right: this.update('right', right, accept.right) };
+  }
+
+  /** 這一格的手可不可以用（遲滯、跳太遠） */
+  private acceptable(side: 'left' | 'right', c: PoseHand, unit: number, W: number, H: number): boolean {
+    if (!c.found) return false;
+    const prev = this.hands[side];
+    if (!prev) {
+      // 新出現：看得清楚、離邊緣有一點距離
+      const mx = W * HAND_ENTER_MARGIN;
+      const my = H * HAND_ENTER_MARGIN;
+      return c.v >= VISIBLE && c.wx >= mx && c.wx <= W - mx && c.wy >= my && c.wy <= H - my;
+    }
+    // 追蹤中：手腕還在畫面裡（看得到的程度已經過 VISIBLE_KEEP）
+    if (c.wx < 0 || c.wx > W || c.wy < 0 || c.wy > H) return false;
+    if (c.v < VISIBLE && Math.hypot(c.wx - prev.wx, c.wy - prev.wy) > HAND_JUMP_FACES * unit) return false;
+    return true;
+  }
+
+  private update<T extends PoseHand>(side: 'left' | 'right', c: T, ok: boolean): T {
+    let h = this.hands[side];
+    if (ok) {
+      const ox = c.x - c.wx;
+      const oy = c.y - c.wy;
+      if (!h) h = this.hands[side] = { x: c.x, y: c.y, wx: c.wx, wy: c.wy, ox, oy, active: c.active, misses: 0 };
+      else {
+        h.ox += (ox - h.ox) * HAND_OFFSET_SMOOTH;
+        h.oy += (oy - h.oy) * HAND_OFFSET_SMOOTH;
+        h.wx = c.wx;
+        h.wy = c.wy;
+        h.x = c.wx + h.ox;
+        h.y = c.wy + h.oy;
+        h.active = c.active;
+        h.misses = 0;
+      }
+    } else if (h && ++h.misses > HAND_GRACE_FRAMES) {
+      h = this.hands[side] = null;
+    }
+    if (!h) return { ...c, found: false, active: false };
+    return { ...c, found: true, active: h.active, x: h.x, y: h.y, wx: h.wx, wy: h.wy };
+  }
 }
 
 /** 玩家的左右（鏡像時標籤「右」是玩家的左手） */

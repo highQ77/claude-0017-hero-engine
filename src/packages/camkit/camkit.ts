@@ -11,7 +11,16 @@ import { HandTracker, type SideHand } from './hand';
 import { HeadGesture } from './headGesture';
 import { LightWatch } from './lighting';
 import type { HandDetection, HandModel, PoseModel } from './mediapipe';
-import { modelPose, type PoseHand, type PoseLandmarks, type PosePoint, poseHands, wristDepth } from './pose';
+import {
+  HandIdentity,
+  HandStabilizer,
+  modelPose,
+  type PoseHand,
+  type PoseLandmarks,
+  type PosePoint,
+  poseHands,
+  wristDepth,
+} from './pose';
 import { type MotionGesture, MotionTracker } from './motion';
 import { classifyPose, depthAmount, leanAmount, PoseFilter } from './posture';
 import {
@@ -185,6 +194,9 @@ export class CamKitImpl implements CamKit {
   private readonly steerTracker: SteerTracker;
   private readonly punch: PunchDetector;
   private readonly fingerTrackers: { left: FingerTracker; right: FingerTracker };
+  /** model 模式：兩手靠近時模型偶爾對調左右標籤，用上一格的位置換回來 */
+  private readonly handIdentity = new HandIdentity();
+  private readonly handStabilizer = new HandStabilizer();
   /** 'Cam:hand:<手形>' 目前按著的 */
   private heldShapes = new Set<string>();
   /** 方向盤用的玩家左右手（像素）：classic 是每一側膚色最上面的點，model 是手腕附近 */
@@ -808,6 +820,8 @@ export class CamKitImpl implements CamKit {
       this.wheelHands = this.mirror ? { left: top(left), right: top(right) } : { left: top(right), right: top(left) };
     } else if (!this.present) {
       this.handTracker.reset();
+      this.handIdentity.reset();
+      this.handStabilizer.reset();
       this.pxHand = null;
       this.hand = { ...this.hand, found: false, active: false };
       this.hands = { left: lostHand(this.hands.left), right: lostHand(this.hands.right) };
@@ -935,7 +949,10 @@ export class CamKitImpl implements CamKit {
     const c = ph.cursor;
     this.pxHand = c.found ? { x: c.x, y: c.y, active: c.active, shoulder: c.shoulder } : null;
     this.hand = toCam(c, this.hand);
-    this.hands = { left: toCam(ph.left, this.hands.left), right: toCam(ph.right, this.hands.right) };
+    // 左右不交換（HandIdentity）→ 位置穩定（HandStabilizer：手放下到畫面外、兩手靠近、短暫看不到）
+    const named = this.handIdentity.push(ph.weakLeft, ph.weakRight, ph.faceW);
+    const { left, right } = this.handStabilizer.push(named.left, named.right, ph.faceW, W, H);
+    this.hands = { left: toCam(left, this.hands.left), right: toCam(right, this.hands.right) };
     return { left: ph.screenLeft, right: ph.screenRight };
   }
 

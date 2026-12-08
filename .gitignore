@@ -1,8 +1,11 @@
+
+# claude-0017-hero-engine/.gitignore
 node_modules
 dist
 tips
-
 .claude
+
+projects/para-para-revolution
 
 # 除錯紀錄（?debug=pointer）
 .debug/
