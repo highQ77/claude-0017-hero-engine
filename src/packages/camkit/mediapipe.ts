@@ -41,9 +41,12 @@ export interface DetectModel<R> {
    * 送一格去偵測
    * @param rgba 畫面（W×H×4，已經鏡像）；會複製一份，送出後可以改
    * @param timeMs 時間（毫秒，要一直變大）
+   * @param tiles 手部模型分格偵測（見 mediapipeCore 的 HandModel.detect）；身體模型不用
    * @returns 有沒有送出（上一格還在算時 false，這一格不偵測）
    */
-  send(rgba: Uint8Array, W: number, H: number, timeMs: number): boolean;
+  send(rgba: Uint8Array, W: number, H: number, timeMs: number, tiles?: readonly boolean[]): boolean;
+  /** 上一格還在算（send 會回傳 false）：送出前先看，可以省下準備畫面的時間 */
+  readonly busy?: boolean;
   /** 上次送出那一格的結果（只能拿一次）；還沒算完時 null */
   take(): R | null;
   close(): void;
@@ -60,7 +63,7 @@ const STALL_MS = 1000;
 /** 主執行緒上的同步偵測器 */
 interface SyncModel<R> {
   readonly delegate: Delegate;
-  detect(rgba: Uint8Array, W: number, H: number, timeMs: number): R;
+  detect(rgba: Uint8Array, W: number, H: number, timeMs: number, tiles?: readonly boolean[]): R;
   close(): void;
 }
 
@@ -97,15 +100,17 @@ export function createPoseModel(useWorker = true): Promise<PoseModel> {
 /**
  * 建立手部偵測器：先試 Worker，不行就在主執行緒上
  * @param useWorker false 時直接在主執行緒上偵測
+ * @param tiles 分格偵測最多幾格（handFocus 用 2）；0 不分格
  */
-export function createHandModel(useWorker = true): Promise<HandModel> {
+export function createHandModel(useWorker = true, tiles = 0): Promise<HandModel> {
   const p = paths(handModelPath);
   return createModel<HandDetection[]>(
     'hand',
     p,
     useWorker,
-    () => createHandCore(p),
+    () => createHandCore(p, tiles),
     (msg) => (msg.type === 'hands' ? msg.hands : null),
+    tiles,
   );
 }
 
@@ -115,10 +120,11 @@ async function createModel<R>(
   useWorker: boolean,
   core: () => Promise<SyncModel<R>>,
   parse: (msg: WorkerResponse) => R | null,
+  tiles = 0,
 ): Promise<DetectModel<R>> {
   if (useWorker && typeof Worker !== 'undefined') {
     try {
-      const { worker, delegate } = await startWorker(kind, p);
+      const { worker, delegate } = await startWorker(kind, p, tiles);
       return fromWorker(worker, delegate, parse, core);
     } catch (err) {
       console.warn(`[camkit] MediaPipe 不能在 Worker 裡執行，改在主執行緒上偵測：${(err as Error)?.message ?? err}`);
@@ -128,7 +134,7 @@ async function createModel<R>(
 }
 
 /** 啟動 Worker 並載入模型 */
-function startWorker(kind: 'pose' | 'hand', p: ModelPaths): Promise<{ worker: Worker; delegate: Delegate }> {
+function startWorker(kind: 'pose' | 'hand', p: ModelPaths, tiles = 0): Promise<{ worker: Worker; delegate: Delegate }> {
   const worker = new Worker(new URL('./mediapipe.worker.ts', import.meta.url), { type: 'module' });
   return new Promise((resolve, reject) => {
     const cleanup = () => {
@@ -154,7 +160,7 @@ function startWorker(kind: 'pose' | 'hand', p: ModelPaths): Promise<{ worker: Wo
     };
     worker.addEventListener('message', onMessage);
     worker.addEventListener('error', onError);
-    const init: WorkerRequest = { type: 'init', kind, paths: p };
+    const init: WorkerRequest = { type: 'init', kind, paths: p, ...(tiles ? { tiles } : {}) };
     worker.postMessage(init);
   });
 }
@@ -167,8 +173,8 @@ function fromSync<R>(model: SyncModel<R>): DetectModel<R> {
       return model.delegate;
     },
     inWorker: false,
-    send(rgba, W, H, timeMs) {
-      result = model.detect(rgba, W, H, timeMs);
+    send(rgba, W, H, timeMs, tiles) {
+      result = model.detect(rgba, W, H, timeMs, tiles);
       return true;
     },
     take() {
@@ -235,8 +241,11 @@ function fromWorker<R>(
     get inWorker() {
       return !failed;
     },
-    send(rgba, W, H, timeMs) {
-      if (fallback) return fallback.send(rgba, W, H, timeMs);
+    get busy() {
+      return !fallback && pending !== null && performance.now() - sentAt < STALL_MS;
+    },
+    send(rgba, W, H, timeMs, tiles) {
+      if (fallback) return fallback.send(rgba, W, H, timeMs, tiles);
       if (failed || closed) return false;
       if (pending !== null && performance.now() - sentAt < STALL_MS) return false;
       // 複製一份轉移過去（CamKit 下一格會重用自己的畫面）
@@ -244,7 +253,7 @@ function fromWorker<R>(
       pending = timeMs;
       sentAt = performance.now();
       result = null;
-      const msg: WorkerRequest = { type: 'frame', buffer, W, H, t: timeMs };
+      const msg: WorkerRequest = { type: 'frame', buffer, W, H, t: timeMs, ...(tiles ? { tiles: [...tiles] } : {}) };
       worker.postMessage(msg, [buffer]);
       return true;
     },

@@ -301,7 +301,8 @@ await plugins.install(camkit, { source: 'sample' });
 const cam = world.getResource(CamKitKey)!;
 ui.loadString(`<UI><UICamView overlay="debug"/></UI>`);
 const describe = (b: CamBody) =>
-  `頭頂 ${b.top.toFixed(2)}，頭 ${b.headX.toFixed(2)}，左側最高 ${b.sideTop.left.toFixed(2)}，右側 ${b.sideTop.right.toFixed(2)}，寬 ${b.box.width.toFixed(2)}`;
+  `頭頂 ${b.top.toFixed(2)}，頭 ${b.headX.toFixed(2)}，左側最高 ${b.sideTop.left.toFixed(2)}，右側 ${b.sideTop.right.toFixed(2)}，寬 ${b.box.width.toFixed(2)}` +
+  (b.shoulders ? `，兩肩寬 ${b.shoulders.width.toFixed(2)}（model 才有）` : '');
 let next = 3;
 engine.on('update', () => {
   if (cam.time < next || !cam.body) return;

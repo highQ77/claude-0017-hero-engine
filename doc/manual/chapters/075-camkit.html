@@ -35,7 +35,7 @@ cam.on('pose', (e) => console.log(`${cam.time.toFixed(1)} 秒（${cam.sampleLabe
 engine.start();
 </script>
 
-<p><code>&lt;UICamView&gt;</code> 預設把整個攝影機畫面放進元件裡（<code>fit="contain"</code>）：比例不變，多出來的地方是黑邊。要鋪滿元件時用 <code>fit="cover"</code>，超出的部分會被裁掉，玩家伸出去的手、畫面邊緣的體感按鈕可能看不到。</p>
+<p><code>&lt;UICamView&gt;</code> 預設把整個攝影機畫面放進元件裡（<code>fit="contain"</code>）：比例不變，多出來的地方是黑邊。要鋪滿元件時用 <code>fit="cover"</code>，超出的部分會被裁掉，玩家伸出去的手、畫面邊緣的體感按鈕可能看不到。<code>fit="fill"</code> 拉伸鋪滿：不裁切、沒有黑邊，但人會變寬或變高（4:3 的攝影機放在 16:9 的螢幕上約寬 33%）。沒有 <code>&lt;UICamView&gt;</code>、遊戲自己畫攝影機畫面時，攝影機畫面假設以 contain 放在整個介面裡；自己拉伸鋪滿時，<code>&lt;UICamButton&gt;</code> 要加 <code>fit="fill"</code>，判斷手碰到按鈕的位置才對得上。</p>
 
 <h2>攝影機與權限</h2>
 <ul>
@@ -60,7 +60,7 @@ engine.start();
   <tr><td>速度</td><td>很快</td><td>模型一格比較久：有 GPU 時幾毫秒，只有 CPU 時 20～40 毫秒；先用 GPU，不能用（或讀不回人像遮罩）時自動改用 CPU。推論在 Web Worker 裡做，不佔遊戲的每一幀，每一格的結果晚推論的時間才出來（<code>modelWorker</code>，見「調整門檻」的效能）</td></tr>
 </table>
 <p>載入模型時 <code>cam.status</code> 是 <code>'starting'</code>，提示「正在載入身體偵測模型…」；載入失敗時 <code>status</code> 是 <code>'error'</code>，可以 <code>setDetector('classic')</code> 改回來。<code>overlay="debug"</code> 的偵錯圖層多了紫色的骨架（頭、肩膀、手臂，圖層名稱 <code>skeleton</code>）。<code>relearn()</code> 在 model 模式只清掉辨識狀態，不倒數；光線處理（<code>lockExposure</code> 等）只用在 classic。</p>
-<p>授權與隱私：opencv.js、MediaPipe、姿勢模型與手部模型都是 Apache License 2.0，發布遊戲時要附上授權條文（見<a href="#/intro">簡介</a>的「授權」）。MediaPipe 處理影像都在玩家的電腦上，但會把效能與使用情形的統計傳給 Google（約每 60 秒一次，不含影像，沒有可以關掉的選項）：用 model 模式或 <code>fingers: true</code> 時請在遊戲的隱私權說明告知玩家。classic 模式、沒有開手指時不會傳任何資料。</p>
+<p>授權與隱私：opencv.js、MediaPipe、姿勢模型與手部模型都是 Apache License 2.0，發布遊戲時要附上授權條文（見<a href="#/intro">簡介</a>的「授權」）。MediaPipe 處理影像都在玩家的電腦上，但會把效能與使用情形的統計傳給 Google（約每 60 秒一次，不含影像，沒有可以關掉的選項）：用 model 模式、<code>fingers: true</code> 或 <code>handCheck: true</code> 時請在遊戲的隱私權說明告知玩家。classic 模式、沒有開手指時不會傳任何資料。</p>
 <p>範例影片是程式畫的人形，模型認不出來，所以 model 模式播範例影片時用影片腳本的骨架代替模型（不下載模型），結果和 classic 幾乎一樣；要看模型真正的效果請用攝影機。</p>
 <script type="text/plain" class="example" data-lang="ts" data-title="model 模式（範例影片用腳本的骨架）" data-height="400">
 import { engineApi, PluginManager } from '@engine/plugins';
@@ -98,6 +98,8 @@ engine.start();
   <li><b>只用 classic</b>：動作只有舉手、傾斜、揮手、按鈕，而且不想讓遊戲變大或傳任何資料。</li>
 </ul>
 <p>手指（<code>fingers: true</code>）和偵測方式無關：classic、model 都可以開，但它一定會載入 MediaPipe 的手部模型（約 7.8 MB）並傳使用統計。model 模式的揮手、滑動、拍手照樣用前後格相減，所以兩種方式都會載入 opencv.js。</p>
+<p>確認手（<code>handCheck: true</code>，model 模式）：身體模型看不到手時（放下到畫面外、被身體擋住）還是會猜一個手腕的位置，左右也偶爾標反，<code>cam.hands</code> 就會多出不存在的手、顏色互換。開了之後用手部模型確認：手部模型看到、而且和身體模型的手腕對得上才算出現；約 0.5 秒都沒看到就算不在（身體模型還有位置也不算），所以單手、雙手、都不在都分得清楚；手揮太快、影像模糊而短暫看不到時，這 0.5 秒內照身體模型的位置。左右看手接在哪一隻手臂上（手腕離哪一邊的手肘近、在前臂的長度以內）：身體模型常把兩個手腕都放到看得到的那隻手上、手部模型偶爾把一隻手回報兩次（一左一右），左右標籤也不可靠（手背、握拳時常標反），手肘則接在肩膀上、很少弄錯。所以只舉一隻手時只有那一隻，雙手都在時顏色不會互換。位置：身體模型的和手部模型看到的對得上時用身體模型的（每一格都有、比較平順），對不上時用手部模型的。手肘看不到時用身體模型的手腕配對；兩樣都沒有時只延續剛剛在附近看到的手，新的手要等身體模型也看到（手剛舉進畫面時手部模型常把前臂也當成一隻手，只看標籤會變兩顆）。配對時也看位置的連續性：每隻手記著速度，推算它「現在應該在哪裡」，離預測位置近的比較可能是同一隻（兩手交叉、快速錯身時，只看上一次的位置會配給剛好經過的另一隻手，顏色互換）。手部模型看到時還分不出左右的手保留 0.3 秒，身體模型一看到手肘就補上。在手臂上的「手」不算：手部模型把手肘、前臂當成手，或身體模型把看不到的那隻手的手腕放在另一隻手臂上（雙手交叉、手碰到另一隻手肘時，這隻手的手肘看得到就沒關係）。手部模型確認過的手，之後手部模型看不到（手舉到畫面上緣、手指出了畫面）時，身體模型看得很清楚、位置連續就繼續算在（比對的是上一格跟著的位置，手在移動也跟得上），最多 4 秒（手放在頭上時手部模型常認不出來）。前臂能伸多遠也看肩寬（上臂朝向鏡頭時畫面上很短）；距離門檻的單位（臉寬）平滑過、至少 0.35 個肩寬（手臂擋住耳朵時量到的會忽大忽小）。身體模型偶爾整個骨架亂掉一格（肩寬突然差 30% 以上、左右手肘對調）：那一格不判斷左右手，兩隻手留在上一格的位置，手部模型那一格的結果下一格再配（差很多的情況連續超過 5 格就當作真的靠近、遠離鏡頭）。手臂遮住臉時，身體模型常整個找不到人（它要先看到臉才找得到人）：這時手部模型 1 秒內還看得到手就當作人還在（不會觸發 leave、不清掉基準），手的位置跟著手部模型，左右照預測的位置延續；手部模型也看不到超過 1 秒才開始判斷離開。手部模型和 <code>fingers</code> 共用（約 7.8 MB，用到時才下載，每一格多跑一次推論，在 Worker 裡）；它超過 1 秒沒有新結果（太慢、卡住）時改回只看身體模型。範例影片不用。</p>
+<p><code>handFocus: true</code>（搭配 <code>handCheck</code> 或 <code>fingers</code>）讓手部模型只看手附近：從身體模型的手腕、手肘推估每隻手在哪裡（手腕往手指的方向推一點；手腕不可信或看不到時從手肘順著上臂推估），從<strong>原始解析度</strong>的畫面切出那一塊、放大成 256×256，兩隻手的兩塊疊成一張一次送出，每塊各自找一隻手（各自追蹤），結果再換回整個畫面的座標。手在模型眼裡變大，小的手、在畫面邊緣、舉到畫面上緣的手比較認得出來，手指的位置也比較準；這是 MediaPipe 本身的做法（先找手掌、再在手的範圍裡找關鍵點），只是把「先找」換成身體模型。每 8 次、或兩隻手都不知道在哪裡時看整個畫面，範圍外的手也找得到。手部模型會多載入兩個偵測器，推論約多一倍（在 Worker 裡，不佔遊戲的每一幀）；Worker 還在算時不準備畫面。</p>
 
 <h2>建議的遊玩環境</h2>
 <table>
@@ -539,7 +541,7 @@ input.actions.bind('start', ['Enter', 'Pad:Start', 'Cam:button:start']);
   <tr><td><code>punchDepth</code></td><td>0.3 S</td><td>出拳要往前推多遠</td></tr>
   <tr><td><code>pinchClose</code></td><td>0.25</td><td>捏：拇指尖和食指尖多近（手掌長的比例）</td></tr>
 </table>
-<p>效能：預設每秒處理 30 次、處理寬度 480 像素。比較慢的電腦用 <code>processWidth: 320</code>、<code>rate: 20</code>：門檻都是比例，各種時間（學背景 <code>learnTime</code>、校正 <code>calibrateTime</code>、判定離開 <code>leaveTime</code>、姿勢確認 <code>holdTime</code>、停留、冷卻）都用秒數計算，一格的門檻（滑動、頭頂的跳動）也跟著兩格的間隔換算，所以每秒 10 次也能用，只是動作比較粗。電腦忙、實際處理得比 <code>rate</code> 少時也一樣。為了穩定，學背景至少 20 格、校正 5 格、確認姿勢 3 格。開了手指（<code>fingers: true</code>）時每一格多跑一個模型，比較慢的電腦把 <code>rate</code> 調低。<code>cam.fps</code> 是實際每秒處理的次數。</p>
+<p>效能：預設每秒處理 30 次、處理寬度 480 像素。比較慢的電腦用 <code>processWidth: 320</code>、<code>rate: 20</code>：門檻都是比例，各種時間（學背景 <code>learnTime</code>、校正 <code>calibrateTime</code>、判定離開 <code>leaveTime</code>、姿勢確認 <code>holdTime</code>、停留、冷卻）都用秒數計算，一格的門檻（滑動、頭頂的跳動）也跟著兩格的間隔換算，所以每秒 10 次也能用，只是動作比較粗。電腦忙、實際處理得比 <code>rate</code> 少時也一樣。為了穩定，學背景至少 20 格、校正 5 格、確認姿勢 3 格。開了手指（<code>fingers: true</code>）或確認手（<code>handCheck: true</code>）時每一格多跑一個模型，比較慢的電腦把 <code>rate</code> 調低。<code>cam.fps</code> 是實際每秒處理的次數。攝影機、影片在瀏覽器支援 <code>requestVideoFrameCallback</code> 時，CamKit 等攝影機有新的一格才處理（間隔差不多到了就馬上處理，畫面最新，同一格不會處理兩次），所以 <code>cam.fps</code> 不會超過攝影機每秒的格數；等超過 3 個間隔都沒有新的一格時照時間處理。要手的延遲少一點，可以用 <code>camera: { frameRate: 60 }</code> 向攝影機要每秒 60 格（攝影機支援時才有用）：處理次數還是照 <code>rate</code>，但每次拿到的畫面比較新。</p>
 <p>MediaPipe（<code>detector: 'model'</code> 與 <code>fingers: true</code>）預設在 Web Worker 裡偵測（<code>modelWorker</code>，預設 true；身體、手部各一個 Worker）：一格送出去之後遊戲照常跑，結果回來才分析「同一格」，所以畫面和關鍵點不會錯開，只是晚推論的時間（GPU 幾毫秒、CPU 20～40 毫秒）；Worker 還在算時不擷取新的一格，算得比 <code>rate</code> 慢時 <code>cam.fps</code> 會變少。手指的結果可能晚一格。瀏覽器不能用 Worker（啟動失敗、執行中出錯）時自動改在主執行緒上，console 會有警告；<code>modelWorker: false</code> 一律在主執行緒上（偵錯、比較用）。Worker 用 <code>new Function</code> 執行 MediaPipe 的 WASM 載入程式，網站的 Content-Security-Policy 不允許 <code>'unsafe-eval'</code> 時會改回主執行緒。</p>
 
 <h2>限制</h2>

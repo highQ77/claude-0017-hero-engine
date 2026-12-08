@@ -43,7 +43,7 @@ import {
   sampleLandmarks,
   SAMPLE_SCRIPT,
 } from '../src/packages/camkit/sample';
-import { camToUI, fitRect, uiToCam } from '../src/packages/camkit/ui';
+import { camToUI, fitRect, parseFit, uiToCam } from '../src/packages/camkit/ui';
 import { defaultMirror } from '../src/packages/camkit/source';
 import { anchorPosition, type PxBody, topIn, UpperBody } from '../src/packages/camkit/upperBody';
 import type { CamKitThresholds } from '../src/packages/camkit/types';
@@ -1791,6 +1791,18 @@ describe('介面座標 ↔ 攝影機座標', () => {
     const r = fitRect(box, 4 / 3, 'cover');
     expect(camToUI(r, 0.5, 0.5)).toEqual({ x: 400, y: 200 });
     expect(uiToCam(r, 400, 0)).toEqual({ x: 0.5, y: 1 / 6 });
+  });
+
+  test('fill 拉伸鋪滿整個框（不裁切、不留邊）；介面檔的 fit 不認得時當作 contain', () => {
+    const box = { x: 10, y: 20, width: 800, height: 400 };
+    const f = fitRect(box, 4 / 3, 'fill');
+    expect(f).toEqual(box);
+    expect(camToUI(f, 0, 1)).toEqual({ x: 10, y: 420 });
+    expect(uiToCam(f, 810, 220)).toEqual({ x: 1, y: 0.5 });
+    expect(parseFit('fill')).toBe('fill');
+    expect(parseFit('cover')).toBe('cover');
+    expect(parseFit('stretch')).toBe('contain');
+    expect(parseFit(undefined)).toBe('contain');
   });
 });
 

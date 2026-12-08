@@ -114,6 +114,11 @@ export interface CamBody {
   area: number;
   /** 剪影碰到畫面底邊（坐著，半身） */
   seated: boolean;
+  /**
+   * 兩肩（detector: 'model'、兩肩都看得清楚時才有；畫面座標，已鏡像）：中點 x、y 與兩肩的距離（畫面寬的比例）。
+   * 不受手臂、舉手、頭歪影響，量玩家的遠近、左右比剪影穩定
+   */
+  shoulders?: { x: number; y: number; width: number };
 }
 
 /** 手（cam.hand 游標、cam.hands.left／right 左右手） */
@@ -272,8 +277,11 @@ export interface CamKitOptions {
    * model 播範例影片時用影片腳本的骨架（程式畫的人形模型認不出來），不下載模型
    */
   detector?: CamDetector;
-  /** 攝影機：deviceId（listCameras 列出）、解析度（預設 640×480） */
-  camera?: { deviceId?: string; width?: number; height?: number };
+  /**
+   * 攝影機：deviceId（listCameras 列出）、解析度（預設 640×480）、frameRate（每秒幾格，攝影機支援時才有用；
+   * 不設定時由攝影機決定，通常 30）。每秒格數多，拿到的畫面比較新、手的延遲比較少（處理次數還是照 rate）
+   */
+  camera?: { deviceId?: string; width?: number; height?: number; frameRate?: number };
   /** 鏡像（像照鏡子）：預設 camera、MediaStream 時 true，其他 false */
   mirror?: boolean;
   /** 處理用的解析度（寬，像素），預設 480：越小越快，門檻都是比例 */
@@ -316,6 +324,20 @@ export interface CamKitOptions {
    * 約 7.8 MB，用到時才下載；classic、model 都可以用），每一格會多花一些時間。範例影片用影片腳本的手指，不下載模型
    */
   fingers?: boolean;
+  /**
+   * detector: 'model' 時，用手部模型確認手真的在畫面裡、左右是對的（cam.hands），預設 false。
+   * 身體模型看不到手時（放下到畫面外、被身體擋住）還是會猜一個位置，左右也偶爾標反；開了之後
+   * 手部模型看到才算出現、約 0.5 秒沒看到就算不在（單手、雙手、都不在都分得清楚），左右看手接在哪一隻手臂的手肘上（顏色不會互換）。
+   * 和 fingers 共用同一個手部模型（約 7.8 MB，用到時才下載），每一格會多跑一次推論（在 Worker 裡）。範例影片不用
+   */
+  handCheck?: boolean;
+  /**
+   * 手部模型只看手附近（handCheck、fingers 用到手部模型時才有用；攝影機、影片、畫布才有）：從身體模型的手腕、手肘
+   * 推估每隻手在哪裡，從原始解析度的畫面切出那一塊放大給手部模型（兩塊疊成一張，一次送出，各自追蹤一隻手）。
+   * 手在畫面裡變大，比較小、在畫面邊緣、舉到畫面上緣的手比較認得出來，手指的位置也比較準。
+   * 每 8 次、或不知道手在哪裡時看整個畫面。手部模型多載入兩個偵測器，推論約多一倍（在 Worker 裡）
+   */
+  handFocus?: boolean;
   /**
    * MediaPipe（detector: 'model' 與 fingers）在 Web Worker 裡偵測，預設 true：推論不佔遊戲的每一幀，
    * 每一格的結果晚一點（推論的時間）才出來。瀏覽器不能用時自動改在主執行緒上。false 時一律在主執行緒上（偵錯、比較用）

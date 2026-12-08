@@ -145,6 +145,8 @@ export interface HandDetection {
   landmarks: PosePoint[];
   /** 模型認為是哪一隻手（模型假設畫面是鏡像的：鏡像時就是玩家的左右） */
   label: 'Left' | 'Right';
+  /** 分格偵測時：在第幾格找到的（座標是那一格裡的像素）；整個畫面偵測時沒有 */
+  tile?: number;
 }
 
 /** 手部偵測器（fingers: true） */
@@ -154,17 +156,19 @@ export interface HandModel {
    * 偵測一格（最多兩隻手）
    * @param rgba 畫面（W×H×4，已經鏡像）
    * @param timeMs 時間（毫秒，要一直變大）
+   * @param tiles 分格偵測（handFocus）：畫面是上下疊起來的正方形小格（每格 W×W，共 tiles.length 格），
+   *   tiles[i] 為 true 的格子各自找一隻手（每格有自己的追蹤）。沒有時整個畫面找最多兩隻
    */
-  detect(rgba: Uint8Array, W: number, H: number, timeMs: number): HandDetection[];
+  detect(rgba: Uint8Array, W: number, H: number, timeMs: number, tiles?: readonly boolean[]): HandDetection[];
   close(): void;
 }
 
-const createHands = (paths: ModelPaths, delegate: 'GPU' | 'CPU') =>
+const createHands = (paths: ModelPaths, delegate: 'GPU' | 'CPU', numHands = 2) =>
   HandLandmarker.createFromOptions(
     { wasmLoaderPath: paths.wasmLoader, wasmBinaryPath: paths.wasmBinary },
     {
       runningMode: 'VIDEO',
-      numHands: 2,
+      numHands,
       minHandDetectionConfidence: 0.5,
       minHandPresenceConfidence: 0.5,
       minTrackingConfidence: 0.5,
@@ -175,8 +179,9 @@ const createHands = (paths: ModelPaths, delegate: 'GPU' | 'CPU') =>
 /**
  * 建立手部偵測器（在呼叫的執行緒上同步偵測）：先用 GPU，不能用時改用 CPU
  * @param paths 檔案網址
+ * @param tiles 分格偵測最多幾格（handFocus 用 2）：每格各有一個找一隻手的偵測器（各自追蹤）；0 不分格
  */
-export async function createHandCore(paths: ModelPaths): Promise<HandModel> {
+export async function createHandCore(paths: ModelPaths, tiles = 0): Promise<HandModel> {
   let delegate: 'GPU' | 'CPU' = 'GPU';
   let landmarker: HandLandmarker;
   try {
@@ -185,25 +190,54 @@ export async function createHandCore(paths: ModelPaths): Promise<HandModel> {
     delegate = 'CPU';
     landmarker = await createHands(paths, 'CPU');
   }
-  let image: ImageData | null = null;
-  let last = -1;
+  const tileMarkers: HandLandmarker[] = [];
+  for (let i = 0; i < tiles; i++) tileMarkers.push(await createHands(paths, delegate, 1));
+
+  /** 每個偵測器的時間要一直變大、影像緩衝重用 */
+  const last = new Map<HandLandmarker, number>();
+  const images = new Map<string, ImageData>();
+  const imageOf = (w: number, h: number) => {
+    const key = `${w}x${h}`;
+    let img = images.get(key);
+    if (!img) images.set(key, (img = new ImageData(w, h)));
+    return img;
+  };
+  const run = (marker: HandLandmarker, image: ImageData, timeMs: number, tile?: number): HandDetection[] => {
+    const t = Math.max((last.get(marker) ?? -1) + 1, Math.round(timeMs));
+    last.set(marker, t);
+    const r = marker.detectForVideo(image, t);
+    const { width: w, height: h } = image;
+    return r.landmarks.map((lm, i) => ({
+      landmarks: lm.map((p) => ({ x: p.x * w, y: p.y * h, z: p.z * w, v: 1 })),
+      label: r.handedness[i]?.[0]?.categoryName === 'Left' ? ('Left' as const) : ('Right' as const),
+      ...(tile !== undefined ? { tile } : {}),
+    }));
+  };
   return {
     get delegate() {
       return delegate;
     },
-    detect(rgba, W, H, timeMs) {
-      if (!image || image.width !== W || image.height !== H) image = new ImageData(W, H);
+    detect(rgba, W, H, timeMs, tileList) {
+      if (tileList && tileMarkers.length > 0) {
+        // 上下疊起來的正方形小格：每格的像素是連續的一段，直接切出來
+        const S = W;
+        const out: HandDetection[] = [];
+        const n = Math.min(tileList.length, tileMarkers.length, Math.floor(H / S));
+        for (let i = 0; i < n; i++) {
+          if (!tileList[i]) continue;
+          const image = imageOf(S, S);
+          image.data.set(rgba.subarray(i * S * S * 4, (i + 1) * S * S * 4));
+          out.push(...run(tileMarkers[i], image, timeMs, i));
+        }
+        return out;
+      }
+      const image = imageOf(W, H);
       image.data.set(rgba.subarray(0, W * H * 4));
-      const t = Math.max(last + 1, Math.round(timeMs));
-      last = t;
-      const r = landmarker.detectForVideo(image, t);
-      return r.landmarks.map((lm, i) => ({
-        landmarks: lm.map((p) => ({ x: p.x * W, y: p.y * H, z: p.z * W, v: 1 })),
-        label: r.handedness[i]?.[0]?.categoryName === 'Left' ? 'Left' : 'Right',
-      }));
+      return run(landmarker, image, timeMs);
     },
     close() {
       landmarker.close();
+      for (const m of tileMarkers) m.close();
     },
   };
 }

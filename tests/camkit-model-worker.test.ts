@@ -10,7 +10,7 @@ import * as input from '../src/input';
 import { InputPlugin } from '../src/input';
 import { PluginManager } from '../src/plugins';
 import camkit, { CamKitKey } from '../src/packages/camkit';
-import type { PoseDetection, PoseModel } from '../src/packages/camkit/mediapipe';
+import type { HandDetection, HandModel, PoseDetection, PoseModel } from '../src/packages/camkit/mediapipe';
 import type { WorkerRequest, WorkerResponse } from '../src/packages/camkit/mediapipe.worker';
 import { fakeScheduler } from './helpers';
 
@@ -129,6 +129,343 @@ describe('CamKit：送去 Worker 偵測的一格', () => {
   }, 60_000);
 });
 
+describe('CamKit：攝影機有新的一格才處理（hasNewFrame）', () => {
+  test('間隔到了、有新的一格就處理；沒有新的一格時等（最多 3 個間隔）', async () => {
+    const clock = fakeScheduler();
+    const ecs = new EcsPlugin();
+    const engine = new Engine({ scheduler: clock.scheduler, pauseOnHidden: false })
+      .use(ecs)
+      .use(new InputPlugin({ getGamepads: () => [] }));
+    const plugins = new PluginManager(engine, { api: { input } });
+    await plugins.install(camkit, { source: 'sample', rate: 30, processWidth: W });
+    engine.start();
+    const cam = ecs.world.getResource(CamKitKey)!;
+    const frame = () => clock.frame(1000 / 60);
+    for (let i = 0; i < 10; i++) frame();
+    let fresh = false;
+    let grabs = 0;
+    const source = {
+      element: null,
+      isSample: false,
+      size: () => ({ width: W, height: H }),
+      grab() {
+        grabs++;
+        fresh = false;
+        return true;
+      },
+      stop() {},
+      hasNewFrame: () => fresh,
+    };
+    (cam as unknown as { source: unknown }).source = source;
+    // 攝影機一直沒有新的一格：1/30 秒的間隔過了也不處理，等到 3 個間隔（0.1 秒）才照時間處理
+    grabs = 0;
+    for (let i = 0; i < 5; i++) frame();
+    expect(grabs).toBe(0);
+    let waited = 5;
+    while (grabs === 0 && waited < 20) {
+      frame();
+      waited++;
+    }
+    expect(grabs).toBe(1);
+    expect(waited).toBe(6); // 6 幀 = 0.1 秒 = 3 個間隔
+    // 有新的一格：間隔到了（3/4 個間隔以上）馬上處理
+    fresh = true;
+    frame();
+    expect(grabs).toBe(1); // 剛處理過，間隔還沒到
+    frame();
+    expect(grabs).toBe(2);
+    // 同一格不處理兩次
+    for (let i = 0; i < 4; i++) frame();
+    expect(grabs).toBe(2);
+    engine.stop();
+  }, 60_000);
+});
+
+describe('CamKit：手部模型的結果', () => {
+  test('在分析之後、下一格送出之前才回來的結果不會被清掉，下一次分析時用', async () => {
+    const clock = fakeScheduler();
+    const ecs = new EcsPlugin();
+    const engine = new Engine({ scheduler: clock.scheduler, pauseOnHidden: false })
+      .use(ecs)
+      .use(new InputPlugin({ getGamepads: () => [] }));
+    const plugins = new PluginManager(engine, { api: { input } });
+    await plugins.install(camkit, { source: 'sample', detector: 'model', rate: 30, processWidth: W, handCheck: true });
+    engine.start();
+    const cam = ecs.world.getResource(CamKitKey)!;
+    const frame = () => clock.frame(1000 / 60);
+    for (let i = 0; i < 10; i++) frame();
+
+    const source = {
+      element: null,
+      isSample: false,
+      size: () => ({ width: W, height: H }),
+      grab: () => true,
+      stop() {},
+    };
+    // 身體模型：馬上有結果
+    let poseReady: PoseDetection | null = null;
+    const pose: PoseModel = {
+      delegate: 'GPU',
+      inWorker: true,
+      send() {
+        poseReady = { landmarks: null, mask: new Uint8Array(W * H) };
+        return true;
+      },
+      take() {
+        const r = poseReady;
+        poseReady = null;
+        return r;
+      },
+      close() {},
+    };
+    // 手部模型：和 Worker 一樣，send 會清掉還沒拿走的結果
+    let handResult: HandDetection[] | null = null;
+    const hand: HandModel = {
+      delegate: 'GPU',
+      inWorker: true,
+      send() {
+        handResult = null;
+        return true;
+      },
+      take() {
+        const r = handResult;
+        handResult = null;
+        return r;
+      },
+      close() {},
+    };
+    const impl = cam as unknown as {
+      source: unknown;
+      model: PoseModel;
+      handModel: HandModel;
+      present: boolean;
+      handsNow: HandDetection[] | null;
+      analyzeFrame(...args: unknown[]): void;
+    };
+    impl.source = source;
+    impl.model = pose;
+    impl.handModel = hand;
+    const seen: (HandDetection[] | null)[] = [];
+    const original = impl.analyzeFrame.bind(cam);
+    impl.analyzeFrame = (...args: unknown[]) => {
+      impl.present = true; // 假的身體模型沒有人：當作有人（手部模型只在有人時送）
+      original(...args);
+      seen.push(impl.handsNow);
+    };
+    impl.present = true;
+    // 每次分析之後（下一格送出之前）手部的結果才回來
+    const one: HandDetection[] = [{ landmarks: [], label: 'Left' }];
+    for (let i = 0; i < 30 && seen.length < 3; i++) {
+      frame();
+      if (seen.length > 0) handResult = one;
+    }
+    expect(seen.length).toBeGreaterThanOrEqual(3);
+    // 第一次分析之後回來的，第二次分析時拿得到
+    expect(seen.slice(1).every((h) => h === one)).toBe(true);
+    engine.stop();
+  }, 60_000);
+});
+
+describe('CamKit：手臂遮住臉（身體模型找不到人，手部模型還看得到手）', () => {
+  test('人還在、手的球跟著手部模型；手部模型也看不到超過 1 秒後才算離開', async () => {
+    const clock = fakeScheduler();
+    const ecs = new EcsPlugin();
+    const engine = new Engine({ scheduler: clock.scheduler, pauseOnHidden: false })
+      .use(ecs)
+      .use(new InputPlugin({ getGamepads: () => [] }));
+    const plugins = new PluginManager(engine, { api: { input } });
+    await plugins.install(camkit, { source: 'sample', detector: 'model', rate: 30, processWidth: W, handCheck: true });
+    engine.start();
+    const cam = ecs.world.getResource(CamKitKey)!;
+    const frame = () => clock.frame(1000 / 30);
+    for (let i = 0; i < 10; i++) frame();
+
+    const source = {
+      element: null,
+      isSample: false,
+      size: () => ({ width: W, height: H }),
+      grab: () => true,
+      stop() {},
+    };
+    // 身體模型：找不到人（臉被手臂遮住）
+    let poseReady: PoseDetection | null = null;
+    const pose: PoseModel = {
+      delegate: 'GPU',
+      inWorker: false,
+      send() {
+        poseReady = { landmarks: null, mask: new Uint8Array(W * H) };
+        return true;
+      },
+      take() {
+        const r = poseReady;
+        poseReady = null;
+        return r;
+      },
+      close() {},
+    };
+    // 手部模型：看得到右手，往右移動（每格 4 像素）
+    let handX = 300;
+    let seeHand = true;
+    let handResult: HandDetection[] | null = null;
+    const det = (x: number): HandDetection => {
+      const landmarks = Array.from({ length: 21 }, () => ({ x, y: 80, z: 0, v: 1 }));
+      landmarks[0] = { x, y: 100, z: 0, v: 1 };
+      return { landmarks, label: 'Right' };
+    };
+    const hand: HandModel = {
+      delegate: 'GPU',
+      inWorker: false,
+      send() {
+        handX += 4;
+        handResult = seeHand ? [det(handX)] : [];
+        return true;
+      },
+      take() {
+        const r = handResult;
+        handResult = null;
+        return r;
+      },
+      close() {},
+    };
+    const impl = cam as unknown as {
+      source: unknown;
+      model: PoseModel;
+      handModel: HandModel;
+      present: boolean;
+      upper: { prev: unknown };
+      handPresence: { seen: Record<string, unknown>; motion: Record<string, unknown> };
+      lastFaceW: number;
+      handsSeenAt: number;
+      engineTime: number;
+    };
+    impl.source = source;
+    impl.model = pose;
+    impl.handModel = hand;
+    impl.present = true;
+    impl.upper.prev = { w: 200, top: 40 }; // 之前有人
+    impl.lastFaceW = 60;
+    // 臉被遮住之前：右手在 (300, 92) 附近、往右移動（HandPresence 已經確認過）
+    const t0 = impl.engineTime;
+    impl.handsSeenAt = t0;
+    impl.handPresence.seen.right = { t: t0, hand: { wx: 300, wy: 100, x: 300, y: 84, labelSide: 'right' } };
+    impl.handPresence.motion.right = { x: 300, y: 84, vx: 120, vy: 0, t: t0 };
+
+    // 遮住臉 1.5 秒：人還在，右手的球跟著手部模型往右
+    const xs: number[] = [];
+    for (let i = 0; i < 45; i++) {
+      frame();
+      if (cam.hands.right.found) xs.push(cam.hands.right.x * W);
+    }
+    expect(impl.present).toBe(true);
+    expect(cam.status).not.toBe('waiting');
+    expect(xs.length).toBeGreaterThan(35);
+    expect(xs[xs.length - 1]).toBeGreaterThan(xs[0] + 100);
+    expect(cam.hands.left.found).toBe(false);
+
+    // 手部模型也看不到了：1 秒（還在）+ 0.5 秒（離開的判斷）之後才算離開
+    seeHand = false;
+    for (let i = 0; i < 20; i++) frame();
+    expect(impl.present).toBe(true);
+    for (let i = 0; i < 40; i++) frame();
+    expect(impl.present).toBe(false);
+    engine.stop();
+  }, 60_000);
+});
+
+describe('CamKit：手部模型只看手附近（handFocus）', () => {
+  test('送出兩隻手附近的範圍（上下疊起來），結果換回整個畫面的座標；每 8 次送一次整個畫面', async () => {
+    const clock = fakeScheduler();
+    const ecs = new EcsPlugin();
+    const engine = new Engine({ scheduler: clock.scheduler, pauseOnHidden: false })
+      .use(ecs)
+      .use(new InputPlugin({ getGamepads: () => [] }));
+    const plugins = new PluginManager(engine, { api: { input } });
+    await plugins.install(camkit, { source: 'sample', detector: 'model', processWidth: W, handFocus: true });
+    const cam = ecs.world.getResource(CamKitKey)!;
+
+    const grabbed: { S: number; regions: unknown[]; mirror: boolean }[] = [];
+    const source = {
+      element: null,
+      isSample: false,
+      size: () => ({ width: W, height: H }),
+      grab: () => true,
+      grabTiles(_dst: Uint8Array, S: number, regions: unknown[], mirror: boolean) {
+        grabbed.push({ S, regions, mirror });
+        return true;
+      },
+      stop() {},
+    };
+    const sends: { W: number; H: number; tiles?: readonly boolean[] }[] = [];
+    let result: HandDetection[] | null = null;
+    const hand: HandModel = {
+      delegate: 'GPU',
+      inWorker: true,
+      busy: false,
+      send(_rgba, w, h, _t, tiles) {
+        sends.push({ W: w, H: h, tiles });
+        return true;
+      },
+      take() {
+        const r = result;
+        result = null;
+        return r;
+      },
+      close() {},
+    };
+    const impl = cam as unknown as {
+      handModel: HandModel;
+      mirror: boolean;
+      focus: Record<'left' | 'right', { x: number; y: number; size: number } | null>;
+      sendHands(source: unknown, rgba: Uint8Array, W: number, H: number): void;
+      takeHands(): HandDetection[] | null;
+    };
+    impl.handModel = hand;
+    impl.mirror = true;
+    const rgba = new Uint8Array(W * H * 4);
+    impl.focus = { left: { x: 100, y: 80, size: 128 }, right: null };
+
+    // 第 1 次：整個畫面
+    impl.sendHands(source, rgba, W, H);
+    expect(sends[0]).toEqual({ W, H, tiles: undefined });
+    // 第 2 次：分格；左手的範圍換成畫面比例
+    impl.sendHands(source, rgba, W, H);
+    expect(sends[1]).toEqual({ W: 256, H: 512, tiles: [true, false] });
+    expect(grabbed[0].regions[0]).toEqual({ x: 36 / W, y: 16 / H, width: 128 / W, height: 128 / H });
+    expect(grabbed[0].regions[1]).toBeNull();
+    expect(grabbed[0].mirror).toBe(true);
+    // 結果：格子裡 (128, 64) → 畫面 (36 + 64, 16 + 32)
+    result = [{ label: 'Left', tile: 0, landmarks: [{ x: 128, y: 64, z: 10, v: 1 }] }];
+    const hands = impl.takeHands()!;
+    expect(hands[0].landmarks[0]).toEqual({ x: 100, y: 48, z: 5, v: 1 });
+    expect(hands[0].tile).toBeUndefined();
+    // 第 3～8 次分格，第 9 次整個畫面
+    for (let i = 0; i < 7; i++) impl.sendHands(source, rgba, W, H);
+    expect(sends.map((x) => x.tiles === undefined)).toEqual([
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+    ]);
+    // 兩隻手都不知道在哪裡：整個畫面
+    impl.focus = { left: null, right: null };
+    impl.sendHands(source, rgba, W, H);
+    expect(sends[9].tiles).toBeUndefined();
+    // Worker 還在算：不準備也不送
+    (hand as { busy: boolean }).busy = true;
+    impl.focus = { left: { x: 100, y: 80, size: 128 }, right: null };
+    const before = grabbed.length;
+    impl.sendHands(source, rgba, W, H);
+    expect(sends.length).toBe(10);
+    expect(grabbed.length).toBe(before);
+    plugins.uninstall('camkit');
+  }, 60_000);
+});
+
 // ───────── mediapipe.ts 的 Worker 用戶端 ─────────
 
 /** 假的 Worker：init 回 ready；frame 先存起來，測試決定什麼時候回 */
@@ -136,6 +473,7 @@ class FakeWorker {
   static last: FakeWorker | null = null;
   static failInit = false;
   readonly frames: Extract<WorkerRequest, { type: 'frame' }>[] = [];
+  readonly inits: Extract<WorkerRequest, { type: 'init' }>[] = [];
   readonly url: string;
   terminated = false;
   private listeners: Record<string, ((e: unknown) => void)[]> = {};
@@ -152,6 +490,7 @@ class FakeWorker {
   }
   postMessage(msg: WorkerRequest) {
     if (msg.type === 'init') {
+      this.inits.push(msg);
       queueMicrotask(() =>
         this.reply(FakeWorker.failInit ? { type: 'error', message: 'no gpu' } : { type: 'ready', delegate: 'GPU' }),
       );
@@ -218,6 +557,25 @@ describe('mediapipe.ts：Worker 用戶端', () => {
     expect(r.mask?.length).toBe(W * H);
     expect(model.take()).toBeNull(); // 只能拿一次
     expect(model.send(rgba(9), W, H, 166)).toBe(true);
+  });
+
+  test('手部模型分格偵測（handFocus）：init 帶格數、frame 帶哪幾格；送出後 busy', async () => {
+    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('location', { href: 'http://localhost/game/' });
+    const { createHandModel } = await import('../src/packages/camkit/mediapipe');
+    const model = await createHandModel(true, 2);
+    const w = FakeWorker.last!;
+    expect(w.inits[0].tiles).toBe(2);
+    expect(model.busy).toBe(false);
+    expect(model.send(new Uint8Array(256 * 512 * 4), 256, 512, 100, [true, false])).toBe(true);
+    expect(w.frames[0].tiles).toEqual([true, false]);
+    expect([w.frames[0].W, w.frames[0].H]).toEqual([256, 512]);
+    expect(model.busy).toBe(true);
+    w.reply({ type: 'hands', hands: [], t: 100, W: 256, H: 512, delegate: 'GPU' });
+    expect(model.busy).toBe(false);
+    // 不分格時不帶 tiles
+    model.send(rgba(1), W, H, 133);
+    expect(w.frames[1].tiles).toBeUndefined();
   });
 
   test('等太久重送後，舊的那一格晚回來：不要', async () => {

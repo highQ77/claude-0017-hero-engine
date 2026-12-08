@@ -12,8 +12,12 @@ import { HeadGesture } from './headGesture';
 import { LightWatch } from './lighting';
 import type { HandDetection, HandModel, PoseModel } from './mediapipe';
 import {
+  type FocusRegion,
   HandIdentity,
+  HandPresence,
   HandStabilizer,
+  handFocusRegions,
+  LM,
   modelPose,
   type PoseHand,
   type PoseLandmarks,
@@ -77,6 +81,23 @@ const MAX_FRAME_TIME = 0.25;
 const AWAIT_LIMIT = 1;
 /** 頭頂離畫面上緣不到這個比例：太近了，舉手會超出畫面 */
 const TOO_CLOSE = 0.08;
+/** handFocus：每一塊手的範圍縮放成幾像素見方（手部模型的關鍵點模型輸入是 224） */
+const FOCUS_TILE = 256;
+/** handFocus：每幾次送出改送一次整個畫面（範圍外的手、身體模型沒看到的手也有機會被找到） */
+const FOCUS_FULL_EVERY = 8;
+/**
+ * model 模式：身體模型找不到人（手臂遮住臉：它要先看到臉才找得到人），但手部模型這麼多秒內還看得到手：
+ * 人還在，不算離開，手的球跟著手部模型
+ */
+const HANDS_KEEP_PRESENT = 1;
+/** 臉寬至少是肩寬的這麼多倍（耳朵被手臂擋住時量到的太小） */
+const FACE_MIN_SPAN = 0.35;
+/** 臉寬的平滑：每格往新量到的值靠多少 */
+const FACE_SMOOTH = 0.1;
+/** 肩寬和平常差超過這個比例：身體模型這一格亂掉了 */
+const SPAN_GLITCH = 0.3;
+/** 差很多的情況連續超過這麼多格：是真的變了（靠近、遠離鏡頭），接受 */
+const SPAN_GLITCH_FRAMES = 5;
 
 /** 提示文字 */
 export const PROMPTS = {
@@ -168,7 +189,7 @@ export class CamKitImpl implements CamKit {
   /** 身體關鍵點模型（detector: 'model'、不是範例影片時才載入；載入一次之後一直用） */
   private model: PoseModel | null = null;
   private loadingModel = false;
-  /** 手部模型（fingers: true、不是範例影片時才載入） */
+  /** 手部模型（fingers: true，或 detector: 'model' 加 handCheck: true；不是範例影片時才載入） */
   private handModel: HandModel | null = null;
   private loadingHands = false;
   /**
@@ -178,6 +199,23 @@ export class CamKitImpl implements CamKit {
   private awaiting: { source: FrameSource; W: number; H: number; now: number; at: number } | null = null;
   /** 手部模型最近一次的結果（Worker 的結果可能晚一格） */
   private lastHands: HandDetection[] = [];
+  /** 手部模型這一格的新結果（沒有新結果時 null；HandPresence 用） */
+  private handsNow: HandDetection[] | null = null;
+  /** 送出新的一格前先拿走的手部結果（在上一次分析之後才回來的），下一次分析時用 */
+  private handsReady: HandDetection[] | null = null;
+  /** handFocus：下一次送出時每隻手要看的範圍（上一格的分析算的；像素） */
+  private focus: Record<'left' | 'right', FocusRegion | null> = { left: null, right: null };
+  /** handFocus：最近一次送出的是哪些範圍（換算結果用）；送整個畫面時 null */
+  private sentTiles: (FocusRegion | null)[] | null = null;
+  private tileBuffer: Uint8Array | null = null;
+  private handSends = 0;
+  /** 手部模型最後一次看到手的時間（秒） */
+  private handsSeenAt = Number.NEGATIVE_INFINITY;
+  /** 平常的肩寬（像素，平滑過）與連續差很多的格數：找出身體模型亂掉的那一格 */
+  private spanAvg = 0;
+  private spanGlitches = 0;
+  /** 平滑過的臉寬（像素；HandPresence、handFocus 的距離單位）：身體模型暫時找不到人時照舊 */
+  private lastFaceW = 0;
   /** 範例影片的人像遮罩（model 模式）：只畫人的 480×360、灰階、縮小後 */
   private sampleMats: { person: Mat; gray: Mat; small: Mat } | null = null;
   private readonly emptyMask: { data: Uint8Array | null } = { data: null };
@@ -197,6 +235,8 @@ export class CamKitImpl implements CamKit {
   /** model 模式：兩手靠近時模型偶爾對調左右標籤，用上一格的位置換回來 */
   private readonly handIdentity = new HandIdentity();
   private readonly handStabilizer = new HandStabilizer();
+  /** model 模式加 handCheck：用手部模型確認手真的在畫面裡、左右是對的 */
+  private readonly handPresence = new HandPresence();
   /** 'Cam:hand:<手形>' 目前按著的 */
   private heldShapes = new Set<string>();
   /** 方向盤用的玩家左右手（像素）：classic 是每一側膚色最上面的點，model 是手腕附近 */
@@ -308,6 +348,11 @@ export class CamKitImpl implements CamKit {
   }
 
   /** model 模式：不學背景（人像遮罩） */
+  /** 要不要手部模型：fingers，或 model 模式加 handCheck */
+  private get needsHandModel(): boolean {
+    return !!this.options.fingers || (!!this.options.handCheck && this.isModel);
+  }
+
   private get isModel(): boolean {
     return this.detectorKind === 'model';
   }
@@ -391,20 +436,20 @@ export class CamKitImpl implements CamKit {
         return;
       }
     }
-    // fingers: true、真的影像：第一次要載入手部模型（範例影片用腳本的手指）
-    if (this.options.fingers && !source.isSample && !this.handModel) {
+    // 手部模型（fingers: true，或 model 模式加 handCheck: true）、真的影像：第一次要載入（範例影片用腳本的手指）
+    if (this.needsHandModel && !source.isSample && !this.handModel) {
       this.loadingHands = true;
       this.updatePrompt();
       try {
         const { createHandModel } = await import('./mediapipe');
-        const model = await createHandModel(this.options.modelWorker !== false);
+        const model = await createHandModel(this.options.modelWorker !== false, this.options.handFocus ? 2 : 0);
         if (this.disposed) model.close();
         else this.handModel = model;
       } catch (err) {
         this.loadingHands = false;
         if (gen !== this.generation) return;
         source.stop();
-        this.error = `手部偵測模型載入失敗（${(err as Error)?.message ?? err}），請檢查網路後重試，或不要用 fingers`;
+        this.error = `手部偵測模型載入失敗（${(err as Error)?.message ?? err}），請檢查網路後重試，或不要用 ${this.options.fingers ? 'fingers' : 'handCheck'}`;
         this.setStatus('error');
         return;
       }
@@ -600,9 +645,18 @@ export class CamKitImpl implements CamKit {
     this.acc += dt;
     // Worker 還在算上一格：結果回來才分析，這段時間不擷取新的一格
     if (this.awaiting && !this.finishFrame()) return;
-    if (this.acc < interval - 1e-6) return;
-    // 跟不上時不補（丟掉落後的格數）
-    this.acc = this.acc - interval >= interval || !Number.isFinite(this.acc) ? 0 : this.acc - interval;
+    const fresh = this.source.hasNewFrame?.();
+    if (fresh !== undefined) {
+      // 知道攝影機什麼時候有新的一格：間隔到了（差不多）、而且有新的一格就馬上處理，畫面最新；
+      // 等太久（例如影片暫停、沒有通知）還是照時間處理
+      if (this.acc < interval * 0.75 - 1e-6) return;
+      if (!fresh && this.acc < interval * 3) return;
+      this.acc = 0;
+    } else {
+      if (this.acc < interval - 1e-6) return;
+      // 跟不上時不補（丟掉落後的格數）
+      this.acc = this.acc - interval >= interval || !Number.isFinite(this.acc) ? 0 : this.acc - interval;
+    }
     this.processFrame();
     if (this.source?.isSample) this.sampleTime += interval;
   }
@@ -631,8 +685,13 @@ export class CamKitImpl implements CamKit {
     const now = source.isSample ? this.sampleTime : this.engineTime;
     if (!source.grab(this.frame!, W, H, this.mirror, this.sampleTime)) return;
     const rgba = this.frame!.data as Uint8Array;
-    // 手指：同一格送去手部模型（範例影片用腳本；沒有人時不偵測）
-    if (this.handModel && !source.clip && this.present) this.handModel.send(rgba, W, H, this.engineTime * 1000);
+    // 手部模型（手指、確認手）：同一格送去（範例影片用腳本；沒有人時不偵測）。
+    // 送出前先拿走已經算好、還沒用的結果：它常在分析之後才回來，送出新的一格時會被清掉
+    if (this.handModel && !source.clip && this.present) {
+      const done = this.takeHands();
+      if (done) this.handsReady = done;
+      this.sendHands(source, rgba, W, H);
+    }
     // model 模式、真的影像：送去偵測，結果回來（Worker 裡要等推論；主執行緒上當下就有）才分析這一格
     if (this.isModel && !source.isSample && this.model) {
       if (!this.model.send(rgba, W, H, this.engineTime * 1000)) return;
@@ -716,8 +775,18 @@ export class CamKitImpl implements CamKit {
       return;
     }
 
-    // 半身：頭、基準
-    const r = this.upper.update(v.body, W, H, v.box, dt);
+    // 手部模型這一格的新結果（Worker 的可能晚一格；沒有新的時 null）：確認手、手指都用
+    // 剛回來的比較新；沒有時用送出前先拿走的
+    this.handsNow = this.handModel && !source.clip && this.present ? (this.takeHands() ?? this.handsReady) : null;
+    this.handsReady = null;
+    if (this.handsNow) this.lastHands = this.handsNow;
+    else if (!this.present) this.lastHands = [];
+    if (this.handsNow && this.handsNow.length > 0) this.handsSeenAt = now;
+
+    // 半身：頭、基準。model 模式身體模型找不到人、手部模型剛剛還看得到手（手臂遮住臉）：人還在
+    const holding =
+      this.isModel && this.present && !v.body && now - this.handsSeenAt <= HANDS_KEEP_PRESENT && !source.clip;
+    const r = holding ? this.upper.hold() : this.upper.update(v.body, W, H, v.box, dt);
     if (r.left) {
       this.present = false;
       this.baseline = null;
@@ -793,10 +862,14 @@ export class CamKitImpl implements CamKit {
 
     // 手的游標、左右手、拍手
     if (r.found && this.isModel) {
-      const sides = this.modelHands(pose, W, H);
+      const sides = this.modelHands(pose, W, H, now);
       this.stepClap(now, sides.left, sides.right, []);
       const px = (h: CamHand) => ({ found: h.found, x: h.x * W, y: h.y * H });
       this.wheelHands = { left: px(this.hands.left), right: px(this.hands.right) };
+    } else if (holding) {
+      // 身體模型找不到人：手的球跟著手部模型（HandPresence 照預測的位置延續左右）
+      this.modelHands(null, W, H, now);
+      this.wheelHands = { left: { found: false, x: 0, y: 0 }, right: { found: false, x: 0, y: 0 } };
     } else if (r.found) {
       const h = this.handTracker.update(v.skin, W, H, r.body ? { x: r.body.hx, y: r.body.top } : undefined);
       this.pxHand = h.found ? { x: h.x, y: h.y, active: h.active, shoulder: h.shoulder } : null;
@@ -822,6 +895,7 @@ export class CamKitImpl implements CamKit {
       this.handTracker.reset();
       this.handIdentity.reset();
       this.handStabilizer.reset();
+      this.handPresence.reset();
       this.pxHand = null;
       this.hand = { ...this.hand, found: false, active: false };
       this.hands = { left: lostHand(this.hands.left), right: lostHand(this.hands.right) };
@@ -865,13 +939,9 @@ export class CamKitImpl implements CamKit {
     let right: readonly PosePoint[] | null = null;
     if (this.present) {
       if (source.clip) ({ left, right } = sampleHands(this.sampleTime, W, H, this.mirror, source.clip));
-      else if (this.handModel) {
-        // 新的結果（Worker 的可能晚一格）；還沒有時用上一次的
-        const found = this.handModel.take();
-        if (found) this.lastHands = found;
-        ({ left, right } = this.assignHands(this.lastHands, pose, W, H));
-      }
-    } else this.lastHands = [];
+      // 手部模型的結果（這一格新的，或上一次的）
+      else if (this.handModel) ({ left, right } = this.assignHands(this.lastHands, pose, W, H));
+    }
     this.pxFingers = { left, right };
     const held = new Set<string>();
     for (const side of ['left', 'right'] as const) {
@@ -941,9 +1011,82 @@ export class CamKitImpl implements CamKit {
     }
   }
 
+  /**
+   * 手部模型送一格：handFocus 時只送每隻手附近（從原始解析度的畫面切出來、放大），每 FOCUS_FULL_EVERY 次、
+   * 或不知道手在哪裡時送整個畫面
+   */
+  private sendHands(source: FrameSource, rgba: Uint8Array, W: number, H: number): void {
+    const model = this.handModel!;
+    if (model.busy) return;
+    const t = this.engineTime * 1000;
+    const regions = [this.focus.left, this.focus.right];
+    const full = this.handSends++ % FOCUS_FULL_EVERY === 0;
+    if (this.options.handFocus && source.grabTiles && !full && (regions[0] || regions[1])) {
+      const S = FOCUS_TILE;
+      const buffer = (this.tileBuffer ??= new Uint8Array(S * S * 2 * 4));
+      const norm = regions.map(
+        (r) => r && { x: (r.x - r.size / 2) / W, y: (r.y - r.size / 2) / H, width: r.size / W, height: r.size / H },
+      );
+      if (source.grabTiles(buffer, S, norm, this.mirror)) {
+        if (model.send(buffer, S, S * 2, t, regions.map(Boolean))) this.sentTiles = regions;
+        return;
+      }
+    }
+    if (model.send(rgba, W, H, t)) this.sentTiles = null;
+  }
+
+  /** 拿手部模型的結果；分格偵測的換回整個畫面的像素座標 */
+  private takeHands(): HandDetection[] | null {
+    const result = this.handModel!.take();
+    const tiles = this.sentTiles;
+    if (!result || !tiles) return result;
+    const out: HandDetection[] = [];
+    for (const d of result) {
+      if (d.tile === undefined) {
+        out.push(d);
+        continue;
+      }
+      const r = tiles[d.tile];
+      if (!r) continue;
+      const k = r.size / FOCUS_TILE;
+      const x0 = r.x - r.size / 2;
+      const y0 = r.y - r.size / 2;
+      out.push({
+        label: d.label,
+        landmarks: d.landmarks.map((p) => ({ x: x0 + p.x * k, y: y0 + p.y * k, z: (p.z ?? 0) * k, v: p.v })),
+      });
+    }
+    return out;
+  }
+
   /** model 模式的手：關鍵點 → 游標、玩家的左右手；傳回畫面左右的手（拍手用） */
-  private modelHands(pose: PoseLandmarks | null, W: number, H: number): { left: SideHand; right: SideHand } {
+  private modelHands(
+    pose: PoseLandmarks | null,
+    W: number,
+    H: number,
+    now: number,
+  ): { left: SideHand; right: SideHand } {
     const ph = poseHands(pose, W, H, this.mirror, this.thresholds);
+    // 臉寬（距離門檻的單位）：手臂遮住耳朵時量到的會忽大忽小（一格之內 22 → 50 像素）：
+    // 至少 0.35 個肩寬（肩膀不會被擋住），再平滑（每格只往新的值靠 10%）
+    // 身體模型整個骨架亂掉一格（肩寬突然差很多、左右手肘對調）：這一格不判斷左右手（HandPresence 沿用上一格）。
+    // 差很多的情況持續好幾格（真的靠近、遠離鏡頭）就接受新的肩寬
+    const span = ph.arms.left?.span ?? ph.arms.right?.span ?? 0;
+    let glitch = false;
+    if (span > 0) {
+      glitch = this.spanAvg > 0 && Math.abs(span - this.spanAvg) > SPAN_GLITCH * this.spanAvg;
+      this.spanGlitches = glitch ? this.spanGlitches + 1 : 0;
+      if (this.spanGlitches > SPAN_GLITCH_FRAMES) {
+        this.spanAvg = span;
+        this.spanGlitches = 0;
+        glitch = false;
+      } else if (!glitch) this.spanAvg = this.spanAvg > 0 ? this.spanAvg + (span - this.spanAvg) * FACE_SMOOTH : span;
+    }
+    if (ph.faceW > 0 && !glitch) {
+      const measured = Math.max(ph.faceW, span * FACE_MIN_SPAN);
+      this.lastFaceW = this.lastFaceW > 0 ? this.lastFaceW + (measured - this.lastFaceW) * FACE_SMOOTH : measured;
+    }
+    const faceW = this.lastFaceW || ph.faceW;
     const toCam = (s: PoseHand, prev: CamHand): CamHand =>
       s.found ? { found: true, active: s.active, x: s.x / W, y: s.y / H, source: 'pose' } : lostHand(prev);
     const c = ph.cursor;
@@ -951,7 +1094,23 @@ export class CamKitImpl implements CamKit {
     this.hand = toCam(c, this.hand);
     // 左右不交換（HandIdentity）→ 位置穩定（HandStabilizer：手放下到畫面外、兩手靠近、短暫看不到）
     const named = this.handIdentity.push(ph.weakLeft, ph.weakRight, ph.faceW);
-    const { left, right } = this.handStabilizer.push(named.left, named.right, ph.faceW, W, H);
+    let { left, right } = this.handStabilizer.push(named.left, named.right, ph.faceW, W, H);
+    // handCheck：手部模型確認手真的在畫面裡（放下、移出畫面、被擋住的手不算）、左右是對的
+    if (this.handModel && this.options.handCheck)
+      ({ left, right } = this.handPresence.push(
+        left,
+        right,
+        ph.arms,
+        this.handsNow,
+        now,
+        faceW,
+        W,
+        this.mirror,
+        glitch,
+      ));
+    // handFocus：下一次手部模型要看的範圍
+    if (this.handModel && this.options.handFocus && !glitch)
+      this.focus = handFocusRegions({ left, right }, named, ph.arms, faceW, W);
     this.hands = { left: toCam(left, this.hands.left), right: toCam(right, this.hands.right) };
     return { left: ph.screenLeft, right: ph.screenRight };
   }
@@ -997,6 +1156,21 @@ export class CamKitImpl implements CamKit {
       sideTop: { left: b.leftTop / H, right: b.rightTop / H },
       area,
       seated: b.seated,
+      ...this.shoulders(),
+    };
+  }
+
+  /** 兩肩（model 模式、兩肩都看得清楚、在畫面裡時） */
+  private shoulders(): { shoulders: { x: number; y: number; width: number } } | Record<string, never> {
+    const lm = this.isModel ? this.pxPose : null;
+    if (!lm) return {};
+    const { W, H } = this;
+    const a = lm[LM.leftShoulder];
+    const b = lm[LM.rightShoulder];
+    const ok = (p: PosePoint | undefined) => !!p && (p.v ?? 1) >= 0.5 && p.x >= 0 && p.x <= W && p.y >= 0 && p.y <= H;
+    if (!ok(a) || !ok(b)) return {};
+    return {
+      shoulders: { x: (a.x + b.x) / 2 / W, y: (a.y + b.y) / 2 / H, width: Math.hypot(a.x - b.x, a.y - b.y) / W },
     };
   }
 
@@ -1155,6 +1329,15 @@ export class CamKitImpl implements CamKit {
     this.prevFrameTime = -1;
     this.awaiting = null;
     this.lastHands = [];
+    this.handsNow = null;
+    this.handsReady = null;
+    this.handPresence.reset();
+    this.focus = { left: null, right: null };
+    this.sentTiles = null;
+    this.handsSeenAt = Number.NEGATIVE_INFINITY;
+    this.lastFaceW = 0;
+    this.spanAvg = 0;
+    this.spanGlitches = 0;
   }
 
   /** 移除套件時：關攝影機、釋放所有 Mat、放開按鍵 */

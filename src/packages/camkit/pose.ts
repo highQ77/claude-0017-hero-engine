@@ -81,8 +81,23 @@ export interface PoseHands {
   /** 玩家的左手、右手，用比較低的門檻（VISIBLE_KEEP）找：HandStabilizer 用（已經在追蹤的手不要因為一格看不清楚就不見） */
   weakLeft: PoseHand;
   weakRight: PoseHand;
+  /**
+   * 玩家左右手臂的手肘與肩膀（看得清楚、在畫面裡才有；HandPresence 用手肘分左右）。
+   * 模型偶爾會把兩個手腕都放在同一隻手上、或對調手腕的標籤，但手肘接在肩膀上、隔得開，很少弄錯
+   */
+  arms: { left: PoseArm | null; right: PoseArm | null };
   /** 臉寬（兩耳的距離；看不到時用肩寬的 0.45） */
   faceW: number;
+}
+
+/** 一隻手臂的手肘與肩膀（像素） */
+export interface PoseArm {
+  elbow: { x: number; y: number };
+  shoulder: { x: number; y: number } | null;
+  /**
+   * 兩肩的距離（兩肩都看得到時；像素）：上臂朝向鏡頭時畫面上會變得很短，前臂能伸多遠改用肩寬估計（正面的肩寬不會變短）
+   */
+  span?: number;
 }
 
 const NONE: PoseHand = { found: false, active: false, x: 0, y: 0, shoulder: null, wx: 0, wy: 0, v: 0 };
@@ -114,6 +129,7 @@ export function poseHands(
       cursor: NONE,
       weakLeft: NONE,
       weakRight: NONE,
+      arms: { left: null, right: null },
       faceW: 0,
     };
   }
@@ -145,6 +161,18 @@ export function poseHands(
   const labelLeftOnRight = seen(ls, W, H) && seen(rs, W, H) ? ls.x >= rs.x : true;
   const screenRight = labelLeftOnRight ? labelLeft : labelRight;
   const screenLeft = labelLeftOnRight ? labelRight : labelLeft;
+  const arm = (elbow: number, shoulder: number): PoseArm | null => {
+    const e = lm[elbow];
+    if (!seen(e, W, H) || e.x < 0 || e.x > W || e.y < 0 || e.y > H) return null;
+    const sh = lm[shoulder];
+    return {
+      elbow: { x: e.x, y: e.y },
+      shoulder: seen(sh, W, H) ? { x: sh.x, y: sh.y } : null,
+      ...(shoulderW > 0 ? { span: shoulderW } : {}),
+    };
+  };
+  const armL = arm(LM.leftElbow, LM.leftShoulder);
+  const armR = arm(LM.rightElbow, LM.rightShoulder);
   const weakL = hand(LM.leftWrist, LM.leftIndex, LM.leftPinky, LM.leftShoulder, VISIBLE_KEEP);
   const weakR = hand(LM.rightWrist, LM.rightIndex, LM.rightPinky, LM.rightShoulder, VISIBLE_KEEP);
   return {
@@ -155,6 +183,7 @@ export function poseHands(
     cursor: screenRight,
     weakLeft: mirror ? weakR : weakL,
     weakRight: mirror ? weakL : weakR,
+    arms: mirror ? { left: armR, right: armL } : { left: armL, right: armR },
     faceW,
   };
 }
@@ -316,6 +345,483 @@ export class HandStabilizer {
     if (!h) return { ...c, found: false, active: false };
     return { ...c, found: true, active: h.active, x: h.x, y: h.y, wx: h.wx, wy: h.wy };
   }
+}
+
+/** 手部模型找到的一隻手（HandPresence 用的部分；像素） */
+export interface PresenceDetection {
+  /** 21 個關鍵點：0 手腕、5／9／13／17 四根手指的根部 */
+  landmarks: readonly PosePoint[];
+  /** 模型認為是哪一隻手（模型假設畫面是鏡像的） */
+  label: 'Left' | 'Right';
+}
+
+/** 手部模型多久沒看到這隻手就算不在（秒）：手揮太快、影像模糊時模型會短暫看不到，這段時間內靠身體模型 */
+const PRESENCE_KEEP = 0.5;
+/** 手部模型多久沒有新的結果就不用它（秒；模型太慢、卡住時改回只看身體模型，手不會全部消失） */
+const PRESENCE_STALE = 1;
+/** 手部模型的兩隻手，手心距離小於這麼多個臉寬：其實是同一隻手（模型偶爾把一隻手回報兩次，一左一右） */
+const PRESENCE_DUPLICATE_FACES = 0.8;
+/** 手腕離手肘最遠幾個「上臂長」還算接在這隻手臂上（前臂和上臂差不多長，留一點餘裕） */
+const PRESENCE_FOREARM_REACH = 1.6;
+/** 前臂（手肘到手腕）在畫面上最長約幾個肩寬（手伸直、和鏡頭平行時約 0.8～1 個肩寬，留一點餘裕） */
+const PRESENCE_FOREARM_SPAN = 1.3;
+/** 手部模型的手離身體模型的手腕幾個臉寬以內，才算同一隻手（沒有手肘時用手腕配對） */
+const PRESENCE_MATCH_FACES = 2;
+/** 身體模型的位置離手部模型看到的位置幾個臉寬以內才用身體模型的（比較平順）；太遠時（手腕跑到另一隻手上）用手部模型的 */
+const PRESENCE_AGREE_FACES = 1.5;
+/** 上一次看到的位置多久以內拿來幫忙配對（秒；手不會一下子跳到另一邊） */
+const PRESENCE_CONTINUITY = 0.4;
+/**
+ * 預測：照上一次看到時的速度推算這隻手現在應該在哪裡，最多往前推這麼久（秒）。
+ * 兩手交叉、快速錯身時，「離上一次的位置近」會配錯（另一隻手剛好經過），「離預測的位置近」才對
+ */
+const PRESENCE_PREDICT_MAX = 0.25;
+/** 速度的平滑：新量到的速度佔多少（其餘是之前的速度） */
+const PRESENCE_VELOCITY_GAIN = 0.6;
+/** 速度上限（臉寬／秒）：一格量錯時不會預測到很遠的地方 */
+const PRESENCE_MAX_SPEED = 40;
+/**
+ * 在手臂上、不是手（臉寬）：離手肘 PRESENCE_ELBOW_FACES 以內，或離上臂（肩膀—手肘）、前臂中段（手肘到手前面一點）
+ * PRESENCE_LIMB_FACES 以內。手部模型偶爾把手肘、前臂當成手；身體模型看不到另一隻手時也常把那隻的手腕放在手臂上
+ */
+const PRESENCE_ELBOW_FACES = 0.8;
+const PRESENCE_LIMB_FACES = 0.6;
+/**
+ * 手部模型看到、但那時還分不出左右的手（身體模型還沒看到手肘、手腕）保留多久（秒）：
+ * 這段時間內身體模型看到了就補上，手不用等手部模型下一次看到才出現
+ */
+const PRESENCE_RECENT = 0.3;
+/**
+ * 手部模型確認過的手，之後手部模型看不到（手舉到畫面上緣、手指出了畫面、揮太快、手放在頭上）時，
+ * 身體模型看得很清楚（看得到的程度 PRESENCE_TRACK_VISIBLE 以上）、位置連續（每格移動不到 PRESENCE_TRACK_STEP 個臉寬）
+ * 就繼續算在，最多再 PRESENCE_TRACK 秒。放下到畫面外的手，身體模型看得到的程度會掉下來，還是很快就不在
+ */
+const PRESENCE_TRACK = 4;
+const PRESENCE_TRACK_VISIBLE = 0.8;
+const PRESENCE_TRACK_STEP = 1;
+/**
+ * 跟著的時候身體模型偶爾有一格亂掉（位置跳走）：這麼久（秒）以內留在原地等它回來（每格可以多移動 PRESENCE_TRACK_STEP），
+ * 不會一格亂掉就不見
+ */
+const PRESENCE_TRACK_GAP = 0.2;
+
+type HandSide = 'left' | 'right';
+type Arms = { left: PoseArm | null; right: PoseArm | null };
+const otherSide = (side: HandSide): HandSide => (side === 'left' ? 'right' : 'left');
+
+/** 點到線段的距離 */
+function segmentDistance(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2)) : 0;
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+/**
+ * (x, y) 在這隻手臂上（手肘、上臂、前臂中段），不是手
+ * @param wrist 這隻手臂的手（身體模型的手腕）；不知道時 null（只看手肘與上臂）
+ */
+function onArm(x: number, y: number, arm: PoseArm, wrist: { x: number; y: number } | null, unit: number): boolean {
+  const { elbow, shoulder } = arm;
+  if (Math.hypot(x - elbow.x, y - elbow.y) < PRESENCE_ELBOW_FACES * unit) return true;
+  const limb = PRESENCE_LIMB_FACES * unit;
+  if (shoulder && segmentDistance(x, y, shoulder.x, shoulder.y, elbow.x, elbow.y) < limb) return true;
+  if (wrist) {
+    // 前臂：手肘到手前面 1 個臉寬（手本身不算）
+    const len = Math.hypot(wrist.x - elbow.x, wrist.y - elbow.y);
+    if (len > unit) {
+      const k = (len - unit) / len;
+      const ex = elbow.x + (wrist.x - elbow.x) * k;
+      const ey = elbow.y + (wrist.y - elbow.y) * k;
+      if (segmentDistance(x, y, elbow.x, elbow.y, ex, ey) < limb) return true;
+    }
+  }
+  return false;
+}
+
+/** 手腕接在這隻手臂上的程度：0（手臂正常伸出的距離）～1（最遠）；接不上時 Infinity */
+function armReach(wx: number, wy: number, arm: PoseArm, unit: number): number {
+  const upper = arm.shoulder ? Math.hypot(arm.elbow.x - arm.shoulder.x, arm.elbow.y - arm.shoulder.y) : 0;
+  // 上臂在畫面上可能很短（朝向鏡頭）：前臂最長也可以到肩寬的 PRESENCE_FOREARM_SPAN 倍
+  const reach = Math.max(Math.max(upper, 1.5 * unit) * PRESENCE_FOREARM_REACH, (arm.span ?? 0) * PRESENCE_FOREARM_SPAN);
+  const d = Math.hypot(wx - arm.elbow.x, wy - arm.elbow.y);
+  // 手腕不會在自己的手肘上（前臂有長度）
+  return d <= reach && d >= PRESENCE_ELBOW_FACES * unit ? d / reach : Number.POSITIVE_INFINITY;
+}
+
+/**
+ * 這個位置可不可能是 side 這隻手：在另一隻手臂上（手肘、上臂、前臂中段）時不可能，
+ * 除非這一邊的手肘看得到、手腕在前臂的長度以內（雙手交叉、手碰到另一隻手肘）；在自己的手肘、上臂上也不可能
+ */
+function possibleHand(
+  side: HandSide,
+  x: number,
+  y: number,
+  wx: number,
+  wy: number,
+  arms: Arms,
+  pose: { left: PoseHand; right: PoseHand },
+  unit: number,
+): boolean {
+  const own = arms[side];
+  if (own && onArm(x, y, { elbow: own.elbow, shoulder: own.shoulder }, null, unit)) return false;
+  const o = otherSide(side);
+  const other = arms[o];
+  if (!other) return true;
+  const ow = pose[o].found ? { x: pose[o].wx, y: pose[o].wy } : null;
+  if (!onArm(x, y, other, ow, unit)) return true;
+  return own !== null && Number.isFinite(armReach(wx, wy, own, unit));
+}
+
+/** 手部模型的一隻手（整理過；像素） */
+interface PresenceHand {
+  wx: number;
+  wy: number;
+  /** 手心：手腕與四根手指根部的平均 */
+  x: number;
+  y: number;
+  /** 模型的標籤換成玩家的左右 */
+  labelSide: HandSide;
+}
+
+/**
+ * 用手部模型確認手真的在畫面裡（detector: 'model' 加 handCheck: true；用在 HandStabilizer 之後）。
+ * 身體模型看不到手時（放下到畫面外、被身體擋住）還是會猜一個手腕的位置，也常把兩個手腕都放到看得到的那隻手上；
+ * 手部模型只在影像裡真的有手時才回報，但偶爾把一隻手回報兩次（一左一右），左右標籤也不可靠（手背、握拳時常標反）。
+ * - 有沒有手：手部模型看到才算出現；PRESENCE_KEEP 秒都沒看到就不在（身體模型還有位置也不算）
+ * - 同一隻手回報兩次：合成一隻
+ * - 左右：看手接在哪一隻手臂上（手腕離哪一邊的手肘近、在前臂的長度以內）；手肘看不到時用身體模型的手腕，
+ *   都沒有時只延續剛剛在附近看到的手（新的手要等身體模型也看到）。再加上和上一次位置的連續性（手不會一下子跳到另一邊）
+ * - 在手臂上的「手」（手部模型把手肘、前臂當成手；身體模型把看不到的那隻手腕放在另一隻手臂上）：不算
+ * - 位置：身體模型的位置和手部模型看到的對得上時用身體模型的（每一格都有、比較平順），對不上時用手部模型的
+ * - 手部模型 PRESENCE_STALE 秒沒有新結果（太慢、卡住）：直接用身體模型的結果
+ */
+export class HandPresence {
+  /** 手部模型最後一次看到這隻手的時間（秒）與位置 */
+  private readonly seen: Record<HandSide, { t: number; hand: PresenceHand } | null> = { left: null, right: null };
+  private freshAt = -Infinity;
+  /** 手部模型最近一次的結果（合併重複後） */
+  private recent: { t: number; hands: PresenceHand[] } | null = null;
+  /** 手部模型確認過、接著由身體模型跟著的位置（每格更新） */
+  private readonly track: Record<HandSide, { x: number; y: number; t: number } | null> = { left: null, right: null };
+  /** 上一格的結果（身體模型亂掉一格時沿用） */
+  private lastOut: { left: PoseHand; right: PoseHand } | null = null;
+  /** 每隻手的位置與速度（手部模型看到、配給這一邊時更新；像素、像素／秒） */
+  private readonly motion: Record<HandSide, { x: number; y: number; vx: number; vy: number; t: number } | null> = {
+    left: null,
+    right: null,
+  };
+
+  /** 重新開始（沒有人、換偵測方式時） */
+  reset(): void {
+    this.seen.left = this.seen.right = null;
+    this.freshAt = -Infinity;
+    this.recent = null;
+    this.track.left = this.track.right = null;
+    this.motion.left = this.motion.right = null;
+    this.lastOut = null;
+  }
+
+  /** 這隻手現在應該在哪裡（照速度推算）；太久沒看到時 null */
+  private predict(side: HandSide, now: number): { x: number; y: number } | null {
+    const m = this.motion[side];
+    if (!m || now - m.t > PRESENCE_CONTINUITY) return null;
+    const dt = Math.min(Math.max(0, now - m.t), PRESENCE_PREDICT_MAX);
+    return { x: m.x + m.vx * dt, y: m.y + m.vy * dt };
+  }
+
+  /** 手部模型看到、配給這一邊：更新位置與速度 */
+  private moved(side: HandSide, h: PresenceHand, t: number, unit: number): void {
+    const m = this.motion[side];
+    // 比目前記的還舊（之前看到、現在才補上的）：不動
+    if (m && t <= m.t) return;
+    const dt = m ? t - m.t : 0;
+    if (!m || dt > PRESENCE_PREDICT_MAX) {
+      this.motion[side] = { x: h.x, y: h.y, vx: 0, vy: 0, t };
+      return;
+    }
+    let vx = m.vx + ((h.x - m.x) / dt - m.vx) * PRESENCE_VELOCITY_GAIN;
+    let vy = m.vy + ((h.y - m.y) / dt - m.vy) * PRESENCE_VELOCITY_GAIN;
+    const speed = Math.hypot(vx, vy);
+    const max = PRESENCE_MAX_SPEED * unit;
+    if (speed > max) {
+      vx *= max / speed;
+      vy *= max / speed;
+    }
+    this.motion[side] = { x: h.x, y: h.y, vx, vy, t };
+  }
+
+  /**
+   * @param left 玩家的左手（HandStabilizer 之後）
+   * @param right 玩家的右手
+   * @param arms 玩家左右手臂的手肘與肩膀（poseHands 的 arms）
+   * @param detections 手部模型這一格的結果；沒有新結果時 null（用之前看到的時間判斷）
+   * @param now 現在（秒）
+   * @param faceW 臉寬（像素；0 為不知道，用畫面寬的 0.1）
+   * @param W 畫面寬
+   * @param mirror 畫面有沒有鏡像（手部模型的標籤假設畫面是鏡像的）
+   * @param unreliable 這一格身體模型的結果不可信（整個骨架亂掉一格：肩寬突然差很多、左右手肘對調）：
+   *   不判斷，兩隻手留在上一格的位置；手部模型這一格的結果先留著，下一格再配
+   */
+  push<T extends PoseHand>(
+    left: T,
+    right: T,
+    arms: { left: PoseArm | null; right: PoseArm | null },
+    detections: readonly PresenceDetection[] | null,
+    now: number,
+    faceW: number,
+    W: number,
+    mirror: boolean,
+    unreliable = false,
+  ): { left: T; right: T } {
+    if (detections) this.freshAt = now;
+    const unit = faceW > 0 ? faceW : W * 0.1;
+    if (unreliable && this.lastOut) {
+      const hands = detections ? collectHands(detections, unit, mirror) : [];
+      if (hands.length > 0) this.recent = { t: now, hands };
+      return { left: { ...left, ...this.lastOut.left }, right: { ...right, ...this.lastOut.right } };
+    }
+    // 身體模型的手腕放在另一隻手臂上（另一隻手看不到時常這樣猜）：不算，也不拿來配對
+    const raw = { left, right };
+    const keep = (side: HandSide): T => {
+      const h = raw[side];
+      return h.found && !possibleHand(side, h.x, h.y, h.wx, h.wy, arms, raw, unit)
+        ? { ...h, found: false, active: false }
+        : h;
+    };
+    const pose = { left: keep('left'), right: keep('right') };
+    // 手部模型太久沒有結果：只用身體模型
+    if (now - this.freshAt > PRESENCE_STALE) return pose;
+    const hands = detections ? collectHands(detections, unit, mirror) : [];
+    if (hands.length > 0) {
+      this.recent = { t: now, hands };
+      this.observe(pose, arms, hands, now, now, unit);
+    } else if (this.recent && now - this.recent.t <= PRESENCE_RECENT) {
+      // 這一格沒有看到手（手部模型常漏一兩格）或沒有新結果：剛剛看到、那時分不出左右的手，
+      // 現在身體模型看到了就補上（照那時看到的時間）
+      this.observe(pose, arms, this.recent.hands, this.recent.t, now, unit);
+    }
+
+    const out = (side: HandSide): T => {
+      const h = pose[side];
+      const s = this.seen[side];
+      // 跟著的位置太久沒更新（身體模型亂掉超過 PRESENCE_TRACK_GAP 秒）就不算
+      const track = this.track[side] && now - this.track[side]!.t <= PRESENCE_TRACK_GAP ? this.track[side] : null;
+      if (!s) {
+        this.track[side] = null;
+        return { ...h, found: false, active: false };
+      }
+      if (now - s.t > PRESENCE_KEEP) {
+        // 手部模型一陣子沒看到：身體模型看得很清楚、從確認過的位置連續跟過來的，繼續算在
+        if (!track || now - s.t > PRESENCE_TRACK) {
+          this.track[side] = null;
+          return { ...h, found: false, active: false };
+        }
+        // 每格最多移動 PRESENCE_TRACK_STEP 個臉寬（中間亂掉過幾格時多一半）
+        const step = PRESENCE_TRACK_STEP * unit * (now - track.t > 0.05 ? 1.5 : 1);
+        const clear = h.found && h.v >= PRESENCE_TRACK_VISIBLE;
+        if (clear && Math.hypot(h.x - track.x, h.y - track.y) <= step) {
+          this.track[side] = { x: h.x, y: h.y, t: now };
+          return h;
+        }
+        // 身體模型看得很清楚、只是位置跳走（一格亂掉）：留在原地等它回來。看不清楚（手放下到畫面外）：不見
+        if (clear) return { ...h, found: true, x: track.x, y: track.y };
+        this.track[side] = null;
+        return { ...h, found: false, active: false };
+      }
+      // 身體模型的位置和手部模型看到的對得上：用身體模型的（平順）；對不上（手腕跑到另一隻手上、猜錯）：用手部模型的。
+      // 比對的位置：這一格手部模型剛看到的；不是剛看到的（手部模型漏看，手可能已經移動了）用上一格身體模型跟著的位置
+      const ref = s.t < now && track ? track : s.hand;
+      if (h.found && Math.hypot(h.x - ref.x, h.y - ref.y) <= PRESENCE_AGREE_FACES * unit) {
+        this.track[side] = { x: h.x, y: h.y, t: now };
+        return h;
+      }
+      const active = h.found ? h.active : arms[side]?.shoulder ? s.hand.y < arms[side]!.shoulder!.y + unit : true;
+      return { ...h, found: true, active, x: s.hand.x, y: s.hand.y, wx: s.hand.wx, wy: s.hand.wy };
+    };
+    const result = { left: out('left'), right: out('right') };
+    this.lastOut = result;
+    return result;
+  }
+
+  /**
+   * 手部模型看到的手分左右，記下看到的時間與位置
+   * @param seenHands 手部模型的手（collectHands；不會被改）
+   * @param t 手部模型看到的時間
+   * @param now 現在（t 之前看到、現在才補上時 t < now：只補還沒有的那一邊）
+   */
+  private observe(
+    pose: { left: PoseHand; right: PoseHand },
+    arms: Arms,
+    seenHands: readonly PresenceHand[],
+    t: number,
+    now: number,
+    unit: number,
+  ): void {
+    const hands = seenHands.slice();
+    const fillOnly = t < now;
+    // 兩隻「手」接在同一隻手臂上、和手肘排成一直線：近的那一隻是前臂（手剛舉起來時模型常這樣），只留遠的
+    if (hands.length === 2) {
+      for (const side of ['left', 'right'] as const) {
+        const arm = arms[side];
+        if (!arm || hands.length < 2) continue;
+        const [a, b] = hands;
+        const da = Math.hypot(a.x - arm.elbow.x, a.y - arm.elbow.y);
+        const db = Math.hypot(b.x - arm.elbow.x, b.y - arm.elbow.y);
+        const [near, far] = da < db ? [a, b] : [b, a];
+        // 近的那一隻接得上另一隻手臂：是另一隻手（雙手交叉、碰到手肘），不是前臂
+        const other = arms[otherSide(side)];
+        if (other && Number.isFinite(armReach(near.wx, near.wy, other, unit))) continue;
+        // 遠的那一隻要真的是這隻手臂的手（接在另一隻手臂上比較順時不是）
+        const farHere = armReach(far.wx, far.wy, arm, unit);
+        if (!Number.isFinite(farHere) || (other && armReach(far.wx, far.wy, other, unit) < farHere)) continue;
+        if (segmentDistance(near.x, near.y, arm.elbow.x, arm.elbow.y, far.x, far.y) < PRESENCE_LIMB_FACES * unit)
+          hands.splice(hands.indexOf(near), 1);
+      }
+    }
+    if (hands.length === 0) return;
+
+    // 這隻手屬於哪一邊的代價（越小越像；Infinity 是不可能）
+    const cost = (h: PresenceHand, side: HandSide): number => {
+      // 在手臂上（手肘、前臂被當成手）：不是這隻手
+      if (!possibleHand(side, h.x, h.y, h.wx, h.wy, arms, pose, unit)) return Number.POSITIVE_INFINITY;
+      let c: number;
+      const arm = arms[side];
+      if (arm) {
+        // 接在這隻手臂上：手腕離手肘在前臂的長度以內（上臂長當作前臂長；看不到肩膀時用 1.5 個臉寬）
+        c = armReach(h.wx, h.wy, arm, unit);
+      } else if (pose[side].found) {
+        // 沒有手肘：用身體模型的手腕
+        const d = Math.hypot(h.wx - pose[side].wx, h.wy - pose[side].wy);
+        c = d <= PRESENCE_MATCH_FACES * unit ? d / (PRESENCE_MATCH_FACES * unit) : Number.POSITIVE_INFINITY;
+        // 兩個手腕都在同一隻手上時兩邊一樣近：用手部模型的標籤分（只是小小的加減，不夠決定時才有用）
+        if (h.labelSide !== side) c += 0.15;
+      } else {
+        // 身體模型什麼都沒有，只有手部模型的標籤：手剛進畫面時模型常把前臂也當成一隻手、標籤也常錯，
+        // 所以只用來延續剛剛在附近看到的手，不讓新的手出現（等身體模型看到手肘或手腕，通常晚一兩格）
+        const p = this.predict(side, now);
+        const near = p && Math.hypot(h.x - p.x, h.y - p.y) <= PRESENCE_AGREE_FACES * unit;
+        c = near ? 0.6 + (h.labelSide === side ? 0 : 0.15) : Number.POSITIVE_INFINITY;
+      }
+      // 連續性：離這隻手「現在應該在的位置」（照速度推算）近的，比較可能是同一隻
+      const p = this.predict(side, now);
+      if (p) c += 0.5 * Math.min(2, Math.hypot(h.x - p.x, h.y - p.y) / (2 * unit));
+      return c;
+    };
+
+    // 一隻手：放到代價小的那一邊；兩隻手：兩種分法選總代價小的
+    const assign: Partial<Record<HandSide, PresenceHand>> = {};
+    if (hands.length === 1) {
+      const [h] = hands;
+      const cl = cost(h, 'left');
+      const cr = cost(h, 'right');
+      if (Number.isFinite(Math.min(cl, cr))) assign[cl <= cr ? 'left' : 'right'] = h;
+    } else {
+      const [a, b] = hands;
+      const sum = (x: number, y: number) => (Number.isFinite(x) ? x : 10) + (Number.isFinite(y) ? y : 10);
+      const ab = [cost(a, 'left'), cost(b, 'right')];
+      const ba = [cost(b, 'left'), cost(a, 'right')];
+      const [l, r, cs] = sum(ab[0], ab[1]) <= sum(ba[0], ba[1]) ? [a, b, ab] : [b, a, ba];
+      if (Number.isFinite(cs[0])) assign.left = l;
+      if (Number.isFinite(cs[1])) assign.right = r;
+    }
+    for (const side of ['left', 'right'] as const) {
+      const h = assign[side];
+      if (!h) continue;
+      if (fillOnly) {
+        // 補上：這一邊從那時起已經有了、或這隻手已經給了另一邊，就不動
+        const mine = this.seen[side];
+        const other = this.seen[otherSide(side)];
+        if ((mine && mine.t >= t) || (other && other.t === t && other.hand === h)) continue;
+      }
+      this.seen[side] = { t, hand: h };
+      this.moved(side, h, t, unit);
+    }
+  }
+}
+
+/** 手部模型的結果整理成手（像素）：手心、標籤換成玩家的左右；同一隻手回報兩次（手心太近）的合成一隻，最多兩隻 */
+function collectHands(detections: readonly PresenceDetection[], unit: number, mirror: boolean): PresenceHand[] {
+  const hands: PresenceHand[] = [];
+  for (const d of detections) {
+    const lm = d.landmarks;
+    if (!lm[0]) continue;
+    const palm = [0, 5, 9, 13, 17].map((i) => lm[i]).filter(Boolean);
+    const h: PresenceHand = {
+      wx: lm[0].x,
+      wy: lm[0].y,
+      x: palm.reduce((s, p) => s + p.x, 0) / palm.length,
+      y: palm.reduce((s, p) => s + p.y, 0) / palm.length,
+      labelSide: (d.label === 'Left') === mirror ? 'left' : 'right',
+    };
+    if (hands.some((o) => Math.hypot(o.x - h.x, o.y - h.y) < PRESENCE_DUPLICATE_FACES * unit)) continue;
+    hands.push(h);
+    if (hands.length === 2) break;
+  }
+  return hands;
+}
+
+/** 手部模型要看的範圍（像素，正方形）：中心與邊長 */
+export interface FocusRegion {
+  x: number;
+  y: number;
+  size: number;
+}
+
+/** 手部模型看的範圍：有手腕時邊長幾個臉寬（手的長度約 1.3 個臉寬，留餘裕給手在動、上一格的位置） */
+const FOCUS_WRIST_FACES = 3.2;
+/** 只知道手腕、不知道手肘時（方向不知道）：大一點 */
+const FOCUS_WRIST_ONLY_FACES = 3.8;
+/** 只有手肘時：手大概在手肘往外一個前臂的地方，範圍再大一點 */
+const FOCUS_ELBOW_FACES = 4.6;
+
+/**
+ * handFocus：每隻手要給手部模型看的範圍（下一格用；像素）。手在手腕往手指的方向，範圍中心從手腕往外推一點；
+ * 手腕不可信（接不上自己的手肘：身體模型把它放到另一隻手上）或看不到時，從手肘順著上臂的方向推估；都沒有時 null
+ * @param hands 這一格決定的手（HandPresence 之後；找到的優先）
+ * @param weak 身體模型的手（低門檻：剛出現、還沒確認的手也要看）
+ * @param arms 手肘與肩膀
+ * @param faceW 臉寬（0 為不知道）
+ * @param W 畫面寬
+ */
+export function handFocusRegions(
+  hands: { left: PoseHand; right: PoseHand },
+  weak: { left: PoseHand; right: PoseHand },
+  arms: { left: PoseArm | null; right: PoseArm | null },
+  faceW: number,
+  W: number,
+): Record<'left' | 'right', FocusRegion | null> {
+  const unit = faceW > 0 ? faceW : W * 0.1;
+  const region = (side: 'left' | 'right'): FocusRegion | null => {
+    const arm = arms[side];
+    const ok = (h: PoseHand) => h.found && (!arm || Number.isFinite(armReach(h.wx, h.wy, arm, unit)));
+    const h = ok(hands[side]) ? hands[side] : ok(weak[side]) ? weak[side] : null;
+    if (h) {
+      if (!arm) return { x: h.wx, y: h.wy, size: FOCUS_WRIST_ONLY_FACES * unit };
+      const dx = h.wx - arm.elbow.x;
+      const dy = h.wy - arm.elbow.y;
+      const len = Math.hypot(dx, dy) || 1;
+      return { x: h.wx + (dx / len) * 0.6 * unit, y: h.wy + (dy / len) * 0.6 * unit, size: FOCUS_WRIST_FACES * unit };
+    }
+    if (!arm) return null;
+    // 只有手肘：手在手肘順著上臂往外約一個前臂（看不到肩膀時當作往上）
+    let dx = 0;
+    let dy = -1;
+    let reach = 1.5 * unit;
+    if (arm.shoulder) {
+      const ux = arm.elbow.x - arm.shoulder.x;
+      const uy = arm.elbow.y - arm.shoulder.y;
+      const ul = Math.hypot(ux, uy);
+      if (ul > 0) {
+        dx = ux / ul;
+        dy = uy / ul;
+        reach = Math.max(reach, ul);
+      }
+    }
+    return { x: arm.elbow.x + dx * reach, y: arm.elbow.y + dy * reach, size: FOCUS_ELBOW_FACES * unit };
+  };
+  return { left: region('left'), right: region('right') };
 }
 
 /** 玩家的左右（鏡像時標籤「右」是玩家的左手） */

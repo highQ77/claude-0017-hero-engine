@@ -173,6 +173,15 @@ export class UpperBody {
   }
 
   /**
+   * 這一格看不到人，但知道人還在（model 模式：手臂遮住臉時身體模型找不到人，手部模型還看得到手）：
+   * 不算離開、不清掉基準，也不累計「不在」的時間
+   */
+  hold(): UpperBodyResult {
+    this.missing.reset();
+    return { found: false, body: null, base: this.base, calibrated: false, left: false };
+  }
+
+  /**
    * @param mask 只有最大區塊的遮罩（0／非 0），W×H；null：這一格沒有夠大的區塊
    * @param W 寬
    * @param H 高

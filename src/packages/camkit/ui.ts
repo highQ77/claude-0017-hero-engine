@@ -3,16 +3,25 @@
  * 安裝套件時用 ctx.api.ui2d 的 UICanvas、UIButton 建立（套件不自己打包介面模組）。
  *
  * 座標換算：攝影機座標（畫面座標 0～1，已鏡像）↔ 介面座標。有 <UICamView> 時對齊它的顯示範圍
- * （預設 fit="contain"：整個畫面放進框裡、比例不變、多的地方留邊；cover 鋪滿並裁掉一部分）；
- * 沒有 <UICamView> 時假設攝影機畫面以 contain 放在整個介面裡。
+ * （預設 fit="contain"：整個畫面放進框裡、比例不變、多的地方留邊；cover 鋪滿並裁掉一部分；fill 拉伸鋪滿、不裁切）；
+ * 沒有 <UICamView> 時假設攝影機畫面放在整個介面裡，方式照 <UICamButton> 的 fit（預設 contain）。
  */
 import type { Attrs, Rect, UIButton, UICanvas, UIContext, UIElement, UIEvent } from '../../ui2d';
 import type { CamButtonImpl } from './buttons';
 import type { CamKitImpl } from './camkit';
 import type { CamAnchor, CamButton, CamDebugLayer, CamTrigger } from './types';
 
-/** 影像在框裡的顯示範圍（介面座標）：cover 鋪滿並裁切、contain 完整顯示並留邊 */
-export function fitRect(box: Rect, aspect: number, fit: 'cover' | 'contain'): Rect {
+/** 影像怎麼放進框裡：contain 完整顯示並留邊、cover 鋪滿並裁切、fill 拉伸鋪滿（比例會變，不裁切） */
+export type CamFit = 'contain' | 'cover' | 'fill';
+
+/** 介面檔的 fit 屬性（不認得的當作 contain） */
+export function parseFit(value: unknown): CamFit {
+  return value === 'cover' || value === 'fill' ? value : 'contain';
+}
+
+/** 影像在框裡的顯示範圍（介面座標）：cover 鋪滿並裁切、contain 完整顯示並留邊、fill 就是整個框 */
+export function fitRect(box: Rect, aspect: number, fit: CamFit): Rect {
+  if (fit === 'fill') return { x: box.x, y: box.y, width: box.width, height: box.height };
   const boxAspect = box.width / Math.max(1e-6, box.height);
   const wide = aspect > boxAspect;
   const byWidth = fit === 'cover' ? !wide : wide;
@@ -147,8 +156,8 @@ export function createCamViewClass(Base: typeof UICanvas, cam: CamKitImpl) {
       };
     }
 
-    get fit(): 'cover' | 'contain' {
-      return this.attrs.fit === 'cover' ? 'cover' : 'contain';
+    get fit(): CamFit {
+      return parseFit(this.attrs.fit);
     }
 
     get videoRect(): Rect {
@@ -325,7 +334,7 @@ export function createCamButtonClass(
       const v = this.view();
       if (v) return v.videoRect;
       const vp = this.ctx.viewport?.() ?? { width: 0, height: 0 };
-      return fitRect({ x: 0, y: 0, width: vp.width, height: vp.height }, cam.aspect, 'contain');
+      return fitRect({ x: 0, y: 0, width: vp.width, height: vp.height }, cam.aspect, parseFit(this.attrs.fit));
     }
 
     override tick(): boolean {

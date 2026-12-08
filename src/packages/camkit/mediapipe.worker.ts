@@ -3,8 +3,8 @@
  * 一個 Worker 只放一個模型（身體、手部各一個 Worker，可以同時算）。
  *
  * 訊息（mediapipe.ts 送來 → 這裡回）：
- *   init  { kind, paths }            → ready { delegate } 或 error { message }
- *   frame { buffer, W, H, t }        → pose { landmarks, mask, t, W, H, delegate } 或 hands { hands, t, W, H, delegate }
+ *   init  { kind, paths, tiles? }    → ready { delegate } 或 error { message }（tiles：手部模型分格偵測最多幾格）
+ *   frame { buffer, W, H, t, tiles? } → pose { landmarks, mask, t, W, H, delegate } 或 hands { hands, t, W, H, delegate }
  *   close                            → 關掉模型，結束 Worker
  * buffer 是畫面（W×H×4，已經鏡像）的複本，用轉移（transfer）送過來；回傳的遮罩也用轉移。
  */
@@ -13,8 +13,8 @@ import type { PosePoint } from './pose';
 
 /** 主執行緒送來的訊息 */
 export type WorkerRequest =
-  | { type: 'init'; kind: 'pose' | 'hand'; paths: ModelPaths }
-  | { type: 'frame'; buffer: ArrayBuffer; W: number; H: number; t: number }
+  | { type: 'init'; kind: 'pose' | 'hand'; paths: ModelPaths; tiles?: number }
+  | { type: 'frame'; buffer: ArrayBuffer; W: number; H: number; t: number; tiles?: boolean[] }
   | { type: 'close' };
 
 /** 回給主執行緒的訊息 */
@@ -33,7 +33,7 @@ export type WorkerResponse =
     }
   | {
       type: 'hands';
-      hands: { landmarks: PosePoint[]; label: 'Left' | 'Right' }[];
+      hands: { landmarks: PosePoint[]; label: 'Left' | 'Right'; tile?: number }[];
       t: number;
       W: number;
       H: number;
@@ -74,7 +74,7 @@ scope.addEventListener('message', async (e) => {
   if (msg.type === 'init') {
     try {
       if (msg.kind === 'pose') pose = await createPoseCore(msg.paths);
-      else hand = await createHandCore(msg.paths);
+      else hand = await createHandCore(msg.paths, msg.tiles ?? 0);
       scope.postMessage({ type: 'ready', delegate: (pose ?? hand)!.delegate });
     } catch (err) {
       scope.postMessage({ type: 'error', message: (err as Error)?.message ?? String(err) });
@@ -99,7 +99,7 @@ scope.addEventListener('message', async (e) => {
         mask ? [mask] : [],
       );
     } else if (hand) {
-      const hands = hand.detect(rgba, msg.W, msg.H, msg.t);
+      const hands = hand.detect(rgba, msg.W, msg.H, msg.t, msg.tiles);
       scope.postMessage({ type: 'hands', hands, t: msg.t, W: msg.W, H: msg.H, delegate: hand.delegate });
     }
   } catch (err) {

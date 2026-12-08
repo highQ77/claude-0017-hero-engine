@@ -32,6 +32,24 @@ export interface FrameSource {
    * @returns 有鎖住（或放開）時 true；不支援時 false
    */
   setExposureLock?(lock: boolean): Promise<boolean>;
+  /**
+   * 上次 grab 之後攝影機（影片）有沒有新的一格（requestVideoFrameCallback）。
+   * 不支援時沒有這個方法：照時間處理
+   */
+  hasNewFrame?(): boolean;
+  /**
+   * 從原始解析度的畫面切出幾塊正方形（handFocus：手部模型只看手附近），各縮放成 S×S，上下疊起來寫進 dst
+   * （S × S·regions.length × 4）。超出畫面的部分是黑的；regions[i] 為 null 的格子整格黑。
+   * 和 grab 拿的是同一格畫面（grab 之後馬上呼叫）。只有影片、攝影機、畫布有
+   * @param regions 範圍（畫面座標 0～1，已鏡像：和 grab 的畫面一樣）
+   * @returns 還沒有畫面時 false
+   */
+  grabTiles?(
+    dst: Uint8Array,
+    S: number,
+    regions: readonly ({ x: number; y: number; width: number; height: number } | null)[],
+    mirror: boolean,
+  ): boolean;
 }
 
 const hasDom = () => typeof document !== 'undefined';
@@ -105,11 +123,32 @@ class ElementSource implements FrameSource {
   private canvas: HTMLCanvasElement | OffscreenCanvas | null = null;
   private g: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null;
 
+  /** 上次 grab 之後有新的一格（requestVideoFrameCallback） */
+  private fresh = true;
+  private stopped = false;
+  /** 瀏覽器支援 requestVideoFrameCallback 時才有 hasNewFrame */
+  readonly hasNewFrame?: () => boolean;
+
   constructor(
     readonly element: HTMLVideoElement | HTMLCanvasElement,
     private readonly stream: MediaStream | null,
     private readonly ownsStream: boolean,
-  ) {}
+  ) {
+    // 攝影機、影片有新的一格時記下來：CamKit 一有新的一格就處理（不用等下一個固定的時間點，畫面不會已經舊了半格），
+    // 也不會把同一格處理兩次
+    const video = element as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: () => void) => number;
+    };
+    if (typeof video.requestVideoFrameCallback === 'function') {
+      const watch = () => {
+        if (this.stopped) return;
+        this.fresh = true;
+        video.requestVideoFrameCallback!(watch);
+      };
+      video.requestVideoFrameCallback(watch);
+      this.hasNewFrame = () => this.fresh;
+    }
+  }
 
   size() {
     const el = this.element;
@@ -138,8 +177,70 @@ class ElementSource implements FrameSource {
     }
     g.drawImage(el, 0, 0, W, H);
     g.restore();
+    this.fresh = false;
     const img = g.getImageData(0, 0, W, H);
     (dst.data as Uint8Array).set(img.data);
+    return true;
+  }
+
+  private tiles: {
+    canvas: HTMLCanvasElement | OffscreenCanvas;
+    g: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+  } | null = null;
+
+  grabTiles(
+    dst: Uint8Array,
+    S: number,
+    regions: readonly ({ x: number; y: number; width: number; height: number } | null)[],
+    mirror: boolean,
+  ): boolean {
+    const el = this.element;
+    if ('readyState' in el && el.readyState < 2) return false;
+    const { width, height } = this.size();
+    if (!width || !height) return false;
+    const n = regions.length;
+    if (!this.tiles || this.tiles.canvas.width !== S || this.tiles.canvas.height !== S * n) {
+      const canvas = hasDom() ? document.createElement('canvas') : new OffscreenCanvas(S, S * n);
+      canvas.width = S;
+      canvas.height = S * n;
+      const g = canvas.getContext('2d', { willReadFrequently: true }) as
+        | CanvasRenderingContext2D
+        | OffscreenCanvasRenderingContext2D;
+      this.tiles = { canvas, g };
+    }
+    const { g } = this.tiles;
+    g.fillStyle = '#000';
+    g.fillRect(0, 0, S, S * n);
+    regions.forEach((r, i) => {
+      if (!r) return;
+      // 鏡像的畫面座標 → 原始畫面：x 反過來，畫的時候再左右翻
+      const sx = (mirror ? 1 - (r.x + r.width) : r.x) * width;
+      const sw = r.width * width;
+      const sy = r.y * height;
+      const sh = r.height * height;
+      // 只畫在畫面裡的部分（超出的部分留黑；有些瀏覽器不接受超出影像的來源範圍）
+      const x0 = Math.max(0, sx);
+      const y0 = Math.max(0, sy);
+      const x1 = Math.min(width, sx + sw);
+      const y1 = Math.min(height, sy + sh);
+      if (x1 <= x0 || y1 <= y0) return;
+      const kx = S / sw;
+      const ky = S / sh;
+      const dx = (x0 - sx) * kx;
+      const dw = (x1 - x0) * kx;
+      g.save();
+      g.beginPath();
+      g.rect(0, i * S, S, S);
+      g.clip();
+      if (mirror) {
+        g.translate(S, i * S);
+        g.scale(-1, 1);
+      } else g.translate(0, i * S);
+      g.drawImage(el, x0, y0, x1 - x0, y1 - y0, dx, (y0 - sy) * ky, dw, (y1 - y0) * ky);
+      g.restore();
+    });
+    const img = g.getImageData(0, 0, S, S * n);
+    dst.set(img.data);
     return true;
   }
 
@@ -161,6 +262,7 @@ class ElementSource implements FrameSource {
   }
 
   stop(): void {
+    this.stopped = true;
     if (this.ownsStream) for (const t of this.stream?.getTracks() ?? []) t.stop();
     if (this.stream && 'srcObject' in this.element && this.element.srcObject === this.stream) {
       this.element.pause();
@@ -202,6 +304,8 @@ export async function openSource(
         video: {
           width: { ideal: camera.width ?? 640 },
           height: { ideal: camera.height ?? 480 },
+          // 每秒幾格（攝影機支援時；越多，畫面越新、手的延遲越少）
+          ...(camera.frameRate ? { frameRate: { ideal: camera.frameRate } } : {}),
           ...(camera.deviceId ? { deviceId: { exact: camera.deviceId } } : { facingMode: 'user' }),
         },
       });
