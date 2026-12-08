@@ -652,6 +652,11 @@ const WebGL2D = /* @__PURE__ */ (() => {
   const rampRegistry = typeof FinalizationRegistry === 'function'
     ? new FinalizationRegistry(({ gl, tex }) => { if (!gl.isContextLost()) gl.deleteTexture(tex); })
     : null;
+  // 靜態影像（<img>、ImageBitmap）被回收時釋放它的紋理：_imgCache 是 WeakMap，影像被回收後項目會消失，
+  // 但 GL 紋理不會自己刪掉（換歌、換關卡讀新圖片的程式，GPU 記憶體會一直累積）
+  const imgRegistry = typeof FinalizationRegistry === 'function'
+    ? new FinalizationRegistry(({ gl, tex, live }) => { live.delete(tex); if (!gl.isContextLost()) gl.deleteTexture(tex); })
+    : null;
   class CanvasGradient {
     constructor(ctx, type, p) { this._ctx = ctx; this._type = type; this._p = p; this._stops = []; this._tex = null; this._dirty = true; }
     addColorStop(offset, color) {
@@ -1289,6 +1294,7 @@ vec2 fromCSS(vec2 p) { return vec2(p.x / u_size.x, 1.0 - p.y / u_size.y); }
       gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.disable(gl.SCISSOR_TEST);
 
       this._imgCache = new WeakMap();
+      this._imgTexs = new Set(); // 靜態影像的紋理（WeakMap 不能列舉；dispose 時用這個釋放）
       this._dynTex = null;      // canvas / video 來源共用的暫存紋理
       this._textCache = new Map();
       this._mcanvas = make2D(1, 1);
@@ -1453,7 +1459,8 @@ vec2 fromCSS(vec2 p) { return vec2(p.x / u_size.x, 1.0 - p.y / u_size.y); }
       if (e) { gl.deleteTexture(e.tex); gl.deleteFramebuffer(e.fb); gl.deleteProgram(e.prog.p); }
       if (fx) { fx.tex.forEach((x) => gl.deleteTexture(x)); fx.fb.forEach((f) => gl.deleteFramebuffer(f)); fx.rbs.forEach((r) => gl.deleteRenderbuffer(r)); if (fx.layer !== fx.fb[0]) gl.deleteFramebuffer(fx.layer); }
       if (this._fxp) for (const k in this._fxp) gl.deleteProgram(this._fxp[k].p);
-      for (const v of this._imgCache instanceof Map ? this._imgCache.values() : []) gl.deleteTexture(v.tex);
+      for (const tex of this._imgTexs) gl.deleteTexture(tex);
+      this._imgTexs.clear();
       for (const v of this._textCache.values()) if (v.tex) gl.deleteTexture(v.tex);
       if (this._dynTex) gl.deleteTexture(this._dynTex);
       if (this._selfTex) gl.deleteTexture(this._selfTex);
@@ -2173,7 +2180,14 @@ vec2 fromCSS(vec2 p) { return vec2(p.x / u_size.x, 1.0 - p.y / u_size.y); }
       const key = img.currentSrc || img.src || '';
       if (e && isStatic(img) && e.key === key && e.tw === tw && e.th === th) return e;
       // 靜態影像快取紋理；canvas / context / video / VideoFrame 每次重新上傳（內容可能改變）
-      const tex = isStatic(img) ? (e ? e.tex : gl.createTexture()) : (this._dynTex || (this._dynTex = gl.createTexture()));
+      let tex;
+      if (!isStatic(img)) tex = this._dynTex || (this._dynTex = gl.createTexture());
+      else if (e) tex = e.tex;
+      else {
+        tex = gl.createTexture();
+        this._imgTexs.add(tex);
+        imgRegistry?.register(img, { gl, tex, live: this._imgTexs });
+      }
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
