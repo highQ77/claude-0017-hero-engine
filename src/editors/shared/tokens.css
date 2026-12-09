@@ -41,14 +41,14 @@
   --info-text: light-dark(#00708c, #8fe2f5);
 
   /* 中性色：視窗、側欄、卡片、按鈕、輸入框 */
-  --bg: light-dark(#f2f2f5, #161618); /* 最底層（畫面、節點圖、預覽區） */
-  --panel: light-dark(#f8f8fa, #1e1e20); /* 側欄、面板 */
-  --panel2: light-dark(#ffffff, #28282b); /* 面板上的區塊、卡片 */
-  --raise: light-dark(#ffffff, #3a3a3d); /* 按鈕 */
-  --raise-hi: light-dark(#f2f2f4, #46464a);
-  --field: light-dark(#ffffff, #2a2a2d); /* 輸入框 */
-  --line: light-dark(#e0e0e5, #343437);
-  --line-hi: light-dark(#cacad0, #48484c);
+  --bg: light-dark(#f2f2f5, #202022); /* 最底層（畫面、節點圖、預覽區） */
+  --panel: light-dark(#f8f8fa, #28282a); /* 側欄、面板 */
+  --panel2: light-dark(#ffffff, #323235); /* 面板上的區塊、卡片 */
+  --raise: light-dark(#ffffff, #444447); /* 按鈕 */
+  --raise-hi: light-dark(#f2f2f4, #505054);
+  --field: light-dark(#ffffff, #343437); /* 輸入框 */
+  --line: light-dark(#e0e0e5, #3e3e41);
+  --line-hi: light-dark(#cacad0, #525256);
   --text: light-dark(#1d1d1f, #f5f5f7);
   --text2: light-dark(#4a4a4f, #c7c7cc);
   --muted: light-dark(#86868b, #98989d);
@@ -62,7 +62,7 @@
   --scrim: light-dark(rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0.45)); /* 視窗後面的遮罩 */
 
   /* Liquid Glass：頁首、選單、視窗、提示框 */
-  --glass-base: light-dark(#f7f7f9, #252527);
+  --glass-base: light-dark(#f7f7f9, #2f2f31);
   --glass: color-mix(in srgb, var(--glass-base) calc(52% + 42% * var(--glass-tint)), transparent);
   --glass-strong: color-mix(in srgb, var(--glass-base) calc(80% + 18% * var(--glass-tint)), transparent);
   --glass-edge: light-dark(rgba(255, 255, 255, 0.75), rgba(255, 255, 255, 0.13)); /* 上緣的亮邊 */
@@ -70,16 +70,16 @@
   --glass-blur: blur(30px) saturate(180%);
 
   /* 編輯區：節點圖、時間軸、預覽、程式碼 */
-  --canvas: light-dark(#f4f4f7, #151517); /* 節點圖、畫布的底 */
+  --canvas: light-dark(#f4f4f7, #1f1f21); /* 節點圖、畫布的底 */
   --canvas-dot: light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.06)); /* 底上的點、格線 */
-  --node: light-dark(#ffffff, #242426); /* 節點 */
+  --node: light-dark(#ffffff, #2e2e30); /* 節點 */
   --wire: light-dark(#a1a1aa, #6e6e75); /* 連線 */
-  --stage-hi: light-dark(#fdfdfe, #2c2c2f); /* 預覽區的漸層（中間） */
-  --stage-lo: light-dark(#e3e3e8, #141416); /* 預覽區的漸層（外圍） */
-  --checker-a: light-dark(#ffffff, #2c2c2f); /* 透明的棋盤格 */
-  --checker-b: light-dark(#e6e6ea, #222225);
-  --code-bg: light-dark(#ffffff, #1b1b1d);
-  --overlay-bg: light-dark(rgba(255, 255, 255, 0.86), rgba(28, 28, 30, 0.84)); /* 畫面上的小標籤 */
+  --stage-hi: light-dark(#fdfdfe, #363639); /* 預覽區的漸層（中間） */
+  --stage-lo: light-dark(#e3e3e8, #1e1e20); /* 預覽區的漸層（外圍） */
+  --checker-a: light-dark(#ffffff, #363639); /* 透明的棋盤格 */
+  --checker-b: light-dark(#e6e6ea, #2c2c2f);
+  --code-bg: light-dark(#ffffff, #252527);
+  --overlay-bg: light-dark(rgba(255, 255, 255, 0.86), rgba(38, 38, 40, 0.84)); /* 畫面上的小標籤 */
   --handle: #ffffff;
 
   /* 程式碼的顏色（類似 Xcode 的預設配色） */

@@ -5,12 +5,12 @@
 
 /* 手冊自己的名稱：都用共用色票組成（--bg、--panel、--line 是閱讀用的版本，比編輯器亮一點） */
 :root {
-  --bg: light-dark(#ffffff, #1b1b1d);
-  --bg-soft: light-dark(#f5f5f7, #222224);
-  --panel: light-dark(#ffffff, #28282b);
+  --bg: light-dark(#ffffff, #252527);
+  --bg-soft: light-dark(#f5f5f7, #2c2c2e);
+  --panel: light-dark(#ffffff, #323235);
   --text-soft: var(--text2);
   --text-faint: var(--muted);
-  --line: light-dark(#e5e5ea, #38383b);
+  --line: light-dark(#e5e5ea, #424245);
   /* 連結、強調的文字：用比較深（深色時比較亮）的橘色，讀得清楚 */
   --accent: var(--accent-hi);
   --accent-strong: light-dark(#a84b00, #ffc285);

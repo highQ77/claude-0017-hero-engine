@@ -104,10 +104,10 @@
   background: linear-gradient(180deg, #ffffff 0 34%, #f0f0f3 34%);
 }
 .ap-swatch.dark {
-  background: linear-gradient(180deg, #3a3a3d 0 34%, #1e1e20 34%);
+  background: linear-gradient(180deg, #444447 0 34%, #28282a 34%);
 }
 .ap-swatch.auto {
-  background: linear-gradient(135deg, #f4f4f6 0 50%, #232325 50%);
+  background: linear-gradient(135deg, #f4f4f6 0 50%, #2d2d2f 50%);
 }
 .ap-mode[aria-checked="true"] {
   color: var(--accent-hi);
