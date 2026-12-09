@@ -7,7 +7,7 @@
  *     s3d-editor/        3D 場景編輯器：/s3d-editor.html，編輯的是專案的 public/scenes
  *     shader-editor/     著色器編輯器（節點式）：/shader-editor.html，編輯的是專案的 public/shaders
  *     se-editor/         音效編輯器（Tone.js 合成）：/se-editor.html，編輯的是專案的 public/sounds（.sfx.json + .wav）
- *     portal/            入口頁：/portal.html，專案列表：切換（同 node hero select）、新增、刪除專案，編輯專案說明
+ *     portal/            入口頁：/portal.html，專案列表：切換（同 node hero select）、新增、匯入、匯出 zip、刪除、打包專案，編輯專案說明
  *   doc/                 使用手冊：開發時在 /doc（docServerPlugin：手冊自己的 Vite 伺服器掛在這個伺服器底下）
  *   projects/<名稱>/      遊戲專案：index.html、src/、public/（介面檔、音效、模型…）
  *
@@ -25,6 +25,7 @@ import { readBody, sendError, sendJson } from './dev-http';
 import { ENGINE_DEPS } from './engine-deps';
 import { type BuildTarget, currentBuild, isBuilding, startBuild } from './project-build';
 import { handleImport } from './project-import';
+import { handleExport } from './project-export';
 import { buildSettingsPlugin } from './build-settings-plugin';
 import { packedFilesPlugin } from './packed-files-plugin';
 import { particleFilesPlugin } from './particle-files-plugin';
@@ -190,6 +191,7 @@ async function savedProject(): Promise<string> {
  *   POST /__projects/install  { name, target: 'android'|'ios' }：把打包好的 App 安裝到模擬器並打開
  *                             （等同 PROJECT=名稱 node hero install --android／--ios；進度一樣用 GET /__projects/build 看）
  *   /__projects/import/…      匯入別人的專案：把瀏覽器選的資料夾或 zip 的內容傳到 projects/<名稱>/（tools/project-import.ts）
+ *   GET  /__projects/export?name=  → <名稱>.zip：匯出專案（加 &check=1 只回傳 { files, bytes }；tools/project-export.ts）
  * 做法：改這個程序的環境變數 PROJECT（vite.config.ts 用它決定專案），再讓 Vite 重新讀取設定。
  */
 function projectSwitchPlugin(root: string): Plugin {
@@ -231,6 +233,7 @@ function projectSwitchPlugin(root: string): Plugin {
             return;
           }
           if (await handleImport(req, res, path, server.config.logger)) return;
+          if (await handleExport(req, res, path, server.config.logger)) return;
           if (path === '/build') {
             if (req.method === 'GET') return sendJson(res, 200, { job: currentBuild() });
             if (req.method === 'POST') {

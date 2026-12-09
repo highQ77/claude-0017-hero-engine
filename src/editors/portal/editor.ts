@@ -1,5 +1,5 @@
 /**
- * 入口頁（/portal.html）：置中的毛玻璃對話框列出 projects/ 裡的專案，點一下切換專案，也可以新增、匯入（別人的）、刪除、打包專案
+ * 入口頁（/portal.html）：置中的毛玻璃對話框列出 projects/ 裡的專案，點一下切換專案，也可以新增、匯入（別人的）、匯出成 zip、刪除、打包專案
  * （同 node hero create／remove／build：檔案操作共用 tools/project-files.js；打包在背景執行 node hero build，
  * 見 tools/project-build.ts）。
  * 切換＝ node hero select 名稱（寫進 .selected-project）＋ 開發伺服器換成那個專案後重新啟動（tools/project.ts 的 /__projects）。
@@ -55,6 +55,8 @@ const EDIT_ICON =
   '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 2.5l3 3L6 13H3v-3z"/><path d="M9 4l3 3"/></svg>';
 const BUILD_ICON =
   '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8l5.7 3.1v6.2L8 14.2l-5.7-3.1V4.9z"/><path d="M2.4 4.9L8 8l5.6-3.1M8 8v6.1"/></svg>';
+const EXPORT_ICON =
+  '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8M4.8 6.8L8 10l3.2-3.2"/><path d="M2.5 10.5v2.5h11v-2.5"/></svg>';
 const TRASH_ICON =
   '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.8 7v4M9.2 7v4"/></svg>';
 
@@ -101,6 +103,7 @@ function item(name: string, summary: string): HTMLLIElement {
   action('build', `打包 ${name}（同 node hero build）`, BUILD_ICON, () =>
     openBuildMenu(name, actions.firstElementChild as HTMLButtonElement),
   );
+  action('export', `匯出 ${name} 成 zip（給別人用「匯入專案」匯入）`, EXPORT_ICON, () => void exportZip(name));
   action('edit', `編輯 ${name} 的說明`, EDIT_ICON, () => void editSummary(name, btn));
   if (name !== defaultProject)
     action('del', `刪除專案 ${name}（同 node hero remove）`, TRASH_ICON, () => void remove(name));
@@ -437,6 +440,35 @@ async function add(): Promise<void> {
     btn.focus();
   }
   setStatus(`已建立 projects/${n}/：點一下就切換到這個專案`);
+}
+
+/** 檔案大小的文字（KB、MB、GB） */
+function sizeText(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+}
+
+/**
+ * 匯出專案成 <名稱>.zip（瀏覽器下載；開發伺服器邊壓縮邊傳，tools/project-export.ts）。
+ * 先問伺服器能不能匯出（名稱、大小），有錯誤時顯示在狀態列；node_modules、dist 和 . 開頭的檔案不放進去
+ */
+async function exportZip(name: string): Promise<void> {
+  const q = `name=${encodeURIComponent(name)}`;
+  let info: { files: number; bytes: number };
+  try {
+    info = await request(`/__projects/export?${q}&check=1`);
+  } catch (error) {
+    setStatus(`不能匯出：${(error as Error).message}`, 'error');
+    return;
+  }
+  const a = h('a');
+  a.href = `/__projects/export?${q}`;
+  a.download = `${name}.zip`;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setStatus(`下載 ${name}.zip（${info.files} 個檔案、${sizeText(info.bytes)}）`);
 }
 
 /** 刪除專案（同 node hero remove）：列出會刪掉的資料夾，輸入專案名稱確認 */
