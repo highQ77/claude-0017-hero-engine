@@ -131,8 +131,8 @@ export interface CamHand {
   x: number;
   /** 平滑後的位置（畫面座標 y） */
   y: number;
-  /** 怎麼找到的：skin（膚色，classic）、pose（身體關鍵點，model） */
-  source: 'skin' | 'pose';
+  /** 怎麼找到的：skin（膚色，classic）、pose（身體關鍵點，model）、hand（只用手部模型，handsOnly） */
+  source: 'skin' | 'pose' | 'hand';
 }
 
 /** 一隻手的手指（cam.fingers.left／right；fingers: true 時才有） */
@@ -514,6 +514,14 @@ export interface CamKit {
    * 偵錯圖層的 hand 以畫面為準：畫面左邊的手綠色圈「左」、右邊紅色圈「右」（鏡像時就是玩家的左右手）。兩隻手交叉到另一側時會對調
    */
   readonly hands: { readonly left: Readonly<CamHand>; readonly right: Readonly<CamHand> };
+  /**
+   * 只用手部模型找手（預設 false；隨時可以開關）。要有手部模型（detector: 'model' 加 handCheck，或 fingers）、
+   * 不是範例影片時才有作用：不跑身體模型，cam.hands 直接是手部模型在整個畫面看到的手（source 'hand'）。
+   * 手橫過身體、擋到臉時不會停住再跳（身體模型的手腕這時常看不清楚、認錯）。
+   * 開著的時候身體、姿勢、手勢、人像遮罩、虛擬按鈕都不更新，手都算舉起來（active）；
+   * 適合只要手的位置的畫面（例如節奏遊戲的遊玩畫面），需要身體的畫面（調整位置、去背）再關掉
+   */
+  handsOnly: boolean;
   /** 坐好時的基準（校正後才有） */
   readonly baseline: CamBaseline | null;
   /** 目前的門檻 */

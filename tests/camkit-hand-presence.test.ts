@@ -278,6 +278,26 @@ describe('HandPresence（handCheck：手部模型確認手在不在、用手肘�
     expect(out.right.x).toBe(247);
   });
 
+  it('右手伸向鏡頭、橫過臉到畫面左邊（手臂比身體近，前臂在畫面上很長）：看手掌的大小，還是右手', () => {
+    // 錄影：手肘在畫面右邊、手腕在畫面最左邊，離手肘 6 個臉寬（肩寬算出來的前臂最長約 3 個臉寬）；
+    // 手掌也一樣變大（手腕到中指根部約 2 個臉寬）。左手放下、身體模型看不到左手肘
+    const p = new HandPresence();
+    const span = 66;
+    const arms = { left: null, right: { elbow: { x: 230, y: 120 }, shoulder: { x: 200, y: 150 }, span } };
+    const big = (x: number, y: number, label: 'Left' | 'Right'): PresenceDetection => {
+      const landmarks = Array.from({ length: 21 }, () => ({ x: x - 10, y: y - 60, v: 1 }));
+      landmarks[0] = { x, y, v: 1 };
+      return { landmarks, label };
+    };
+    const out = run(p, 5, 0, none, pose(50, 100), arms, [big(50, 100, 'Left')]);
+    expect(out.right.found).toBe(true);
+    expect(out.left.found).toBe(false);
+    // 手掌是一般大小（不是伸向鏡頭）：一樣離手肘太遠，接不上
+    const q = new HandPresence();
+    const far = run(q, 5, 0, none, none, arms, [det(50, 100, 'Left')]);
+    expect(far.right.found).toBe(false);
+  });
+
   it('手部模型看不到、身體模型看不清楚（手放下到畫面外）：0.5 秒後就不在；位置跳走沒回來：再等 0.2 秒', () => {
     const blurry = { ...pose(245, 55), v: 0.6 };
     let p = new HandPresence();

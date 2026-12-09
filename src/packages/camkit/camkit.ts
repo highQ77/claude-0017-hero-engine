@@ -8,10 +8,12 @@ import { DEFAULT_THRESHOLDS } from './defaults';
 import { ClapDetector } from './clap';
 import { FingerTracker } from './fingers';
 import { HandTracker, type SideHand } from './hand';
+import { HandsOnlyTracker } from './handsOnly';
 import { HeadGesture } from './headGesture';
 import { LightWatch } from './lighting';
 import type { HandDetection, HandModel, PoseModel } from './mediapipe';
 import {
+  collectHands,
   type FocusRegion,
   HandIdentity,
   HandPresence,
@@ -240,6 +242,9 @@ export class CamKitImpl implements CamKit {
   private readonly handStabilizer = new HandStabilizer();
   /** model 模式加 handCheck：用手部模型確認手真的在畫面裡、左右是對的 */
   private readonly handPresence = new HandPresence();
+  /** handsOnly：只用手部模型找手 */
+  private readonly handsOnlyTracker = new HandsOnlyTracker();
+  private _handsOnly = false;
   /** 'Cam:hand:<手形>' 目前按著的 */
   private heldShapes = new Set<string>();
   /** 方向盤用的玩家左右手（像素）：classic 是每一側膚色最上面的點，model 是手腕附近 */
@@ -343,6 +348,22 @@ export class CamKitImpl implements CamKit {
 
   get detector(): CamDetector {
     return this.detectorKind;
+  }
+
+  get handsOnly(): boolean {
+    return this._handsOnly;
+  }
+
+  set handsOnly(on: boolean) {
+    if (on === this._handsOnly) return;
+    this._handsOnly = on;
+    // 換方式：兩邊的追蹤都重新開始（關掉時身體模型那邊的手是很久以前的）
+    this.handsOnlyTracker.reset();
+    this.handIdentity.reset();
+    this.handStabilizer.reset();
+    this.handPresence.reset();
+    this.hands = { left: lostHand(this.hands.left), right: lostHand(this.hands.right) };
+    this.hand = { ...this.hand, found: false, active: false };
   }
 
   /** 每秒處理幾次（預設 30） */
@@ -688,6 +709,11 @@ export class CamKitImpl implements CamKit {
     const now = source.isSample ? this.sampleTime : this.engineTime;
     if (!source.grab(this.frame!, W, H, this.mirror, this.sampleTime)) return;
     const rgba = this.frame!.data as Uint8Array;
+    // handsOnly：只用手部模型找手（不跑身體模型、不分析這一格）
+    if (this._handsOnly && this.handModel && !source.clip) {
+      this.processHandsOnly(rgba, W, H, now);
+      return;
+    }
     // 手部模型（手指、確認手）：同一格送去（範例影片用腳本；沒有人時不偵測）。
     // 送出前先拿走已經算好、還沒用的結果：它常在分析之後才回來，送出新的一格時會被清掉
     if (this.handModel && !source.clip && this.present) {
@@ -706,6 +732,34 @@ export class CamKitImpl implements CamKit {
   }
 
   /**
+   * handsOnly 的一格：拿手部模型上一次的結果（在 Worker 裡算，晚一格）更新左右手，再送這一格（整個畫面，最多兩隻手）
+   */
+  private processHandsOnly(rgba: Uint8Array, W: number, H: number, now: number): void {
+    this._time = now;
+    if (this.lastProcess >= 0 && this.engineTime > this.lastProcess) {
+      const inst = 1 / (this.engineTime - this.lastProcess);
+      this.fps = this.fps ? this.fps * 0.9 + inst * 0.1 : inst;
+    }
+    this.lastProcess = this.engineTime;
+    const done = this.takeHands();
+    if (done) this.lastHands = done;
+    // 距離的單位：身體模型量過的臉寬（開 handsOnly 之前），沒有時畫面寬的 0.1
+    const unit = this.lastFaceW || W * 0.1;
+    const seen = done ? collectHands(done, unit, this.mirror) : null;
+    if (seen && seen.length > 0) this.handsSeenAt = now;
+    const r = this.handsOnlyTracker.push(seen, now, unit);
+    const toCam = (h: { found: boolean; x: number; y: number }, prev: CamHand): CamHand =>
+      h.found ? { found: true, active: true, x: h.x / W, y: h.y / H, source: 'hand' } : lostHand(prev);
+    this.hands = { left: toCam(r.left, this.hands.left), right: toCam(r.right, this.hands.right) };
+    // 游標：畫面右邊的那一隻（和 model 模式一樣）
+    const cursor = [this.hands.left, this.hands.right].filter((h) => h.found).sort((a, b) => b.x - a.x)[0];
+    this.hand = cursor ? { ...cursor } : { ...this.hand, found: false, active: false };
+    this.pxHand = cursor ? { x: cursor.x * W, y: cursor.y * H, active: true, shoulder: null } : null;
+    const model = this.handModel!;
+    if (!model.busy && model.send(rgba, W, H, this.engineTime * 1000)) this.sentTiles = null;
+  }
+
+  /**
    * 拿送去偵測那一格的結果並分析
    * @returns 有沒有做完（false：結果還沒回來）
    */
@@ -719,6 +773,8 @@ export class CamKitImpl implements CamKit {
       return !this.awaiting;
     }
     this.awaiting = null;
+    // 等的時候開了 handsOnly：身體模型的結果不用了
+    if (this._handsOnly && this.handModel && !a.source.clip) return true;
     // 等的時候換了來源、大小或釋放了畫面：這一格不算
     if (a.source !== this.source || a.W !== this.W || a.H !== this.H || !this.frame || !this.vision) return true;
     this.analyzeFrame(a.source, a.W, a.H, a.now, d);

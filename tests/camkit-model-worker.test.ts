@@ -628,3 +628,96 @@ describe('mediapipe.ts：Worker 用戶端', () => {
     expect(model.inWorker).toBe(false);
   });
 });
+
+describe('CamKit：handsOnly（只用手部模型找手）', () => {
+  test('不送身體模型；cam.hands 跟著手部模型，手橫過中線也是同一隻；關掉後回到身體模型', async () => {
+    const clock = fakeScheduler();
+    const ecs = new EcsPlugin();
+    const engine = new Engine({ scheduler: clock.scheduler, pauseOnHidden: false })
+      .use(ecs)
+      .use(new InputPlugin({ getGamepads: () => [] }));
+    const plugins = new PluginManager(engine, { api: { input } });
+    await plugins.install(camkit, { source: 'sample', detector: 'model', rate: 30, processWidth: W, handCheck: true });
+    engine.start();
+    const cam = ecs.world.getResource(CamKitKey)!;
+    const frame = () => clock.frame(1000 / 30);
+    for (let i = 0; i < 10; i++) frame();
+
+    const source = {
+      element: null,
+      isSample: false,
+      size: () => ({ width: W, height: H }),
+      grab: () => true,
+      stop() {},
+    };
+    let poseSends = 0;
+    let poseReady: PoseDetection | null = null;
+    const pose: PoseModel = {
+      delegate: 'GPU',
+      inWorker: false,
+      send() {
+        poseSends++;
+        poseReady = { landmarks: null, mask: new Uint8Array(W * H) };
+        return true;
+      },
+      take() {
+        const r = poseReady;
+        poseReady = null;
+        return r;
+      },
+      close() {},
+    };
+    // 手部模型：送出的那一格，下一格拿得到；手心在 handX（手腕在下面 10 像素）
+    let handX = W * 0.8;
+    let handResult: HandDetection[] | null = null;
+    const detection = (x: number): HandDetection => {
+      const landmarks = Array.from({ length: 21 }, () => ({ x, y: H * 0.4, v: 1 }));
+      landmarks[0] = { x, y: H * 0.4 + 10, v: 1 };
+      return { landmarks, label: 'Right' };
+    };
+    let tiles: readonly boolean[] | undefined;
+    const hand: HandModel = {
+      delegate: 'GPU',
+      inWorker: true,
+      busy: false,
+      send(_rgba, _W, _H, _t, t) {
+        tiles = t;
+        handResult = [detection(handX)];
+        return true;
+      },
+      take() {
+        const r = handResult;
+        handResult = null;
+        return r;
+      },
+      close() {},
+    };
+    const impl = cam as unknown as { source: unknown; model: PoseModel; handModel: HandModel };
+    impl.source = source;
+    impl.model = pose;
+    impl.handModel = hand;
+
+    cam.handsOnly = true;
+    poseSends = 0;
+    for (let i = 0; i < 3; i++) frame();
+    expect(cam.hands.right.found).toBe(true);
+    expect(cam.hands.right.source).toBe('hand');
+    expect(cam.hands.right.x).toBeCloseTo(0.8, 2);
+    // 一格往左 0.05 個畫面寬（標籤一直是 Right）：一路到畫面左邊，還是右手
+    for (let i = 0; i < 12; i++) {
+      handX -= W * 0.05;
+      frame();
+      expect(cam.hands.right.found).toBe(true);
+      expect(cam.hands.left.found).toBe(false);
+    }
+    expect(cam.hands.right.x).toBeLessThan(0.3);
+    expect(poseSends).toBe(0);
+    expect(tiles).toBeUndefined(); // 整個畫面，不是手附近的小格
+
+    cam.handsOnly = false;
+    expect(cam.hands.right.found).toBe(false);
+    for (let i = 0; i < 3; i++) frame();
+    expect(poseSends).toBeGreaterThan(0);
+    engine.stop();
+  }, 60_000);
+});

@@ -375,6 +375,12 @@ const PRESENCE_DUPLICATE_FACES = 0.8;
 const PRESENCE_FOREARM_REACH = 1.6;
 /** 前臂（手肘到手腕）在畫面上最長約幾個肩寬（手伸直、和鏡頭平行時約 0.8～1 個肩寬，留一點餘裕） */
 const PRESENCE_FOREARM_SPAN = 1.3;
+/**
+ * 前臂最長約幾個手掌長（手部模型的手腕到中指根部；前臂約 2.6 個手掌長，留一點餘裕）。
+ * 手臂伸向鏡頭、橫過身體到另一邊時，手臂比身體近，畫面上的前臂比肩寬算出來的長很多（錄影：手腕離手肘 6 個臉寬）；
+ * 手掌一樣近、一樣變大，用它量就接得上，手不會被當成另一隻手
+ */
+const PRESENCE_FOREARM_HANDS = 3.2;
 /** 手部模型的手離身體模型的手腕幾個臉寬以內，才算同一隻手（沒有手肘時用手腕配對） */
 const PRESENCE_MATCH_FACES = 2;
 /** 身體模型的位置離手部模型看到的位置幾個臉寬以內才用身體模型的（比較平順）；太遠時（手腕跑到另一隻手上）用手部模型的 */
@@ -450,11 +456,19 @@ function onArm(x: number, y: number, arm: PoseArm, wrist: { x: number; y: number
   return false;
 }
 
-/** 手腕接在這隻手臂上的程度：0（手臂正常伸出的距離）～1（最遠）；接不上時 Infinity */
-function armReach(wx: number, wy: number, arm: PoseArm, unit: number): number {
+/**
+ * 手腕接在這隻手臂上的程度：0（手臂正常伸出的距離）～1（最遠）；接不上時 Infinity
+ * @param palm 手掌長（手部模型看到的手；像素）：前臂最長也可以到 PRESENCE_FOREARM_HANDS 個手掌長。0 為不知道
+ */
+function armReach(wx: number, wy: number, arm: PoseArm, unit: number, palm = 0): number {
   const upper = arm.shoulder ? Math.hypot(arm.elbow.x - arm.shoulder.x, arm.elbow.y - arm.shoulder.y) : 0;
-  // 上臂在畫面上可能很短（朝向鏡頭）：前臂最長也可以到肩寬的 PRESENCE_FOREARM_SPAN 倍
-  const reach = Math.max(Math.max(upper, 1.5 * unit) * PRESENCE_FOREARM_REACH, (arm.span ?? 0) * PRESENCE_FOREARM_SPAN);
+  // 上臂在畫面上可能很短（朝向鏡頭）：前臂最長也可以到肩寬的 PRESENCE_FOREARM_SPAN 倍；
+  // 手臂比身體近（伸向鏡頭）時看手掌的大小
+  const reach = Math.max(
+    Math.max(upper, 1.5 * unit) * PRESENCE_FOREARM_REACH,
+    (arm.span ?? 0) * PRESENCE_FOREARM_SPAN,
+    palm * PRESENCE_FOREARM_HANDS,
+  );
   const d = Math.hypot(wx - arm.elbow.x, wy - arm.elbow.y);
   // 手腕不會在自己的手肘上（前臂有長度）
   return d <= reach && d >= PRESENCE_ELBOW_FACES * unit ? d / reach : Number.POSITIVE_INFINITY;
@@ -473,6 +487,7 @@ function possibleHand(
   arms: Arms,
   pose: { left: PoseHand; right: PoseHand },
   unit: number,
+  palm = 0,
 ): boolean {
   const own = arms[side];
   if (own && onArm(x, y, { elbow: own.elbow, shoulder: own.shoulder }, null, unit)) return false;
@@ -481,11 +496,11 @@ function possibleHand(
   if (!other) return true;
   const ow = pose[o].found ? { x: pose[o].wx, y: pose[o].wy } : null;
   if (!onArm(x, y, other, ow, unit)) return true;
-  return own !== null && Number.isFinite(armReach(wx, wy, own, unit));
+  return own !== null && Number.isFinite(armReach(wx, wy, own, unit, palm));
 }
 
 /** 手部模型的一隻手（整理過；像素） */
-interface PresenceHand {
+export interface PresenceHand {
   wx: number;
   wy: number;
   /** 手心：手腕與四根手指根部的平均 */
@@ -493,6 +508,8 @@ interface PresenceHand {
   y: number;
   /** 模型的標籤換成玩家的左右 */
   labelSide: HandSide;
+  /** 手掌長：手腕到中指根部（像素；離鏡頭越近越大） */
+  palm: number;
 }
 
 /**
@@ -715,10 +732,10 @@ export class HandPresence {
         const [near, far] = da < db ? [a, b] : [b, a];
         // 近的那一隻接得上另一隻手臂：是另一隻手（雙手交叉、碰到手肘），不是前臂
         const other = arms[otherSide(side)];
-        if (other && Number.isFinite(armReach(near.wx, near.wy, other, unit))) continue;
+        if (other && Number.isFinite(armReach(near.wx, near.wy, other, unit, near.palm))) continue;
         // 遠的那一隻要真的是這隻手臂的手（接在另一隻手臂上比較順時不是）
-        const farHere = armReach(far.wx, far.wy, arm, unit);
-        if (!Number.isFinite(farHere) || (other && armReach(far.wx, far.wy, other, unit) < farHere)) continue;
+        const farHere = armReach(far.wx, far.wy, arm, unit, far.palm);
+        if (!Number.isFinite(farHere) || (other && armReach(far.wx, far.wy, other, unit, far.palm) < farHere)) continue;
         if (segmentDistance(near.x, near.y, arm.elbow.x, arm.elbow.y, far.x, far.y) < PRESENCE_LIMB_FACES * unit)
           hands.splice(hands.indexOf(near), 1);
       }
@@ -728,12 +745,12 @@ export class HandPresence {
     // 這隻手屬於哪一邊的代價（越小越像；Infinity 是不可能）
     const cost = (h: PresenceHand, side: HandSide): number => {
       // 在手臂上（手肘、前臂被當成手）：不是這隻手
-      if (!possibleHand(side, h.x, h.y, h.wx, h.wy, arms, pose, unit)) return Number.POSITIVE_INFINITY;
+      if (!possibleHand(side, h.x, h.y, h.wx, h.wy, arms, pose, unit, h.palm)) return Number.POSITIVE_INFINITY;
       let c: number;
       const arm = arms[side];
       if (arm) {
         // 接在這隻手臂上：手腕離手肘在前臂的長度以內（上臂長當作前臂長；看不到肩膀時用 1.5 個臉寬）
-        c = armReach(h.wx, h.wy, arm, unit);
+        c = armReach(h.wx, h.wy, arm, unit, h.palm);
         // 身體模型另一邊的手腕就在這隻手上，這一邊的手腕不在、或也在但看得比較不清楚：多半是另一隻手。
         // 一隻手放下、看不到時，身體模型常把那隻手臂的手肘亂放（前臂的長度剛好也接得上舉起來的手），
         // 手腕也常猜在舉起來的手上，但看得到的程度比較低（錄影：手舉過頭、另一隻手在畫面外，0.5～0.6 比 0.7～0.9）
@@ -793,7 +810,7 @@ export class HandPresence {
 }
 
 /** 手部模型的結果整理成手（像素）：手心、標籤換成玩家的左右；同一隻手回報兩次（手心太近）的合成一隻，最多兩隻 */
-function collectHands(detections: readonly PresenceDetection[], unit: number, mirror: boolean): PresenceHand[] {
+export function collectHands(detections: readonly PresenceDetection[], unit: number, mirror: boolean): PresenceHand[] {
   const hands: PresenceHand[] = [];
   for (const d of detections) {
     const lm = d.landmarks;
@@ -805,6 +822,7 @@ function collectHands(detections: readonly PresenceDetection[], unit: number, mi
       x: palm.reduce((s, p) => s + p.x, 0) / palm.length,
       y: palm.reduce((s, p) => s + p.y, 0) / palm.length,
       labelSide: (d.label === 'Left') === mirror ? 'left' : 'right',
+      palm: lm[9] ? Math.hypot(lm[9].x - lm[0].x, lm[9].y - lm[0].y) : 0,
     };
     if (hands.some((o) => Math.hypot(o.x - h.x, o.y - h.y) < PRESENCE_DUPLICATE_FACES * unit)) continue;
     hands.push(h);
