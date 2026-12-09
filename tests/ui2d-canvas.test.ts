@@ -119,4 +119,55 @@ describe('UICanvas 畫布', () => {
     ui.handlePointer('down', 20, 20);
     expect(n).toBe(0);
   });
+
+  test('每幀都畫的畫布：每一幀繪製前都交出新內容（不會每兩幀才更新一次）', async () => {
+    // 主迴圈的 requestAnimationFrame 先排（先執行）：更新裡畫畫布 → 繪製；畫布的備援 requestAnimationFrame 在後面
+    const queue: (() => void)[] = [];
+    const g = globalThis as { requestAnimationFrame?: (cb: () => void) => number };
+    const saved = g.requestAnimationFrame;
+    g.requestAnimationFrame = (cb) => queue.push(cb);
+    try {
+      const run = async (withFlush: boolean) => {
+        const pending: (() => void)[] = [];
+        const ui = await makeUI('<UI><UICanvas id="c" width="100" height="50"/></UI>');
+        ui.setRenderer({
+          attach() {},
+          render() {},
+          dispose() {},
+          canvasLayers: {
+            isLayered: () => false,
+            contentChanged() {},
+            ...(withFlush ? { flushBeforeDraw: (f: () => void) => void pending.push(f) } : {}),
+          },
+        });
+        const c = ui.require<UICanvas>('c');
+        let fresh = false;
+        const inv = c.invalidate.bind(c);
+        c.invalidate = () => {
+          fresh = true;
+          inv();
+        };
+        const shown: boolean[] = [];
+        queue.length = 0;
+        for (let frame = 0; frame < 6; frame++) {
+          const callbacks = queue.splice(0);
+          // 主迴圈：更新（畫畫布）→ 繪製前送出 → 繪製
+          (c as unknown as { markDirty(): void }).markDirty();
+          for (const f of pending.splice(0)) f();
+          shown.push(fresh);
+          fresh = false;
+          // 這一幀其他的 requestAnimationFrame（畫布的備援）
+          for (const cb of callbacks) cb();
+          if (fresh) fresh = false;
+        }
+        return shown;
+      };
+      expect(await run(true)).toEqual([true, true, true, true, true, true]);
+      // 只靠 requestAnimationFrame（修正前）：通知都在這一幀繪製之後才送出，要等下一次繪製才看得到；
+      // 而下一幀畫的內容因為通知還在等而被合併掉，結果畫面每兩幀才更新一次
+      expect(await run(false)).toEqual([false, false, false, false, false, false]);
+    } finally {
+      g.requestAnimationFrame = saved;
+    }
+  });
 });

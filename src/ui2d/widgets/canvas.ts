@@ -423,19 +423,25 @@ export class UICanvas extends UIElement {
   }
 
   /**
-   * 畫了新東西：要求介面重畫，但每幀最多一次（下一幀開頭）。
+   * 畫了新東西：要求介面重畫，但每幀最多一次（這一幀繪製前；顯示層沒有提供時是下一幀開頭）。
    * 滑鼠事件一秒可能上百次（比畫面更新還頻繁），每次都重畫、複製到介面貼圖會讓 GPU 忙不過來；
-   * 合併到下一幀，不管這一幀畫了多少筆，都只更新一次。
-   * 實測比「畫完馬上（microtask）通知」省：那樣介面貼圖會在 3D 畫面畫完後才上傳，GPU 要等前面的工作做完
+   * 合併起來，不管這一幀畫了多少筆，都只更新一次。
+   * 實測比「畫完馬上（microtask）通知」省：那樣介面貼圖會在 3D 畫面畫完後才上傳，GPU 要等前面的工作做完。
+   *
+   * 不能只靠下一幀開頭的 requestAnimationFrame：主迴圈的那一個先排（先執行），每幀都在更新裡畫的畫布，
+   * 下一幀畫的時候通知還沒送出（還在等），那一幀的內容就沒有更新：畫面每兩幀才動一次（60 Hz 的螢幕只有 30 幀）。
+   * 所以交給顯示層在這一幀繪製前送出（flushBeforeDraw）；requestAnimationFrame 留著當備援（遊戲暫停時）
    */
   private markDirty(): void {
     this.drawn = true;
     if (this.dirtyQueued) return;
     this.dirtyQueued = true;
+    const layers = this.ctx.canvasLayers?.() ?? null;
     const flush = () => {
+      // 繪製前和 requestAnimationFrame 都會呼叫：先到的做，另一個不用
+      if (!this.dirtyQueued) return;
       this.dirtyQueued = false;
       if (this.isDestroyed) return;
-      const layers = this.ctx.canvasLayers?.() ?? null;
       // 共用模式：解析多重取樣（輸出貼圖才是最新的，分層顯示直接用它）；
       // 有 3D 物件用 texture 時，才另外更新給 3D 用的貼圖（GPU 上複製一次、產生 mipmap）
       if (this.target && this.gl2d) {
@@ -451,6 +457,7 @@ export class UICanvas extends UIElement {
       this.invalidate();
       if (this.threeTexture && !this.target) this.threeTexture.needsUpdate = true;
     };
+    layers?.flushBeforeDraw?.(flush);
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(flush);
     else queueMicrotask(flush);
   }

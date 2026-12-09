@@ -157,6 +157,12 @@ export interface UICanvasLayers {
    * 疊上介面、貼到 3D 都不用複製。WebGPU 時是 null（畫布用自己的 WebGL，再上傳成貼圖）
    */
   sharedGL?(): { gl: WebGL2RenderingContext; resetState(): void } | null;
+  /**
+   * 下一次繪製前（3D 畫面與介面之前）呼叫一次 flush：畫布在主迴圈的更新裡畫的內容，同一幀就畫出來。
+   * 遊戲暫停、主迴圈不繪製時不會呼叫（畫布另外用 requestAnimationFrame 補上）
+   * @param flush 把畫布的新內容交給顯示層
+   */
+  flushBeforeDraw?(flush: () => void): void;
 }
 
 /** 畫在所有元件之上的東西（座標為介面座標） */

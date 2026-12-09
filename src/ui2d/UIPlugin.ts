@@ -296,6 +296,10 @@ class EngineUIRenderer implements UIRenderer {
   private memberOf = new WeakMap<UIElement, UILayerTarget>();
   private readonly render3d: RenderPlugin;
   private readonly probeCtx = nullContext();
+  /** 畫布畫了新內容、要在這次繪製前交給顯示層（canvasLayers.flushBeforeDraw） */
+  private readonly pendingFlush = new Set<() => void>();
+  /** 正在送出 pendingFlush（繪製前） */
+  private flushing = false;
   /**
    * 畫布分層：UICanvas 的內容用它自己的貼圖疊在介面上，畫圖時介面不用重畫、不用上傳。
    * 每次介面重畫前決定哪些畫布可以分層（見 updateLayers）
@@ -308,9 +312,13 @@ class EngineUIRenderer implements UIRenderer {
       isLayered: (el) => this.layers.has(el as UICanvas),
       // 畫布的貼圖已經標記要更新；遊戲暫停時主迴圈不會繪製：補畫一次
       contentChanged: () => {
-        if (render3d.engineState !== 'running') render3d.draw();
+        // 繪製前送出的（flushing）：接著就要畫了，不用補畫
+        if (render3d.engineState !== 'running' && !this.flushing) render3d.draw();
       },
       // 3D 畫面用 WebGL 2（不支援 WebGPU 的瀏覽器）：畫布借用它的 WebGL 直接畫，疊上介面、貼到 3D 都不用複製
+      flushBeforeDraw: (flush) => {
+        this.pendingFlush.add(flush);
+      },
       sharedGL: () => {
         if (render3d.gpuApi !== 'webgl2') return null;
         const renderer = render3d.renderer;
@@ -602,6 +610,17 @@ class EngineUIRenderer implements UIRenderer {
    * 大小改變的等下次重畫再處理
    */
   syncLayers(): void {
+    // 畫布這一幀畫的新內容：先交給顯示層（分層的標記貼圖要更新；沒分層的要求介面重畫）
+    if (this.pendingFlush.size) {
+      const list = [...this.pendingFlush];
+      this.pendingFlush.clear();
+      this.flushing = true;
+      try {
+        for (const flush of list) flush();
+      } finally {
+        this.flushing = false;
+      }
+    }
     for (const el of this.placed) {
       const t = this.uiLayers.get(el);
       if (!t?.size || el.isDestroyed || !el.visible) continue;
