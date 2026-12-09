@@ -16,7 +16,7 @@
       .toc { position: sticky; top: -18px; z-index: 5; display: flex; gap: 4px; flex-wrap: wrap; margin: -18px -24px 14px; padding: 12px 24px 10px; background: linear-gradient(180deg, var(--bg) 75%, transparent); }
       .toc a { padding: 3px 10px; border-radius: 999px; color: var(--muted); text-decoration: none; font-size: 12px; border: 1px solid var(--line); background: var(--panel); }
       .toc a:hover { color: var(--text); border-color: var(--line-hi); }
-      .toc a.bad { color: var(--error); border-color: rgba(255, 107, 107, 0.4); }
+      .toc a.bad { color: var(--error); border-color: color-mix(in srgb, var(--error) 40%, transparent); }
 
       .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px 18px; margin-bottom: 16px; box-shadow: var(--shadow-sm); }
       .side .card { background: var(--panel2); margin: 0; }
@@ -42,7 +42,7 @@
 
       /* 圖片欄位：縮圖 + 選單 + 上傳 */
       .image-pick { display: flex; gap: 12px; align-items: center; }
-      .thumb { width: 64px; height: 64px; flex: none; border-radius: 12px; border: 1px solid var(--line); background: repeating-conic-gradient(#2a2f27 0 25%, #20241e 0 50%) 0 0 / 12px 12px; display: grid; place-items: center; overflow: hidden; }
+      .thumb { width: 64px; height: 64px; flex: none; border-radius: 12px; border: 1px solid var(--line); background: repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 12px 12px; display: grid; place-items: center; overflow: hidden; }
       .thumb img { width: 100%; height: 100%; object-fit: contain; }
       .image-pick .col { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
       .image-pick .col .row { display: flex; gap: 6px; }
@@ -52,9 +52,9 @@
       .signing { display: flex; flex-direction: column; gap: 10px; }
       .badge { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 650; padding: 2px 9px; border-radius: 999px; background: var(--raise); color: var(--muted); }
       .badge.ok { background: var(--accent-a15); color: var(--accent-hi); }
-      .badge.warn { background: rgba(255, 179, 71, 0.14); color: var(--warn); }
+      .badge.warn { background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn-text); }
       .signing .actions { display: flex; gap: 8px; justify-content: flex-end; }
-      code { font-family: var(--mono); font-size: 11.5px; color: var(--text2); background: rgba(0, 0, 0, 0.25); padding: 1px 5px; border-radius: 4px; }
+      code { font-family: var(--mono); font-size: 11.5px; color: var(--text2); background: var(--hover); padding: 1px 5px; border-radius: 4px; }
 
       /* 右邊：預覽 */
       .side h2 { margin: 0 0 10px; font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
@@ -72,12 +72,12 @@
       .icon-cell.ios { background: linear-gradient(160deg, #5a3d6b, #3b2a4f); }
       .icon-cell.ios img { border-radius: 22.37%; }
       .icon-note { margin: 8px 0 0; font-size: 11.5px; color: var(--muted); }
-      .icon-note.warn { color: var(--warn); }
+      .icon-note.warn { color: var(--warn-text); }
 
       .splash-tools { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
       .stage { position: relative; margin: 0 auto; border-radius: 10px; overflow: hidden; border: 6px solid #0b0d0a; box-shadow: var(--shadow-md); background: #000; }
       .stage iframe { position: absolute; left: 0; top: 0; border: 0; transform-origin: 0 0; }
-      .stage.off::after { content: "啟動畫面沒有開啟"; position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 12px; background: rgba(10, 12, 9, 0.85); }
+      .stage.off::after { content: "啟動畫面沒有開啟"; position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 12px; background: var(--overlay-bg); }
 
       /* 右邊：打包 */
       .targets { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
@@ -91,7 +91,7 @@
       .job .ok { color: var(--accent-hi); }
       .job .fail { color: var(--error); }
       .job ul { margin: 0; padding-left: 18px; font: 11.5px var(--mono); color: var(--text2); }
-      .job pre { margin: 0; max-height: 220px; overflow: auto; padding: 8px 10px; border-radius: 8px; background: #0f110e; border: 1px solid var(--line); font: 11px/1.45 var(--mono); color: #b9c2ad; white-space: pre-wrap; word-break: break-all; }
+      .job pre { margin: 0; max-height: 220px; overflow: auto; padding: 8px 10px; border-radius: 8px; background: var(--code-bg); border: 1px solid var(--line); font: 11px/1.45 var(--mono); color: var(--text2); white-space: pre-wrap; word-break: break-all; }
       @keyframes spin { to { transform: rotate(360deg); } }
 
       .loading { padding: 40px; text-align: center; color: var(--muted); }

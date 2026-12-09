@@ -3,11 +3,12 @@
  * 滑鼠移過（或用鍵盤移到）顯示說明。工具的資料在 tools.ts。
  *
  * 開發伺服器在每個編輯器頁面的入口前面載入這個檔案（tools/project.ts），
- * 它把頁面裡的 <nav class="editor-nav"></nav> 換成按鈕，各編輯器不用自己引用。
+ * 它把頁面裡的 <nav class="editor-nav"></nav> 換成「工具」與「外觀」（appearance.ts：淺色／深色）按鈕，各編輯器不用自己引用。
  *
  * 背景遮罩和視窗是 <body> 底下的兄弟元素（不是包在遮罩裡）：遮罩有 opacity、backdrop-filter 時，
  * 裡面的元素的 backdrop-filter 只看得到遮罩，毛玻璃就模糊不到後面的編輯器。
  */
+import { appearanceButton } from './appearance';
 import { h } from './dom';
 import { TOOLS, TOOL_CATEGORIES, toolForPath, type ToolInfo } from './tools';
 
@@ -215,7 +216,7 @@ function openLauncher(button: HTMLButtonElement): void {
   (tiles.find((a) => a.classList.contains('current')) ?? tiles[0])?.focus({ preventScroll: true });
 }
 
-/** 把頁面裡的 <nav class="editor-nav"> 換成「工具」按鈕 */
+/** 把頁面裡的 <nav class="editor-nav"> 換成「工具」與「外觀」按鈕 */
 export function mountToolLauncher(root: ParentNode = document): void {
   for (const nav of root.querySelectorAll<HTMLElement>('nav.editor-nav')) {
     if (nav.dataset.mounted) continue;
@@ -227,7 +228,7 @@ export function mountToolLauncher(root: ParentNode = document): void {
     button.setAttribute('aria-expanded', 'false');
     button.append(icon(GRID_ICON, 'tl-button-icon'), h('span', '', '工具'));
     button.addEventListener('click', () => (opened ? opened.close() : openLauncher(button)));
-    nav.replaceChildren(button);
+    nav.replaceChildren(button, appearanceButton());
   }
 }
 

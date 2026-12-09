@@ -7,11 +7,11 @@
     <!-- editor-theme -->
     <style>
       /* 共用的色票、按鈕、標誌、「工具」按鈕在 shared/theme.css；這裡只放入口頁自己的 */
-      body { display: block; background: radial-gradient(120% 90% at 50% 40%, #20261d 0%, var(--bg) 55%, #0e100d 100%); }
+      body { display: block; background: radial-gradient(70% 60% at 15% 5%, color-mix(in srgb, var(--orange) 26%, transparent), transparent 70%), radial-gradient(70% 70% at 90% 100%, color-mix(in srgb, var(--blue) 24%, transparent), transparent 70%), radial-gradient(50% 50% at 75% 20%, color-mix(in srgb, var(--pink) 14%, transparent), transparent 70%), var(--bg); }
 
       /* ───────── 背景：3D 幾何物件 ───────── */
       #bg { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
-      .vignette { position: fixed; inset: 0; pointer-events: none; background: radial-gradient(80% 70% at 50% 50%, transparent 40%, rgba(5, 6, 4, 0.65) 100%); }
+      .vignette { position: fixed; inset: 0; pointer-events: none; background: radial-gradient(80% 70% at 50% 50%, transparent 40%, light-dark(rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.5)) 100%); }
 
       /* ───────── 置中的對話框（毛玻璃） ───────── */
       .stage { position: fixed; inset: 0; display: grid; place-items: center; padding: 24px 16px; overflow: auto; }
@@ -21,17 +21,17 @@
         max-height: calc(100vh - 48px);
         display: flex;
         flex-direction: column;
-        border-radius: 18px;
-        background: linear-gradient(160deg, rgba(46, 54, 42, 0.52), rgba(20, 24, 18, 0.42));
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55), 0 1px 0 rgba(255, 255, 255, 0.08) inset, 0 0 0 1px rgba(0, 0, 0, 0.25);
-        backdrop-filter: blur(22px) saturate(160%);
-        -webkit-backdrop-filter: blur(22px) saturate(160%);
+        border-radius: 24px;
+        background: var(--glass);
+        border: 1px solid var(--glass-border);
+        box-shadow: var(--shadow-lg), 0 1px 0 var(--glass-edge) inset;
+        backdrop-filter: var(--glass-blur);
+        -webkit-backdrop-filter: var(--glass-blur);
         overflow: hidden;
         animation: rise 0.6s var(--ease) both;
       }
       /* 上緣的反光 */
-      .dialog::before { content: ""; position: absolute; inset: 0 0 auto; height: 120px; pointer-events: none; background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), transparent); }
+      .dialog::before { content: ""; position: absolute; inset: 0 0 auto; height: 120px; pointer-events: none; background: linear-gradient(180deg, color-mix(in srgb, var(--glass-edge) 45%, transparent), transparent); }
       @keyframes rise { from { opacity: 0; transform: translateY(14px) scale(0.98); } }
 
       .dlg-head { display: flex; align-items: center; gap: 14px; padding: 22px 24px 16px; }
@@ -40,7 +40,7 @@
       .dlg-head > div { min-width: 0; flex: 1; }
       /* .dlg-head > div 的 flex: 1 是給標題那一格的；按鈕這一格不撐開、靠右 */
       .dlg-head .head-actions { flex: none; min-width: auto; margin-left: auto; display: flex; justify-content: flex-end; gap: 8px; align-self: flex-start; margin-top: 4px; }
-      .dlg-head .add { flex: none; background: rgba(255, 255, 255, 0.06); border-color: rgba(255, 255, 255, 0.1); }
+      .dlg-head .add { flex: none; background: var(--hover); border-color: var(--glass-border); }
       .dlg-head p { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; }
 
       .list { list-style: none; margin: 0; padding: 4px 12px 12px; overflow: auto; min-height: 0; display: flex; flex-direction: column; gap: 4px; }
@@ -54,7 +54,7 @@
         height: auto;
         text-align: left;
         color: var(--text);
-        background: rgba(255, 255, 255, 0.025);
+        background: var(--fill);
         background-image: none;
         box-shadow: none;
         border: 1px solid transparent;
@@ -63,10 +63,10 @@
         font: inherit;
         transition: background 0.18s var(--ease), border-color 0.18s var(--ease), transform 0.18s var(--ease);
       }
-      .item:hover:not(:disabled) { background: rgba(255, 255, 255, 0.07); border-color: rgba(255, 255, 255, 0.08); transform: translateX(2px); }
+      .item:hover:not(:disabled) { background: var(--hover); border-color: var(--separator); transform: translateX(2px); }
       .item:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
       .item:disabled { cursor: default; }
-      .item .num { display: grid; place-items: center; height: 36px; border-radius: 9px; background: rgba(0, 0, 0, 0.28); border: 1px solid rgba(255, 255, 255, 0.06); font: 600 12.5px var(--mono); color: var(--text2); }
+      .item .num { display: grid; place-items: center; height: 36px; border-radius: 9px; background: var(--hover); border: 1px solid var(--separator); font: 600 12.5px var(--mono); color: var(--text2); }
       .item .name { display: block; font-weight: 650; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .item .summary { display: block; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .item .tag { font-size: 11px; font-weight: 650; padding: 2px 8px; border-radius: 999px; white-space: nowrap; color: var(--muted); }
@@ -88,16 +88,16 @@
       }
       .act svg { width: 15px; height: 15px; }
       .list li:hover .act, .act:focus-visible { opacity: 1; }
-      .act:hover:not(:disabled) { color: var(--text); background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.12); }
-      .del:hover:not(:disabled) { color: var(--error); background: rgba(255, 107, 107, 0.12); border-color: rgba(255, 107, 107, 0.3); }
+      .act:hover:not(:disabled) { color: var(--text); background: var(--hover-strong); border-color: var(--separator); }
+      .del:hover:not(:disabled) { color: var(--error); background: color-mix(in srgb, var(--error) 12%, transparent); border-color: color-mix(in srgb, var(--error) 30%, transparent); }
       .list.switching .actions { visibility: hidden; }
       .act:disabled { opacity: 0.2; cursor: default; }
 
       /* 打包按鈕的選單（網頁版、macOS App、Windows App、Android App、iOS App） */
       .menu {
         position: fixed; z-index: 20; min-width: 240px; max-width: calc(100vw - 16px); padding: 6px;
-        border-radius: 12px; background: rgba(28, 33, 25, 0.96); border: 1px solid rgba(255, 255, 255, 0.12);
-        box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+        border-radius: 12px; background: var(--glass-strong); border: 1px solid var(--glass-border);
+        box-shadow: var(--shadow-lg); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
         animation: rise 0.14s var(--ease) both;
       }
       .menu-title { padding: 6px 10px 4px; font-size: 11.5px; font-weight: 650; color: var(--muted); }
@@ -108,18 +108,18 @@
       .menu-item:hover, .menu-item:focus-visible { background: var(--accent-a15); border-color: var(--accent-a25); outline: none; }
       .menu-hint { font: 400 11.5px var(--mono); color: var(--muted); }
       a.menu-item { text-decoration: none; box-sizing: border-box; }
-      .menu-item.settings { border-bottom: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px 8px 0 0; margin-bottom: 4px; }
+      .menu-item.settings { border-bottom: 1px solid var(--separator); border-radius: 8px 8px 0 0; margin-bottom: 4px; }
       .menu-item.settings .menu-hint { font-family: var(--font); }
-      .menu-note { padding: 6px 10px 4px; font-size: 11.5px; color: var(--muted); border-top: 1px solid rgba(255, 255, 255, 0.07); margin-top: 4px; }
+      .menu-note { padding: 6px 10px 4px; font-size: 11.5px; color: var(--muted); border-top: 1px solid var(--separator); margin-top: 4px; }
       .item .summary.empty { font-style: italic; opacity: 0.7; }
       /* 剛建立的專案閃一下 */
       .item.fresh { animation: fresh 1.6s var(--ease); }
       @keyframes fresh { 0%, 30% { background: var(--accent-a25); border-color: var(--accent-a40); } }
       @keyframes spin { to { transform: rotate(360deg); } }
 
-      .dlg-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 14px 24px 18px; border-top: 1px solid rgba(255, 255, 255, 0.07); background: rgba(0, 0, 0, 0.12); }
-      .dlg-foot a.primary { display: inline-flex; align-items: center; height: var(--control-h); padding: 0 14px; border-radius: var(--radius-sm); text-decoration: none; font-weight: 650; color: var(--accent-ink); background-color: var(--accent); background-image: linear-gradient(180deg, var(--accent-hi), var(--accent)); border: 1px solid var(--accent-lo); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.25) inset, 0 2px 12px rgba(154, 205, 50, 0.25); }
-      .dlg-foot a.primary:hover { background-color: var(--accent-hi); background-image: none; }
+      .dlg-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 14px 24px 18px; border-top: 1px solid var(--separator); background: var(--fill); }
+      .dlg-foot a.primary { display: inline-flex; align-items: center; height: var(--control-h); padding: 0 14px; border-radius: 999px; text-decoration: none; font-weight: 600; color: var(--accent-ink); background-color: var(--accent); border: 1px solid transparent; box-shadow: 0 1px 0 rgba(255, 255, 255, 0.22) inset, 0 1px 3px var(--accent-a25); }
+      .dlg-foot a.primary:hover { background-color: color-mix(in srgb, var(--accent) 88%, #fff); }
       .dlg-head code { font-family: var(--mono); font-size: 11.5px; color: var(--text2); }
       /* 說明列兼狀態列：固定一行高，文字換掉時對話框大小不變（不會跳動） */
       .status { height: 1.5em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; transition: color 0.2s var(--ease); }

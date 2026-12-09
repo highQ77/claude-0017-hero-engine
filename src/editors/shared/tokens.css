@@ -1,0 +1,119 @@
+/*
+ * 編輯器與使用手冊共用的色票（macOS 27 Golden Gate）：淺色／深色都用 light-dark() 寫成一組，
+ * 跟著 color-scheme 切換；<html data-theme="light|dark"> 強制指定（shared/appearance.ts）。
+ * - 編輯器：開發伺服器把這份和 theme.css 一起放進頁面的 <!-- editor-theme --> 位置（tools/project.ts）。
+ * - 使用手冊：doc/manual/src/style.css 用 @import 引用。
+ */
+
+/* ───────── 色票 ───────── */
+:root {
+  color-scheme: light dark;
+  --glass-tint: 0.5; /* 0 透明 ～ 1 有色（「外觀」的滑桿） */
+
+  /* 強調色：系統橘。--accent-hi 是「更強調」（淺色時深一點、深色時亮一點；文字、hover 用） */
+  --accent: light-dark(#f27a0c, #ff9230);
+  --accent-hi: light-dark(#c65a00, #ffad5c);
+  --accent-lo: light-dark(#d96a00, #e07a18);
+  --accent-ink: #ffffff; /* 強調色上的文字 */
+  --accent-a08: color-mix(in srgb, var(--accent) 8%, transparent);
+  --accent-a15: color-mix(in srgb, var(--accent) 15%, transparent);
+  --accent-a25: color-mix(in srgb, var(--accent) 25%, transparent);
+  --accent-a40: color-mix(in srgb, var(--accent) 40%, transparent);
+
+  /* 系統色 */
+  --red: light-dark(#e8363b, #ff4245);
+  --orange: light-dark(#f07d10, #ff9230);
+  --yellow: light-dark(#e0a800, #ffd60a);
+  --green: light-dark(#24a148, #30d158);
+  --teal: light-dark(#0094b8, #4fd2ef);
+  --blue: light-dark(#0088ff, #0091ff);
+  --indigo: light-dark(#5856d6, #6d7cff);
+  --purple: light-dark(#a24fdb, #c96bff);
+  --pink: light-dark(#e62e65, #ff5c8a);
+  --gray: light-dark(#8e8e93, #98989d);
+
+  --error: var(--red);
+  --warn: var(--yellow); /* 強調色已經是橘色，警告改用黃色才分得出來 */
+  --info: var(--teal);
+  --danger: var(--red);
+  --error-text: light-dark(#c4202a, #ff8a85); /* 錯誤訊息的文字 */
+  --warn-text: light-dark(#946300, #ffd060);
+  --info-text: light-dark(#00708c, #8fe2f5);
+
+  /* 中性色：視窗、側欄、卡片、按鈕、輸入框 */
+  --bg: light-dark(#f2f2f5, #161618); /* 最底層（畫面、節點圖、預覽區） */
+  --panel: light-dark(#f8f8fa, #1e1e20); /* 側欄、面板 */
+  --panel2: light-dark(#ffffff, #28282b); /* 面板上的區塊、卡片 */
+  --raise: light-dark(#ffffff, #3a3a3d); /* 按鈕 */
+  --raise-hi: light-dark(#f2f2f4, #46464a);
+  --field: light-dark(#ffffff, #2a2a2d); /* 輸入框 */
+  --line: light-dark(#e0e0e5, #343437);
+  --line-hi: light-dark(#cacad0, #48484c);
+  --text: light-dark(#1d1d1f, #f5f5f7);
+  --text2: light-dark(#4a4a4f, #c7c7cc);
+  --muted: light-dark(#86868b, #98989d);
+  --placeholder: light-dark(#aeaeb2, #6e6e73);
+
+  /* 疊在內容上的淡色（hover、選取、區塊底色），淺色是黑、深色是白 */
+  --fill: light-dark(rgba(0, 0, 0, 0.03), rgba(255, 255, 255, 0.035));
+  --hover: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.07));
+  --hover-strong: light-dark(rgba(0, 0, 0, 0.09), rgba(255, 255, 255, 0.12));
+  --separator: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.08));
+  --scrim: light-dark(rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0.45)); /* 視窗後面的遮罩 */
+
+  /* Liquid Glass：頁首、選單、視窗、提示框 */
+  --glass-base: light-dark(#f7f7f9, #252527);
+  --glass: color-mix(in srgb, var(--glass-base) calc(52% + 42% * var(--glass-tint)), transparent);
+  --glass-strong: color-mix(in srgb, var(--glass-base) calc(80% + 18% * var(--glass-tint)), transparent);
+  --glass-edge: light-dark(rgba(255, 255, 255, 0.75), rgba(255, 255, 255, 0.13)); /* 上緣的亮邊 */
+  --glass-border: light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.1));
+  --glass-blur: blur(30px) saturate(180%);
+
+  /* 編輯區：節點圖、時間軸、預覽、程式碼 */
+  --canvas: light-dark(#f4f4f7, #151517); /* 節點圖、畫布的底 */
+  --canvas-dot: light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.06)); /* 底上的點、格線 */
+  --node: light-dark(#ffffff, #242426); /* 節點 */
+  --wire: light-dark(#a1a1aa, #6e6e75); /* 連線 */
+  --stage-hi: light-dark(#fdfdfe, #2c2c2f); /* 預覽區的漸層（中間） */
+  --stage-lo: light-dark(#e3e3e8, #141416); /* 預覽區的漸層（外圍） */
+  --checker-a: light-dark(#ffffff, #2c2c2f); /* 透明的棋盤格 */
+  --checker-b: light-dark(#e6e6ea, #222225);
+  --code-bg: light-dark(#ffffff, #1b1b1d);
+  --overlay-bg: light-dark(rgba(255, 255, 255, 0.86), rgba(28, 28, 30, 0.84)); /* 畫面上的小標籤 */
+  --handle: #ffffff;
+
+  /* 程式碼的顏色（類似 Xcode 的預設配色） */
+  --syn-comment: light-dark(#6f7f8c, #7f8c98);
+  --syn-punct: light-dark(#8a8a90, #8e8e93);
+  --syn-keyword: light-dark(#9b2393, #ff7ab2);
+  --syn-type: light-dark(#0b6ea3, #5dd8ff);
+  --syn-attr: light-dark(#815f03, #d9a066);
+  --syn-prefix: light-dark(#b45a00, #ffa14f);
+  --syn-event: light-dark(#c2185b, #ff85b8);
+  --syn-string: light-dark(#c41a16, #fc6a5d);
+  --syn-number: light-dark(#1c00cf, #d0bf69);
+  --syn-entity: light-dark(#643820, #fd8f3f);
+
+  --radius: 10px;
+  --radius-sm: 7px;
+  --radius-lg: 16px; /* 視窗、對話框（Golden Gate：所有視窗同一個圓角） */
+  --control-h: 28px; /* 按鈕、輸入框的高度 */
+  --shadow-c: light-dark(rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0.45));
+  --shadow-c2: light-dark(rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0.6));
+  --shadow-sm: 0 0.5px 1.5px var(--shadow-c);
+  --shadow-md: 0 6px 20px var(--shadow-c), 0 1px 3px var(--shadow-c);
+  --shadow-lg: 0 22px 60px var(--shadow-c2), 0 2px 8px var(--shadow-c);
+  --sheen: linear-gradient(180deg, transparent, transparent);
+  --font:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei",
+    sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --ease: cubic-bezier(0.25, 0.8, 0.25, 1);
+  --spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}

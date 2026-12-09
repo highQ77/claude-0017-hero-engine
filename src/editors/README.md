@@ -32,7 +32,7 @@ OpenBone 預覽器用引擎的 `src/openbone`（骨架、IK、網格、動畫、
 
 UI 編輯器和 3D 場景編輯器開在同一個瀏覽器時會即時同步：UI 編輯器的每個修改（還沒存檔也會）都會顯示在 3D 場景編輯器的 UI 層（`ui-sync.ts`、`s3d-editor/uilayer.ts`）。3D 場景編輯器的「編輯 UI」用 `/ui-editor.html?file=檔名` 打開指定的介面檔。
 
-所有編輯器（含入口頁）的外觀一致：共用的色票、按鈕、輸入框、下拉選單、分段按鈕、面板標題、分頁、捲軸，以及頁首的標誌與「工具」按鈕都在 `shared/theme.css`。「工具」按鈕打開毛玻璃視窗，依分類（場景與介面、材質特效與聲音、角色與動畫、專案）列出所有編輯器、入口頁與使用手冊，滑鼠移過顯示用途與存成的檔案；工具清單在 `shared/tools.ts`，視窗在 `shared/toolLauncher.ts`（開發伺服器在每個頁面的入口前面載入它，把頁面裡空的 `<nav class="editor-nav">` 換成按鈕）。開發伺服器把 `shared/theme.css` 放進每個頁面的 `<!-- editor-theme -->` 位置（在頁面自己的 `<style>` 之前），各編輯器的 `index.html` 只寫自己特有的樣式。共用的程式小工具（`h`、`request`、`storage`…）也在 `shared/`。
+所有編輯器（含入口頁）的外觀一致，設計語言是 macOS 27 Golden Gate（Liquid Glass）：共用的色票、按鈕、輸入框、下拉選單、分段按鈕、面板標題、分頁、捲軸，以及頁首的標誌與「工具」按鈕都在 `shared/theme.css`，色票在 `shared/tokens.css`（使用手冊也用同一份，開發伺服器把兩份一起放進頁面）。有淺色與深色兩套：色票用 `light-dark()` 寫，預設跟著系統，頁首「工具」旁邊的「外觀」按鈕（`shared/appearance.ts`）可以指定淺色／深色、調整玻璃的濃淡（`--glass-tint`），所有編輯器與使用手冊共用這個設定；開發伺服器在頁面最前面放一段小程式先套用，不會閃一下別的顏色。頁面自己的樣式不要寫死深色的值，改用 `tokens.css` 的變數（系統色 `--red`、`--yellow`…、`--hover`、`--canvas`、`--code-bg`、`--syn-*`…）；用 canvas 畫圖時用 `cssColor()` 讀顏色、`onThemeChange()` 重畫。「工具」按鈕打開毛玻璃視窗，依分類（場景與介面、材質特效與聲音、角色與動畫、專案）列出所有編輯器、入口頁與使用手冊，滑鼠移過顯示用途與存成的檔案；工具清單在 `shared/tools.ts`，視窗在 `shared/toolLauncher.ts`（開發伺服器在每個頁面的入口前面載入它，把頁面裡空的 `<nav class="editor-nav">` 換成按鈕）。開發伺服器把 `shared/theme.css` 放進每個頁面的 `<!-- editor-theme -->` 位置（在頁面自己的 `<style>` 之前），各編輯器的 `index.html` 只寫自己特有的樣式。共用的程式小工具（`h`、`request`、`storage`…）也在 `shared/`。
 
 不要用瀏覽器原生的 `alert`／`confirm`／`prompt`：改用 `shared/dialog.ts` 的 `showAlert`、`showConfirm`、`showPrompt`（外觀一致；`showPrompt` 可以傳 `validate` 在框裡直接顯示錯誤；危險動作傳 `danger: true`）。
 

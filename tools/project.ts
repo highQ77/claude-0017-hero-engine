@@ -336,8 +336,15 @@ function projectSwitchPlugin(root: string): Plugin {
 
 /** 編輯器共用的外觀（所有編輯器與入口頁一致的色票、按鈕、面板…） */
 const EDITOR_THEME = join(ENGINE_SRC, 'editors', 'shared', 'theme.css');
+/** 色票（編輯器與使用手冊共用；放在 theme.css 前面） */
+const EDITOR_TOKENS = join(ENGINE_SRC, 'editors', 'shared', 'tokens.css');
 /** 頁面裡放共用外觀的位置（在頁面自己的 <style> 之前，頁面可以覆蓋） */
 const THEME_SLOT = '<!-- editor-theme -->';
+/**
+ * 頁面畫出來之前就套用外觀（淺色／深色、玻璃濃淡），不會先閃一下別的顏色。
+ * 設定的格式與之後的切換在 src/editors/shared/appearance.ts（APPEARANCE_KEY 要一樣）。
+ */
+const APPEARANCE_BOOT = `<script>try{var a=JSON.parse(localStorage.getItem('editor:appearance')||'{}'),r=document.documentElement;if(a.mode==='light'||a.mode==='dark')r.dataset.theme=a.mode;if(typeof a.tint==='number')r.style.setProperty('--glass-tint',String(a.tint))}catch(e){}</script>`;
 
 /**
  * 讀取引擎的編輯器頁面：放進共用外觀（shared/theme.css），入口改成透過 @engine 別名引用、前面加上「工具」按鈕（shared/toolLauncher.ts）
@@ -348,9 +355,9 @@ async function editorHtml(name: string): Promise<string> {
   if (!EDITOR_ENTRY.test(html))
     throw new Error(`src/editors/${name}/index.html 找不到編輯器入口 <script src="./editor.ts">`);
   if (!html.includes(THEME_SLOT)) throw new Error(`src/editors/${name}/index.html 找不到共用外觀的位置 ${THEME_SLOT}`);
-  const theme = await fs.readFile(EDITOR_THEME, 'utf8');
+  const theme = (await fs.readFile(EDITOR_TOKENS, 'utf8')) + (await fs.readFile(EDITOR_THEME, 'utf8'));
   return html
-    .replace(THEME_SLOT, () => `<style data-editor-theme>\n${theme}</style>`)
+    .replace(THEME_SLOT, () => `${APPEARANCE_BOOT}\n<style data-editor-theme>\n${theme}</style>`)
     .replace(
       EDITOR_ENTRY,
       // 「工具」按鈕與視窗（shared/toolLauncher.ts）先載入：每個頁面都有，各編輯器不用自己引用
@@ -369,6 +376,7 @@ function engineEditorPlugin(): Plugin {
     configureServer(server) {
       for (const name of EDITORS) server.watcher.add(editorHtmlPath(name));
       server.watcher.add(EDITOR_THEME);
+      server.watcher.add(EDITOR_TOKENS);
       server.middlewares.use(async (req, res, next) => {
         const path = (req.url ?? '').split('?')[0];
         const name = EDITORS.find((n) => path === `/${n}.html` || path === `/${n}`);

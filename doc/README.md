@@ -20,7 +20,7 @@ doc/
 │       ├── highlight.ts    語法高亮（TypeScript、終端機；XML 沿用 UI 編輯器的 highlightXml）
 │       ├── reference.ts    自動產生「UI 元件參考」
 │       ├── runner.ts       預覽框裡執行範例、轉送 console 輸出
-│       └── style.css
+│       └── style.css   手冊的樣式（色票 @import 編輯器共用的 src/editors/shared/tokens.css；頁首的「外觀」按鈕和編輯器共用設定）
 └── scripts/
     └── check-examples.mjs  檢查所有範例
 ```

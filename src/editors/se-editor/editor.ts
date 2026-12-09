@@ -6,6 +6,7 @@
  * - 右：選取圖層的參數、整體後製（音高、等化、音色、調變、空間、動態；順序見 synth.ts）
  * - 每次修改都重新離線合成，播放的就是會存成 .wav 的那份聲音
  */
+import { cssColor, onThemeChange } from '../shared/appearance';
 import { showConfirm, showPrompt } from '../shared/dialog';
 import { download, h } from '../shared/dom';
 import { storage } from '../shared/storage';
@@ -187,8 +188,10 @@ function animatePlayhead(): void {
 
 // ───────── 畫圖 ─────────
 
-const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const FILTER_COLOR = '#6ec6ff';
+/** 色票的顏色（淺色／深色模式不同，畫的時候才讀） */
+const css = cssColor;
+/** 濾波曲線的顏色 */
+const FILTER_COLOR = '--teal';
 
 /** 準備畫布（依實際大小與螢幕密度） */
 function canvas2d(el: HTMLCanvasElement): { g: CanvasRenderingContext2D; w: number; h: number } {
@@ -303,7 +306,7 @@ function drawEnv(): void {
   for (const p of points) g.lineTo(p.x, p.y);
   g.lineTo(points.at(-1)!.x, ht - PAD);
   g.closePath();
-  g.fillStyle = 'rgba(154, 205, 50, 0.14)';
+  g.fillStyle = css('--accent-a15');
   g.fill();
   g.beginPath();
   g.moveTo(PAD, ht - PAD);
@@ -361,7 +364,7 @@ function drawPitch(): void {
     handle(g, m.x(m.t0), m.y(a), color, hover === `pitch:${key}Start`);
     handle(g, m.x(m.t1), m.y(b), color, hover === `pitch:${key}End`);
   };
-  if (l.filter !== 'none') line(l.cutoff, l.cutoffEnd, FILTER_COLOR, true, 'cutoff');
+  if (l.filter !== 'none') line(l.cutoff, l.cutoffEnd, css(FILTER_COLOR), true, 'cutoff');
   if (l.source !== 'noise') line(l.freq, l.freqEnd, css('--accent'), false, 'freq');
 }
 
@@ -993,11 +996,14 @@ addEventListener('keydown', (e) => {
   }
 });
 
-addEventListener('resize', () => {
+const redraw = () => {
   drawWave();
   drawEnv();
   drawPitch();
-});
+};
+addEventListener('resize', redraw);
+// 淺色／深色換了：畫布的顏色跟著換
+onThemeChange(redraw);
 
 // ───────── 啟動 ─────────
 

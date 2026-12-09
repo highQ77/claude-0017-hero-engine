@@ -128,12 +128,12 @@ export class AnimPreview {
     spawn.defaultLights(w, { shadows: true });
     const ground = spawn.mesh(w, {
       geometry: { box: [12, 0.1, 12] },
-      material: '#262c22',
+      material: '#2a2a2d',
       position: [0, -0.05, 0],
       receiveShadow: true,
       name: '地面',
     });
-    const grid = spawn.grid(w, { size: 12, divisions: 12, color: '#343c2f', position: [0, 0.01, 0] });
+    const grid = spawn.grid(w, { size: 12, divisions: 12, color: '#3a3a3e', position: [0, 0.01, 0] });
     this.floor = [ground, grid];
     this.camera = spawn.camera(w, { position: [2.6, 1.8, 3.6], target: [0, 0.9, 0], fov: 40 });
     w.add(this.camera, OrbitControl, {

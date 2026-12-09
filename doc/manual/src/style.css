@@ -1,56 +1,34 @@
 /* Hero Engine 使用手冊 */
 
+/* 色票：和編輯器共用（macOS 27 Golden Gate，淺色／深色跟著系統或頁首的「外觀」按鈕） */
+@import "../../../src/editors/shared/tokens.css";
+
+/* 手冊自己的名稱：都用共用色票組成（--bg、--panel、--line 是閱讀用的版本，比編輯器亮一點） */
 :root {
-  --bg: #fbfbf8;
-  --bg-soft: #f2f3ee;
-  --panel: #ffffff;
-  --text: #1f231c;
-  --text-soft: #555d4e;
-  --text-faint: #858c7e;
-  --line: #e2e5dc;
-  --accent: #5f8a12;
-  --accent-strong: #4a6d0c;
-  --accent-bg: rgba(122, 168, 40, 0.12);
-  --code-inline-bg: #eef0e8;
-  --warn-bg: #fff6e0;
-  --warn-line: #e8b54a;
-  --tip-bg: #eef7e0;
-  --tip-line: #8fbf3a;
-  /* 程式碼區塊兩種主題都用深色（和 UI 編輯器一致） */
-  --code-bg: #14170f;
-  --code-bar: #1b1f16;
-  --code-line: #2a3022;
-  --code-text: #e3e8db;
-  --code-faint: #6a7363;
-  --stage-bg: #0c0f0b;
+  --bg: light-dark(#ffffff, #1b1b1d);
+  --bg-soft: light-dark(#f5f5f7, #222224);
+  --panel: light-dark(#ffffff, #28282b);
+  --text-soft: var(--text2);
+  --text-faint: var(--muted);
+  --line: light-dark(#e5e5ea, #38383b);
+  /* 連結、強調的文字：用比較深（深色時比較亮）的橘色，讀得清楚 */
+  --accent: var(--accent-hi);
+  --accent-strong: light-dark(#a84b00, #ffc285);
+  --accent-bg: color-mix(in srgb, var(--accent-hi) 12%, transparent);
+  --code-inline-bg: var(--hover);
+  --warn-bg: color-mix(in srgb, var(--yellow) 13%, var(--bg));
+  --warn-line: var(--yellow);
+  --tip-bg: color-mix(in srgb, var(--green) 11%, var(--bg));
+  --tip-line: var(--green);
+  /* 程式碼區塊兩種主題都用深色（像 Xcode 的深色程式碼） */
+  --code-bg: #1c1c1e;
+  --code-bar: #262628;
+  --code-line: #38383a;
+  --code-text: #e5e5ea;
+  --code-faint: #7f8c98;
+  --stage-bg: #111113;
   --sidebar-w: 272px;
   --top-h: 52px;
-  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
-  color-scheme: light;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg: #101310;
-    --bg-soft: #161a14;
-    --panel: #171b15;
-    --text: #e6eadf;
-    --text-soft: #b3bba8;
-    --text-faint: #7d8673;
-    --line: #262c22;
-    --accent: #a8d94a;
-    --accent-strong: #c2ea76;
-    --accent-bg: rgba(154, 205, 50, 0.12);
-    --code-inline-bg: #1f251b;
-    --warn-bg: #2a2412;
-    --warn-line: #b88a2a;
-    --tip-bg: #18220f;
-    --tip-line: #6f9a25;
-    --code-bg: #0f120c;
-    --code-bar: #151912;
-    --code-line: #252b1f;
-    color-scheme: dark;
-  }
 }
 
 * {
@@ -85,9 +63,16 @@ body {
   align-items: center;
   gap: 10px;
   padding: 0 16px;
-  background: color-mix(in srgb, var(--bg) 88%, transparent);
-  backdrop-filter: blur(10px);
-  border-bottom: 1px solid var(--line);
+  /* 統一的工具列：一整條玻璃 */
+  background: var(--glass-strong);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border-bottom: 1px solid var(--separator);
+  box-shadow: 0 1px 0 var(--glass-edge) inset;
+}
+/* 「外觀」按鈕放在最右邊 */
+.topbar .ap-button {
+  margin-left: auto;
 }
 .brand {
   display: flex;
@@ -104,8 +89,11 @@ body {
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  background: #9acd32;
-  color: #141a07;
+  background: linear-gradient(160deg, #ffb066, #ff9230 55%, #e07a18);
+  color: #ffffff;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.4) inset,
+    0 3px 10px var(--accent-a25);
   font-weight: 800;
   font-size: 15px;
 }
@@ -159,14 +147,14 @@ body {
   }
   body.nav-open #sidebar {
     transform: none;
-    box-shadow: 0 0 40px rgba(0, 0, 0, 0.25);
+    box-shadow: var(--shadow-lg);
   }
   body.nav-open #scrim {
     display: block;
     position: fixed;
     inset: 0;
     z-index: 15;
-    background: rgba(0, 0, 0, 0.3);
+    background: var(--scrim);
   }
   #content {
     margin-left: 0;
@@ -493,8 +481,8 @@ kbd {
   letter-spacing: 0.05em;
   padding: 2px 8px;
   border-radius: 999px;
-  color: #c8f07a;
-  background: rgba(154, 205, 50, 0.14);
+  color: #ffb86b;
+  background: rgba(255, 146, 48, 0.14);
 }
 .lang-xml .ex-lang {
   color: #c3a6ff;
@@ -507,7 +495,7 @@ kbd {
 .ex-title {
   flex: 1;
   min-width: 0;
-  color: #c9d1bf;
+  color: #d1d1d6;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -523,22 +511,22 @@ kbd {
   padding: 4px 10px;
   border-radius: 7px;
   cursor: pointer;
-  border: 1px solid #343b2d;
-  background: #20251b;
-  color: #d4dbca;
+  border: 1px solid #3a3a3c;
+  background: #2c2c2e;
+  color: #e5e5ea;
 }
 .ex-btn:hover {
-  background: #2a3123;
-  border-color: #4a5340;
+  background: #363638;
+  border-color: #4a4a4e;
 }
 .ex-btn.ex-run {
-  background: #9acd32;
-  border-color: #9acd32;
-  color: #141a07;
+  background: #ff9230;
+  border-color: #ff9230;
+  color: #ffffff;
   font-weight: 700;
 }
 .ex-btn.ex-run:hover {
-  background: #b4e05a;
+  background: #ffa64d;
 }
 .ex-btn.ex-reset {
   color: #ffc96b;
@@ -558,15 +546,15 @@ kbd {
   border-left: none;
 }
 .ex-cam-source .ex-btn.active {
-  border-color: #9acd32;
-  color: #c8f07a;
+  border-color: #ff9230;
+  color: #ffb86b;
 }
 .ex-cam-source .ex-btn.active + .ex-btn,
 .ex-cam-source .ex-btn + .ex-btn.active {
-  border-left: 1px solid #9acd32;
+  border-left: 1px solid #ff9230;
 }
 .ex-btn:focus-visible {
-  outline: 2px solid #b4e05a;
+  outline: 2px solid #ffa64d;
   outline-offset: 1px;
 }
 
@@ -589,7 +577,7 @@ kbd {
   min-width: 3.2em;
   text-align: right;
   white-space: pre;
-  color: #4a5242;
+  color: #5a5a5f;
   background: var(--code-bg);
   user-select: none;
   border-right: 1px solid var(--code-line);
@@ -627,15 +615,15 @@ kbd {
   overflow: hidden;
   background: transparent;
   color: transparent;
-  caret-color: #f2f7ea;
+  caret-color: #f5f5f7;
   outline: none;
 }
 .code-input::selection {
-  background: rgba(154, 205, 50, 0.3);
+  background: rgba(255, 146, 48, 0.3);
   color: transparent;
 }
 .example:focus-within {
-  border-color: #4f6a1f;
+  border-color: #a85a10;
 }
 .readonly .code-input {
   caret-color: transparent;
@@ -643,64 +631,64 @@ kbd {
 
 /* 語法顏色（XML 的 class 和 UI 編輯器相同） */
 .hl-c {
-  color: #6a7363;
+  color: #7f8c98;
   font-style: italic;
 }
 .hl-p,
 .hl-o {
-  color: #8a9480;
+  color: #8e8e93;
 }
 .hl-t {
-  color: #c3a6ff;
+  color: #ff7ab2;
 }
 .hl-tu {
-  color: #a8d94a;
+  color: #5dd8ff;
 }
 .hl-a {
-  color: #f0cf7a;
+  color: #d9a066;
 }
 .hl-bp {
-  color: #ffa65c;
+  color: #ffa14f;
 }
 .hl-ev {
   color: #ff85b8;
 }
 .hl-s {
-  color: #7fd6c2;
+  color: #fc6a5d;
 }
 .hl-b {
-  color: #ffe066;
+  color: #d0bf69;
   font-weight: 600;
 }
 .hl-e {
-  color: #e5a66b;
+  color: #fd8f3f;
 }
 .hl-x {
   color: var(--code-text);
 }
 .hl-d {
-  color: #6a7363;
+  color: #7f8c98;
 }
 .hl-k {
   color: #ff85b8;
 }
 .hl-lit {
-  color: #ffa65c;
+  color: #ffa14f;
 }
 .hl-n {
-  color: #ffa65c;
+  color: #ffa14f;
 }
 .hl-f {
-  color: #8cc8ff;
+  color: #5dd8ff;
 }
 .hl-ty {
-  color: #a8d94a;
+  color: #5dd8ff;
 }
 .hl-pr {
-  color: #f0cf7a;
+  color: #d9a066;
 }
 .hl-r {
-  color: #e5a66b;
+  color: #fd8f3f;
 }
 .hl-id {
   color: var(--code-text);
@@ -724,8 +712,8 @@ kbd {
   font-size: 12px;
 }
 .ex-sizes .ex-btn.active {
-  border-color: #9acd32;
-  color: #c8f07a;
+  border-color: #ff9230;
+  color: #ffb86b;
 }
 .ex-size-info {
   margin-left: auto;
@@ -782,13 +770,13 @@ kbd {
   gap: 10px;
   border: 0;
   cursor: pointer;
-  color: #9aa292;
+  color: #98989d;
   font: inherit;
   font-size: 14px;
-  background: radial-gradient(circle at 50% 45%, rgba(154, 205, 50, 0.1), transparent 60%), var(--stage-bg);
+  background: radial-gradient(circle at 50% 45%, rgba(255, 146, 48, 0.1), transparent 60%), var(--stage-bg);
 }
 .ex-placeholder:hover {
-  color: #d4dbca;
+  color: #e5e5ea;
 }
 .ex-play {
   display: grid;
@@ -796,14 +784,14 @@ kbd {
   width: 54px;
   height: 54px;
   border-radius: 50%;
-  background: #9acd32;
-  color: #141a07;
+  background: #ff9230;
+  color: #ffffff;
   font-size: 20px;
   padding-left: 4px;
-  box-shadow: 0 6px 24px rgba(154, 205, 50, 0.35);
+  box-shadow: 0 6px 24px rgba(255, 146, 48, 0.35);
 }
 .ex-placeholder:hover .ex-play {
-  background: #b4e05a;
+  background: #ffa64d;
 }
 .ex-log {
   margin: 0;
@@ -813,7 +801,7 @@ kbd {
   font-family: var(--mono);
   font-size: 12.5px;
   line-height: 1.6;
-  background: #0a0c08;
+  background: #0e0e10;
   border-top: 1px solid var(--code-line);
   white-space: pre-wrap;
   word-break: break-word;
@@ -828,7 +816,7 @@ kbd {
   color: #c3a6ff;
 }
 .ex-log .log-info {
-  color: #8cc8ff;
+  color: #5dd8ff;
 }
 .example.has-error .ex-stage {
   opacity: 0.45;
@@ -948,20 +936,20 @@ kbd {
   border: 1px solid var(--line);
 }
 .api-kind-class {
-  color: #8a5cd6;
+  color: var(--purple);
 }
 .api-kind-function {
   color: var(--accent-strong);
 }
 .api-kind-interface,
 .api-kind-type {
-  color: #2f86b8;
+  color: var(--teal);
 }
 .api-deprecated {
   font-size: 11.5px;
   padding: 1px 8px;
   border-radius: 99px;
-  color: #b4441c;
+  color: var(--error-text);
   background: var(--warn-bg);
 }
 .api-src {
@@ -1075,14 +1063,13 @@ a.api-link:hover code {
   display: inline-flex;
   gap: 2px;
   margin-left: 18px;
-  padding: 3px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--bg-soft);
+  padding: 2px;
+  border-radius: 999px;
+  background: light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.08));
 }
 .doc-tabs a {
-  padding: 4px 14px;
-  border-radius: 7px;
+  padding: 3px 14px;
+  border-radius: 999px;
   color: var(--text-soft);
   font-size: 14px;
   font-weight: 600;
@@ -1093,9 +1080,11 @@ a.api-link:hover code {
   color: var(--text);
 }
 .doc-tabs a[aria-current="page"] {
-  background: var(--panel);
-  color: var(--accent-strong);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  background: light-dark(#ffffff, #636366);
+  color: var(--text);
+  box-shadow:
+    0 1px 3px light-dark(rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.4)),
+    0 0 0 0.5px light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.06));
 }
 @media (max-width: 600px) {
   .brand-sub {
@@ -1167,12 +1156,12 @@ a.api-link:hover code {
   background: var(--accent-bg);
 }
 .cv-badge.part {
-  color: #9a5b00;
-  background: rgba(240, 184, 96, 0.2);
+  color: var(--warn-text);
+  background: color-mix(in srgb, var(--yellow) 18%, transparent);
 }
 .cv-badge.no {
-  color: #b42318;
-  background: rgba(255, 138, 128, 0.18);
+  color: var(--error-text);
+  background: color-mix(in srgb, var(--error) 14%, transparent);
 }
 .cv-toggle {
   display: inline-flex;

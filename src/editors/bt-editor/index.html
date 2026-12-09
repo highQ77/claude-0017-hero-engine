@@ -13,15 +13,15 @@
       #fileSelect { min-width: 150px; }
       #playBtn { min-width: 84px; }
       #liveSelect { max-width: 260px; }
-      #liveSelect.on { border-color: #ff6b9a; color: #ffb3c8; }
-      .tree-viewport.live { box-shadow: inset 0 0 0 2px rgba(255, 107, 154, 0.55); }
+      #liveSelect.on { border-color: var(--pink); color: var(--pink); }
+      .tree-viewport.live { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--pink) 55%, transparent); }
       .p-sub { display: flex; gap: 5px; flex: 1; min-width: 0; }
       .p-sub select { flex: 1; min-width: 0; }
       #runStatus { max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11.5px var(--mono); }
       #runStatus .st { font-weight: 700; margin-right: 6px; }
       #issueCount { cursor: pointer; }
       #issueCount.error { color: var(--error); }
-      #issueCount.warn { color: var(--warn); }
+      #issueCount.warn { color: var(--warn-text); }
 
       main { display: grid; grid-template-columns: 232px minmax(0, 1fr) 352px; min-height: 0; }
 
@@ -42,15 +42,15 @@
       /* ───────── 中：樹與預覽 ───────── */
       #center { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
       #tree { position: relative; flex: 1; min-height: 120px; overflow: hidden; cursor: grab;
-        background-image: radial-gradient(circle, rgba(255, 255, 255, 0.05) 1px, transparent 1px); background-size: 22px 22px; }
+        background-image: radial-gradient(circle, var(--canvas-dot) 1px, transparent 1px); background-size: 22px 22px; }
       #tree:active { cursor: grabbing; }
       .tree-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
       .tree-edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
       .tree-edges path { fill: none; stroke: var(--line-hi); stroke-width: 2; }
       .tree-edges path.off { stroke-dasharray: 4 4; opacity: 0.5; }
-      .tree-edges path.st-running { stroke: #ffd166; stroke-width: 3; }
-      .tree-edges path.st-success { stroke: #7bc950; stroke-width: 3; }
-      .tree-edges path.st-failure { stroke: #ff6b6b; stroke-width: 2.5; }
+      .tree-edges path.st-running { stroke: var(--yellow); stroke-width: 3; }
+      .tree-edges path.st-success { stroke: var(--green); stroke-width: 3; }
+      .tree-edges path.st-failure { stroke: var(--error); stroke-width: 2.5; }
       .tree-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); pointer-events: none; }
 
       .bt-node { position: absolute; padding: 7px 10px 6px 12px; border-radius: 9px; background: var(--panel2); border: 1px solid var(--line-hi);
@@ -62,19 +62,19 @@
       .bt-node.dragging { opacity: 0.35; }
       .bt-node.drop-into { box-shadow: 0 0 0 3px var(--accent) inset; }
       .bt-node.issue-error { border-color: var(--error); }
-      .bt-node.issue-warn:not(.selected) { border-color: #b98634; }
-      .cat-composite { --cat: #8ecae6; }
-      .cat-decorator { --cat: #c39bd3; }
-      .cat-condition { --cat: #ffd166; }
-      .cat-action { --cat: #9acd32; }
-      .cat-custom { --cat: #f4a261; }
-      .cat-unknown { --cat: #ff6b6b; }
+      .bt-node.issue-warn:not(.selected) { border-color: var(--warn-text); }
+      .cat-composite { --cat: var(--info); }
+      .cat-decorator { --cat: var(--purple); }
+      .cat-condition { --cat: var(--yellow); }
+      .cat-action { --cat: var(--green); }
+      .cat-custom { --cat: var(--orange); }
+      .cat-unknown { --cat: var(--error); }
       .bt-head { display: flex; align-items: center; gap: 6px; font-weight: 650; font-size: 12.5px; line-height: 18px; }
       .bt-icon { width: 18px; text-align: center; color: var(--cat); flex: none; }
       .bt-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .bt-bp { color: var(--error); font-size: 11px; }
       .bt-issue.error { color: var(--error); }
-      .bt-issue.warn { color: var(--warn); }
+      .bt-issue.warn { color: var(--warn-text); }
       .bt-type { color: var(--muted); font-size: 10.5px; padding-left: 24px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .bt-sum { color: var(--text2); font: 10.5px var(--mono); padding-left: 24px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .bt-order { position: absolute; right: 6px; top: 4px; color: var(--muted); font: 10px var(--mono); }
@@ -84,9 +84,9 @@
 
       /* 執行中：這一次執行到的節點依結果上色，沒執行到的變淡 */
       .tree-viewport.running .bt-node.stale { opacity: 0.55; }
-      .bt-node.st-running { box-shadow: 0 0 0 2px #ffd166, 0 0 16px rgba(255, 209, 102, 0.35); }
-      .bt-node.st-success { box-shadow: 0 0 0 2px #7bc950; }
-      .bt-node.st-failure { box-shadow: 0 0 0 2px #ff6b6b; }
+      .bt-node.st-running { box-shadow: 0 0 0 2px var(--yellow), 0 0 16px color-mix(in srgb, var(--yellow) 35%, transparent); }
+      .bt-node.st-success { box-shadow: 0 0 0 2px var(--green); }
+      .bt-node.st-failure { box-shadow: 0 0 0 2px var(--error); }
       .bt-node.selected.st-running, .bt-node.selected.st-success, .bt-node.selected.st-failure { outline: 2px solid var(--accent); outline-offset: 3px; }
 
       .tree-tools { position: absolute; right: 10px; top: 10px; display: flex; gap: 6px; z-index: 2; }
@@ -98,8 +98,8 @@
       #view { position: absolute; inset: 0; }
       #view canvas { display: block; }
       .overlay { position: absolute; left: 12px; bottom: 10px; color: var(--muted); font-size: 11.5px; pointer-events: none; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6); }
-      .preview-error { position: absolute; left: 12px; top: 10px; right: 12px; padding: 7px 10px; border-radius: var(--radius); background: rgba(60, 20, 20, 0.88);
-        border: 1px solid var(--error); color: #ffd0d0; font-size: 12px; }
+      .preview-error { position: absolute; left: 12px; top: 10px; right: 12px; padding: 7px 10px; border-radius: var(--radius); background: color-mix(in srgb, var(--error) 14%, var(--panel2));
+        border: 1px solid var(--error); color: var(--error-text); font-size: 12px; }
 
       /* ───────── 右：屬性 ───────── */
       #props { flex: 1; min-height: 0; overflow: auto; padding: 4px 14px 18px; }
@@ -110,8 +110,8 @@
       .p-desc { color: var(--text2); font-size: 12px; margin: 2px 0 8px; }
       .p-issues { margin: 6px 0; padding: 0; list-style: none; }
       .p-issues li { font-size: 12px; padding: 4px 8px; border-radius: var(--radius-sm); margin-bottom: 4px; }
-      .p-issues li.error { background: rgba(255, 107, 107, 0.12); color: #ffb3b3; }
-      .p-issues li.warn { background: rgba(255, 179, 71, 0.12); color: #ffd8a0; }
+      .p-issues li.error { background: color-mix(in srgb, var(--error) 12%, transparent); color: var(--error-text); }
+      .p-issues li.warn { background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn-text); }
       .p-section { padding: 10px 0 4px; border-top: 1px solid var(--line); }
       .p-title { font-size: 11.5px; color: var(--muted); font-weight: 650; letter-spacing: 0.06em; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
       .p-title .spacer { flex: 1; }
@@ -158,7 +158,7 @@
         padding: 8px 16px; border-radius: var(--radius); background: var(--raise-hi); border: 1px solid var(--line-hi); box-shadow: var(--shadow-md);
         transition: 0.2s var(--ease); max-width: min(640px, 90vw); text-align: center; }
       #toast.show { opacity: 1; transform: translate(-50%, 0); }
-      #toast.error { border-color: var(--error); color: #ffd0d0; }
+      #toast.error { border-color: var(--error); color: var(--error-text); }
     </style>
   </head>
   <body>

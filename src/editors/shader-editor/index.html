@@ -7,7 +7,6 @@
     <!-- editor-theme -->
     <style>
       /* 共用的色票、按鈕、輸入框、面板標題、分頁…在 shared/theme.css（開發伺服器放在上面）；這裡只放著色器編輯器自己的 */
-      :root { --node: #222620; }
 
       /* ───────── 工具列（兩排：檔案、編輯） ───────── */
       header { display: flex; flex-direction: column; padding: 7px 14px; }
@@ -38,20 +37,20 @@
       .preview-bar select { padding-top: 2px; padding-bottom: 2px; padding-left: 8px; font-size: 12px; }
       .preview-bar button.small { padding: 2px 7px; }
       #time-label { font-size: 11.5px; min-width: 0; overflow: hidden; }
-      .preview-wrap { position: relative; aspect-ratio: 1 / 1; background: radial-gradient(ellipse at 50% 40%, #2d322a 0%, #181a18 75%); }
-      .preview-wrap.flat { background: repeating-conic-gradient(#262a24 0% 25%, #1f221e 0% 50%) 50% / 16px 16px; }
+      .preview-wrap { position: relative; aspect-ratio: 1 / 1; background: radial-gradient(ellipse at 50% 40%, var(--stage-hi) 0%, var(--stage-lo) 75%); }
+      .preview-wrap.flat { background: repeating-conic-gradient(var(--checker-a) 0% 25%, var(--checker-b) 0% 50%) 50% / 16px 16px; }
       #preview { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
       #preview:active { cursor: grabbing; }
       #error { position: absolute; left: 0; right: 0; bottom: 0; max-height: 60%; overflow: auto; margin: 0; padding: 8px 10px;
-        background: rgba(40, 10, 12, 0.92); color: #ffb4b4; font: 11px/1.45 var(--mono); white-space: pre-wrap; }
+        background: color-mix(in srgb, var(--error) 14%, var(--panel2)); color: var(--error-text); font: 11px/1.45 var(--mono); white-space: pre-wrap; }
       #error:empty { display: none; }
       .preview-panel:fullscreen { background: #000; display: flex; flex-direction: column; }
       .preview-panel:fullscreen .preview-wrap { flex: 1; aspect-ratio: auto; min-height: 0; }
       .preview-panel:fullscreen #preview { position: absolute; inset: 0; }
 
       /* ───────── 中：節點圖 ───────── */
-      #graph { position: relative; overflow: hidden; user-select: none; touch-action: none; background-color: #151715;
-        background-image: linear-gradient(#1f221e 1px, transparent 1px), linear-gradient(90deg, #1f221e 1px, transparent 1px); }
+      #graph { position: relative; overflow: hidden; user-select: none; touch-action: none; background-color: var(--canvas);
+        background-image: linear-gradient(var(--canvas-dot) 1px, transparent 1px), linear-gradient(90deg, var(--canvas-dot) 1px, transparent 1px); }
       #graph.panning { cursor: grabbing; }
       #graph.drop-target { outline: 2px dashed var(--accent); outline-offset: -4px; }
       #layer { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
@@ -60,19 +59,19 @@
       .wire-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
       .wire-hit:hover + .wire { stroke-width: 4.5; opacity: 1; }
       #temp-wire { fill: none; stroke-width: 2.5; stroke-dasharray: 7 5; pointer-events: none; }
-      .hint { position: absolute; left: 12px; bottom: 10px; right: 90px; color: #5c6455; font-size: 11.5px;
+      .hint { position: absolute; left: 12px; bottom: 10px; right: 90px; color: var(--muted); font-size: 11.5px;
         pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .zoom-label { position: absolute; right: 12px; bottom: 10px; color: #5c6455; font-size: 11px; }
+      .zoom-label { position: absolute; right: 12px; bottom: 10px; color: var(--muted); font-size: 11px; }
 
       .node { position: absolute; min-width: 160px; background: var(--node); border: 1px solid var(--line-hi);
-        border-radius: var(--radius); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); }
-      .node.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 8px 24px rgba(0, 0, 0, 0.45); }
+        border-radius: var(--radius); box-shadow: 0 8px 24px var(--shadow-c); }
+      .node.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 8px 24px var(--shadow-c2); }
       .node-head { display: flex; align-items: center; gap: 4px; padding: 5px 6px 5px 10px; cursor: grab;
         border-radius: 7px 7px 0 0; font-weight: 600; font-size: 12.5px;
-        background: linear-gradient(90deg, color-mix(in srgb, var(--cat) 60%, #232721), color-mix(in srgb, var(--cat) 18%, #232721));
-        border-bottom: 1px solid rgba(0, 0, 0, 0.25); }
+        background: linear-gradient(90deg, color-mix(in srgb, var(--cat) 55%, var(--node)), color-mix(in srgb, var(--cat) 16%, var(--node)));
+        border-bottom: 1px solid var(--separator); }
       .node-title { flex: 1; white-space: nowrap; }
-      .icon-btn { background: none; border: 0; color: #fff; opacity: 0.55; cursor: pointer; padding: 0 4px; font-size: 12px; line-height: 1; }
+      .icon-btn { background: none; border: 0; color: var(--text); opacity: 0.55; cursor: pointer; padding: 0 4px; font-size: 12px; line-height: 1; }
       .icon-btn:hover { opacity: 1; }
       .node-body { padding: 5px 0 7px; }
       .row { position: relative; display: flex; align-items: center; gap: 6px; min-height: 22px; padding: 0 12px; }
@@ -80,9 +79,9 @@
       .row label { color: var(--text2); font-size: 12px; white-space: nowrap; }
       .row.param { padding: 2px 10px; gap: 8px; }
       .row.param label { color: var(--muted); }
-      .row .tag { color: #636b5a; font-size: 11px; font-style: italic; margin-left: auto; }
+      .row .tag { color: var(--muted); font-size: 11px; font-style: italic; margin-left: auto; }
       .port { position: absolute; top: 50%; width: 12px; height: 12px; margin-top: -6px; border-radius: 50%;
-        background: var(--pc, #888); border: 2px solid #191b19; cursor: crosshair; z-index: 1; transition: transform 0.1s; }
+        background: var(--pc, #888); border: 2px solid var(--node); cursor: crosshair; z-index: 1; transition: transform 0.1s; }
       .row.in .port { left: -7px; }
       .row.out .port { right: -7px; }
       .port:hover { transform: scale(1.35); }
@@ -103,7 +102,7 @@
       .props { padding: 12px 14px; }
       .props h3 { margin: 0 0 2px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
       .props .desc { color: var(--muted); margin: 4px 0 12px; }
-      .props .chip { font-size: 10.5px; font-weight: 500; padding: 1px 7px; border-radius: 10px; background: color-mix(in srgb, var(--cat) 35%, transparent); color: #fff; }
+      .props .chip { font-size: 10.5px; font-weight: 500; padding: 1px 7px; border-radius: 10px; background: color-mix(in srgb, var(--cat) 35%, transparent); color: var(--text); }
       .props section { border-top: 1px solid var(--line); padding: 10px 0 4px; }
       .props section > .sec-title { font-size: 11.5px; color: var(--muted); margin-bottom: 8px; font-weight: 600; }
       .prop-row { display: grid; grid-template-columns: 90px 1fr; align-items: center; gap: 8px; margin-bottom: 7px; }
@@ -119,10 +118,10 @@
       .legend { display: flex; gap: 12px; flex-wrap: wrap; }
       .legend span { display: flex; align-items: center; gap: 5px; }
       .code-head { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
-      #code { flex: 1; margin: 0; padding: 10px 12px; overflow: auto; background: #151715; color: var(--text2);
+      #code { flex: 1; margin: 0; padding: 10px 12px; overflow: auto; background: var(--code-bg); color: var(--text2);
         font: 11.5px/1.55 var(--mono); white-space: pre; tab-size: 2; }
       #code .code-title { color: var(--accent-hi); }
-      #code .ln { color: #4a5145; user-select: none; }
+      #code .ln { color: var(--placeholder); user-select: none; }
 
       /* ───────── 新增節點選單、提示 ───────── */
       #menu { position: fixed; z-index: 50; width: 270px; max-height: 400px; display: flex; flex-direction: column;
@@ -136,7 +135,7 @@
       .menu-item small { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .menu-item.active { background: var(--raise-hi); }
       #toast { max-width: min(640px, 90vw); text-align: center; position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 20px);
-        opacity: 0; background: var(--raise-hi); color: #fff; padding: 8px 16px; border-radius: var(--radius); border: 1px solid var(--line-hi);
+        opacity: 0; background: var(--raise-hi); color: var(--text); padding: 8px 16px; border-radius: var(--radius); border: 1px solid var(--line-hi);
         transition: 0.2s; pointer-events: none; z-index: 60; }
       #toast.show { opacity: 1; transform: translate(-50%, 0); }
 

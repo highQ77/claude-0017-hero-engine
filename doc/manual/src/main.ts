@@ -12,6 +12,8 @@ import { apiChapters, generateApiIndex, linkApiNames, searchApi } from './api';
 import { mountExamples, stopRunning, type Example } from './example';
 import { generateUIReference } from './reference';
 import './style.css';
+// 淺色／深色與玻璃濃淡：和編輯器共用同一個設定（頁首的「外觀」按鈕）
+import { appearanceButton } from '@engine/editors/shared/appearance';
 
 /** 手冊的兩個分頁：說明文件、API 參考 */
 type Tab = 'guide' | 'api';
@@ -95,6 +97,7 @@ const content = $<HTMLElement>('#content');
 const nav = $<HTMLElement>('#nav');
 const search = $<HTMLInputElement>('#search');
 const results = $<HTMLElement>('#search-results');
+$<HTMLElement>('.topbar').append(appearanceButton());
 
 let current: Chapter | null = null;
 /** 目前顯示的分頁（側邊目錄只列這個分頁的章節） */

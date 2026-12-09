@@ -1395,7 +1395,7 @@ preview.onTick = (info) => {
   st.innerHTML = '';
   if (info.states.size) {
     const label = { running: '執行中', success: '成功', failure: '失敗' }[info.status];
-    const color = { running: '#ffd166', success: '#7bc950', failure: '#ff6b6b' }[info.status];
+    const color = { running: 'var(--yellow)', success: 'var(--green)', failure: 'var(--error)' }[info.status];
     const s = h('span', 'st', label);
     s.style.color = color;
     st.append(s, info.path.join(' › '));
@@ -1522,7 +1522,7 @@ if (channel) {
       const el = $('runStatus');
       el.innerHTML = '';
       const tag = h('span', 'st', '遊戲');
-      tag.style.color = '#ff6b9a';
+      tag.style.color = 'var(--pink)';
       el.append(tag, msg.path.join(' › ') || '—');
       updateLive();
     }

@@ -106,19 +106,19 @@ export class BTPreview {
     spawn.defaultLights(w, { shadows: true });
     spawn.mesh(w, {
       geometry: { box: [HALF * 2, 0.1, HALF * 2] },
-      material: '#262c22',
+      material: '#2a2a2d',
       position: [0, -0.05, 0],
       receiveShadow: true,
       name: '地面',
     });
-    spawn.grid(w, { size: HALF * 2, divisions: HALF * 2, color: '#343c2f', position: [0, 0.01, 0] });
+    spawn.grid(w, { size: HALF * 2, divisions: HALF * 2, color: '#3a3a3e', position: [0, 0.01, 0] });
 
     this.grid = new NavGrid({ min: { x: -HALF, z: -HALF }, max: { x: HALF, z: HALF }, cellSize: 0.5 });
     for (const [x, z, wd, d] of WALLS)
       this.wallEntities.push(
         spawn.mesh(w, {
           geometry: { box: [wd, 1.2, d] },
-          material: '#6a7360',
+          material: '#6e6e73',
           position: [x, 0.6, z],
           castShadow: true,
           receiveShadow: true,

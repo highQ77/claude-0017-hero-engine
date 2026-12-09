@@ -1,0 +1,144 @@
+/*
+ * 「外觀」按鈕與彈出視窗（appearance.ts 載入）：自動／淺色／深色、玻璃的濃淡。
+ * 不依賴編輯器的 theme.css（使用手冊也用），只用 tokens.css 的色票。
+ */
+.ap-button {
+  width: var(--control-h, 28px);
+  height: var(--control-h, 28px);
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  color: var(--text);
+  background: var(--raise);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition:
+    background-color 0.15s var(--ease),
+    border-color 0.15s var(--ease);
+}
+.ap-button:hover {
+  background-color: var(--raise-hi);
+  border-color: var(--line-hi);
+}
+.ap-button[aria-expanded="true"] {
+  background: var(--accent-a15);
+  border-color: var(--accent-a40);
+  color: var(--accent-hi);
+}
+.ap-button:focus-visible,
+.ap-mode:focus-visible {
+  outline: none;
+}
+.ap-button:focus-visible {
+  box-shadow: 0 0 0 3.5px var(--accent-a40);
+}
+.ap-icon {
+  width: 15px;
+  height: 15px;
+  fill: currentColor;
+}
+.ap-pop {
+  position: fixed;
+  z-index: 950;
+  width: 248px;
+  font: 13px / 1.5 var(--font);
+  color: var(--text);
+  padding: 12px 14px 14px;
+  border-radius: 18px;
+  background: var(--glass);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  box-shadow:
+    var(--shadow-lg),
+    0 1px 0 var(--glass-edge) inset;
+  animation: tl-in 0.22s var(--spring);
+}
+.ap-pop.closing {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s var(--ease);
+}
+.ap-title {
+  margin: 0 0 8px 2px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.ap-modes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.ap-mode {
+  font: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  background: none;
+  border: 0;
+  box-shadow: none;
+  color: var(--text2);
+  font-size: 11.5px;
+}
+.ap-mode:hover:not(:disabled) {
+  background: none;
+  color: var(--text);
+}
+.ap-swatch {
+  width: 100%;
+  height: 44px;
+  border-radius: 10px;
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-sm);
+  transition: box-shadow 0.15s var(--ease);
+}
+.ap-swatch.light {
+  background: linear-gradient(180deg, #ffffff 0 34%, #f0f0f3 34%);
+}
+.ap-swatch.dark {
+  background: linear-gradient(180deg, #3a3a3d 0 34%, #1e1e20 34%);
+}
+.ap-swatch.auto {
+  background: linear-gradient(135deg, #f4f4f6 0 50%, #232325 50%);
+}
+.ap-mode[aria-checked="true"] {
+  color: var(--accent-hi);
+  font-weight: 650;
+}
+.ap-mode[aria-checked="true"] .ap-swatch {
+  box-shadow:
+    0 0 0 2px var(--panel),
+    0 0 0 4px var(--accent);
+}
+.ap-mode:focus-visible {
+  box-shadow: none;
+}
+.ap-mode:focus-visible .ap-swatch {
+  box-shadow:
+    0 0 0 2px var(--panel),
+    0 0 0 4px var(--accent-a40);
+}
+.ap-tint {
+  margin-top: 14px;
+}
+.ap-tint-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.ap-tint-row input {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  accent-color: var(--accent);
+}

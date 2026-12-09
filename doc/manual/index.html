@@ -4,17 +4,22 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Hero Engine 使用手冊</title>
+    <!-- 外觀（淺色／深色、玻璃濃淡）：畫出來之前就套用，和編輯器共用設定（src/editors/shared/appearance.ts） -->
+    <script>try{var a=JSON.parse(localStorage.getItem('editor:appearance')||'{}'),r=document.documentElement;if(a.mode==='light'||a.mode==='dark')r.dataset.theme=a.mode;if(typeof a.tint==='number')r.style.setProperty('--glass-tint',String(a.tint))}catch(e){}</script>
     <!-- 載入畫面：style.css 由 main.ts 載入，所以載入畫面的樣式寫在這裡（main.ts 第一次顯示章節後移除） -->
     <style>
+      :root { color-scheme: light dark; }
+      :root[data-theme="light"] { color-scheme: light; }
+      :root[data-theme="dark"] { color-scheme: dark; }
       #boot {
         position: fixed;
         inset: 0;
         z-index: 1000;
         display: grid;
         place-items: center;
-        background: #fbfbf8;
-        color: #555d4e;
-        font: 14px/1.6 system-ui, -apple-system, "PingFang TC", "Noto Sans TC", sans-serif;
+        background: light-dark(#ffffff, #1b1b1d);
+        color: light-dark(#4a4a4f, #c7c7cc);
+        font: 14px/1.6 -apple-system, BlinkMacSystemFont, system-ui, "PingFang TC", "Noto Sans TC", sans-serif;
         transition: opacity 0.25s ease;
       }
       #boot.done {
@@ -32,8 +37,8 @@
         width: 48px;
         height: 48px;
         border-radius: 13px;
-        background: #9acd32;
-        color: #141a07;
+        background: linear-gradient(160deg, #ffb066, #ff9230 55%, #e07a18);
+        color: #ffffff;
         font-weight: 800;
         font-size: 24px;
         animation: boot-pulse 1.2s ease-in-out infinite;
@@ -41,7 +46,7 @@
       #boot .boot-title {
         font-weight: 700;
         font-size: 16px;
-        color: #1f231c;
+        color: light-dark(#1d1d1f, #f5f5f7);
       }
       #boot .boot-bar {
         position: relative;
@@ -49,7 +54,7 @@
         height: 3px;
         border-radius: 2px;
         overflow: hidden;
-        background: #e2e5dc;
+        background: light-dark(#e5e5ea, #38383b);
       }
       #boot .boot-bar::after {
         content: "";
@@ -57,7 +62,7 @@
         inset: 0 auto 0 0;
         width: 40%;
         border-radius: 2px;
-        background: #5f8a12;
+        background: light-dark(#f27a0c, #ff9230);
         animation: boot-slide 1.1s ease-in-out infinite;
       }
       #boot.failed .boot-mark,
@@ -65,7 +70,7 @@
         animation: none;
       }
       #boot.failed .boot-msg {
-        color: #c0392b;
+        color: light-dark(#c4202a, #ff8a85);
       }
       @keyframes boot-pulse {
         50% { transform: scale(0.9); opacity: 0.7; }
@@ -73,13 +78,6 @@
       @keyframes boot-slide {
         from { transform: translateX(-100%); }
         to { transform: translateX(250%); }
-      }
-      @media (prefers-color-scheme: dark) {
-        #boot { background: #101310; color: #b3bba8; }
-        #boot .boot-title { color: #e6eadf; }
-        #boot .boot-bar { background: #262c22; }
-        #boot .boot-bar::after { background: #a8d94a; }
-        #boot.failed .boot-msg { color: #ff7b6b; }
       }
       @media (prefers-reduced-motion: reduce) {
         #boot .boot-mark, #boot .boot-bar::after { animation-duration: 3s; }

@@ -54,11 +54,11 @@
       .asset-thumb { width: 22px; height: 22px; object-fit: cover; border-radius: 4px; background: var(--bg); image-rendering: pixelated; }
       .asset-name { overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; }
       #viewport.drop { box-shadow: inset 0 0 0 3px var(--accent); }
-      .tree-row.prefab .tree-name { color: #8ecae6; }
+      .tree-row.prefab .tree-name { color: var(--info); }
       .tree-row.inner { opacity: 0.75; }
       .tree-row.inner .tree-name { font-style: italic; color: var(--text2); }
-      .tree-row.selected:not(.primary) { background: rgba(154, 205, 50, 0.08); }
-      .comp h3.overridden > span:first-child::after { content: " ●"; color: #8ecae6; }
+      .tree-row.selected:not(.primary) { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+      .comp h3.overridden > span:first-child::after { content: " ●"; color: var(--info); }
       .settings-sub { margin: 10px 0 2px; color: var(--muted); font-size: 11px; font-weight: 650; letter-spacing: 0.06em; }
       .settings-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
       /* 腳本（ScriptList）：每個腳本一塊 */
@@ -74,11 +74,11 @@
       .insp-many-row { font-size: 12.5px; color: var(--text2); padding: 2px 0; }
       #viewport.painting canvas { cursor: crosshair; }
       .tree-row.prefab.selected .tree-name { color: var(--accent-hi); }
-      .doc-name.prefab { color: #8ecae6; border-color: rgba(142, 202, 230, 0.35); }
+      .doc-name.prefab { color: var(--info); border-color: color-mix(in srgb, var(--info) 35%, transparent); }
       #backBtn { font-size: 12px; padding: 3px 10px; }
 
       /* 試玩 */
-      .play-btn.on { background: var(--error); border-color: var(--error); color: #1a0a0a; }
+      .play-btn.on { background: var(--error); border-color: var(--error); color: #fff; }
       body.playing aside, body.playing .bar-row > :not(#playBtn):not(.spacer):not(.brand) { pointer-events: none; opacity: 0.45; }
       body.playing #viewport { box-shadow: inset 0 0 0 2px var(--error); }
       /* 預覽：在畫面區域裡跑真正的遊戲頁面 */
@@ -86,10 +86,10 @@
       #preview[hidden] { display: none; }
       /* ───────── 階層滑鼠提示：畫面上物件的名稱標籤 ───────── */
       .hover-tip { position: absolute; z-index: 25; pointer-events: none; max-width: 280px; padding: 5px 9px;
-        background: rgba(24, 32, 38, 0.92); border: 1px solid #5ec8ff; border-radius: var(--radius-sm);
-        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45); font-size: 12px; line-height: 1.4; }
+        background: var(--glass-strong); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); border: 1px solid var(--teal); border-radius: var(--radius-sm);
+        box-shadow: var(--shadow-md); font-size: 12px; line-height: 1.4; }
       .hover-tip[hidden] { display: none; }
-      .hover-tip b { color: #bfe9ff; font-weight: 650; }
+      .hover-tip b { color: var(--info-text); font-weight: 650; }
       .hover-tip-id { margin-left: 8px; font: 11px var(--mono); color: var(--muted); }
       .hover-tip-detail { color: var(--text2); font-size: 11.5px; margin-top: 1px; }
       /* ───────── 素材預覽小視窗（素材面板雙擊） ───────── */
@@ -112,7 +112,7 @@
       .asset-win-msg { padding: 16px; color: var(--muted); }
       .asset-win-msg.error { color: var(--error); }
       .asset-win-checker { position: absolute; inset: 0; display: grid; place-items: center; padding: 10px;
-        background: repeating-conic-gradient(#262a24 0% 25%, #1f221e 0% 50%) 50% / 16px 16px; }
+        background: repeating-conic-gradient(var(--checker-a) 0% 25%, var(--checker-b) 0% 50%) 50% / 16px 16px; }
       .asset-win-img { max-width: 100%; max-height: 100%; object-fit: contain; image-rendering: auto; }
       .asset-win-center { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; }
       .asset-win-center audio { width: 100%; }
@@ -125,17 +125,17 @@
         background: transparent; color: var(--text2); caret-color: var(--accent-hi); overflow: auto; }
       .asset-win-editor.xml .asset-win-text { color: transparent; }
       .asset-win-editor:not(.xml) .asset-win-hl { display: none; }
-      .asset-win-text::selection { background: var(--accent-a25, rgba(154,205,50,.25)); }
+      .asset-win-text::selection { background: var(--accent-a25, color-mix(in srgb, var(--accent) 25%, transparent)); }
       .asset-win-info.error { color: var(--error); }
       .asset-win-code { margin: 0; padding: 10px 12px; font: 11.5px/1.55 var(--mono); color: var(--text2); white-space: pre; tab-size: 2; }
-      .asset-win-3d { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 40%, #2d322a 0%, #181a18 75%); }
+      .asset-win-3d { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 40%, var(--stage-hi) 0%, var(--stage-lo) 75%); }
       .asset-win-canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
       .asset-win-canvas:active { cursor: grabbing; }
       .asset-win-clip { position: absolute; left: 8px; top: 8px; max-width: calc(100% - 16px); }
       /* XML 上色（和 UI 編輯器一樣） */
-      .hl-c { color: #6a7363; font-style: italic; } .hl-p { color: #78816f; } .hl-t { color: #c3a6ff; } .hl-tu { color: #a8d94a; }
-      .hl-a { color: #f0cf7a; } .hl-bp { color: #ffa65c; } .hl-ev { color: #ff85b8; } .hl-s { color: #7fd6c2; }
-      .hl-b { color: #ffe066; font-weight: 600; } .hl-e { color: #e5a66b; } .hl-x { color: var(--text); } .hl-d { color: #6a7363; }
+      .hl-c { color: var(--syn-comment); font-style: italic; } .hl-p { color: var(--syn-punct); } .hl-t { color: var(--syn-keyword); } .hl-tu { color: var(--syn-type); }
+      .hl-a { color: var(--syn-attr); } .hl-bp { color: var(--syn-prefix); } .hl-ev { color: var(--syn-event); } .hl-s { color: var(--syn-string); }
+      .hl-b { color: var(--syn-number); font-weight: 600; } .hl-e { color: var(--syn-entity); } .hl-x { color: var(--text); } .hl-d { color: var(--syn-comment); }
       .preview-bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--panel2); border-bottom: 1px solid var(--line); }
       .preview-bar .preview-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text2); font-size: 12px; }
       .preview-bar .preview-title b { color: var(--accent); font-weight: 650; }
@@ -147,10 +147,10 @@
       #viewport { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
       #viewport canvas { display: block; }
       #status { position: absolute; left: 12px; bottom: 10px; padding: 4px 10px; border-radius: 999px; font-size: 12px;
-        background: rgba(24,26,24,0.8); border: 1px solid var(--line); color: var(--text2); pointer-events: none; }
+        background: var(--overlay-bg); border: 1px solid var(--line); color: var(--text2); pointer-events: none; }
       #status:empty { display: none; }
       #status.error { color: var(--error); border-color: var(--error); }
-      #status.warn { color: var(--warn); border-color: var(--warn); }
+      #status.warn { color: var(--warn-text); border-color: var(--warn-text); }
 
       /* 屬性 */
       .insp-head { padding: 4px 4px 8px; }
@@ -162,8 +162,8 @@
       .comp-note { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
       .insp-add { width: calc(100% - 8px); margin: 8px 4px; }
       .insp-prefab { display: flex; align-items: center; gap: 6px; margin: 6px 0 2px; padding: 6px 8px; border-radius: var(--radius-sm);
-        background: rgba(142, 202, 230, 0.08); border: 1px solid rgba(142, 202, 230, 0.25); }
-      .insp-prefab-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 12px var(--mono); color: #8ecae6; }
+        background: color-mix(in srgb, var(--info) 8%, transparent); border: 1px solid color-mix(in srgb, var(--info) 25%, transparent); }
+      .insp-prefab-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 12px var(--mono); color: var(--info); }
       .insp-actions { display: flex; justify-content: flex-end; margin-top: 4px; }
       /* AI 大腦：黑板欄位（每個角色的初始值）與巡邏點 */
       .comp .insp-actions { gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
@@ -196,7 +196,7 @@
       .f-num.dragging input { border-color: var(--accent); }
       .f-tag { position: absolute; left: 6px; font: 700 10px var(--mono); pointer-events: none; color: var(--muted); }
       .f-tag + input { padding-left: 18px; }
-      .f-tag.x { color: #ff7b72; } .f-tag.y { color: #9acd32; } .f-tag.z { color: #79b8ff; }
+      .f-tag.x { color: var(--red); } .f-tag.y { color: var(--green); } .f-tag.z { color: var(--blue); }
       .f-color { display: flex; gap: 6px; }
       .f-color input[type="color"] { width: 34px; flex: none; padding: 1px 2px; height: 26px; cursor: pointer; }
       .f-hex { font-family: var(--mono); }
