@@ -1,5 +1,7 @@
 /**
  * 毛玻璃：有 backdropBlur 屬性的元件，後面的 3D 畫面變模糊（元件半透明的底色疊在上面）。
+ * Liquid Glass：refraction 屬性讓邊緣像透鏡一樣折射（邊緣看到的是外面一點的畫面，被擠進來、彎曲），
+ * 可以單獨用（backdropBlur 不寫：幾乎透明，只有低解析度的輕微模糊）。
  * 每次繪製前找出這些元件的範圍，交給 RenderPlugin.setBackdropBlur（UIPlugin 呼叫）。
  */
 import type { RenderPlugin, ScreenHole } from '../render/RenderPlugin';
@@ -69,13 +71,23 @@ export function collectBackdropBlur(ui: UI2D): { regions: ScreenHole[]; blur: nu
   let blur = 0;
   walkVisible(ui, (el, o, clip, order) => {
     const amount = num(el.attrs.backdropBlur, 0);
-    if (amount <= 0) return;
+    const refraction = Math.max(0, num(el.attrs.refraction, 0));
+    if (amount <= 0 && refraction <= 0) return;
     const vr = visualRect(el);
     const rect = { x: vr.x, y: vr.y, width: vr.width, height: vr.height };
     const v = clip ? intersect(rect, clip) : rect;
     if (v.width <= 0 || v.height <= 0) return;
     const clipped = v.width < rect.width || v.height < rect.height;
-    regions.push({ ...v, radius: clipped ? 0 : num(el.attrs.radius, 0) * vr.scale, strength: o, order });
+    regions.push({
+      ...v,
+      radius: clipped ? 0 : num(el.attrs.radius, 0) * vr.scale,
+      strength: o,
+      order,
+      // 這個元件自己的模糊（很小時看得到清楚的畫面）
+      blur: Math.max(0, amount),
+      // 被列表裁切時邊緣不是元件真正的邊緣：不折射
+      ...(refraction > 0 && !clipped ? { refraction: refraction * vr.scale } : {}),
+    });
     blur = Math.max(blur, amount);
   });
   return { regions, blur };
@@ -109,6 +121,8 @@ export class BackdropBlurSync {
       radius: (r.radius ?? 0) * sx,
       strength: r.strength,
       order: r.order,
+      blur: (r.blur ?? blur) * sx,
+      ...(r.refraction ? { refraction: r.refraction * sx } : {}),
     }));
     const key = `${blur}|${JSON.stringify(scaled)}`;
     if (key === this.key) return;

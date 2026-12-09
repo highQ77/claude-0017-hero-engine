@@ -98,6 +98,8 @@ export const ATTR_DOCS: Record<string, string> = {
   background: '背景顏色；兩個顏色用逗號隔開是漸層（進度條）',
   radius: '圓角半徑',
   backdropBlur: '毛玻璃：後面的 3D 畫面模糊的半徑（像素，例如 20）；搭配半透明的 background',
+  refraction: 'Liquid Glass：邊緣像透鏡一樣折射，邊緣最多偏移幾個像素（例如 16）；可以不寫 backdropBlur（幾乎透明）',
+  specular: 'Liquid Glass：邊緣的高光（0～1，例如 0.6）；左上最亮',
   layer: '分層繪製（true）：元件畫在自己的貼圖上，移動、縮放、淡入淡出不用重畫（拖曳的視窗、動畫的面板）',
   html: '網頁（UIWeb）直接顯示的一段 HTML（和 src 擇一；寫在屬性裡要跳脫 &lt; &gt; &quot;）',
   border: '邊框："寬度 顏色"，例如 "1 #fff"',

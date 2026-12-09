@@ -51,7 +51,8 @@ export interface ScreenFader {
 function withBackdrop(ui: UI2D, regions: Rect[]): Rect[] {
   const { regions: glass, blur } = collectBackdropBlur(ui);
   if (!glass.length) return regions;
-  const pad = blur * 2 + 2;
+  // 折射會取到範圍外面一點的畫面
+  const pad = blur * 2 + 2 + Math.max(0, ...glass.map((g) => g.refraction ?? 0));
   const hit = (a: Rect, b: Rect) =>
     a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
   return regions.map((r) => {

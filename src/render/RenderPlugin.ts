@@ -39,7 +39,9 @@ import { renderCodecs } from './sceneCodecs';
 import { Camera, Light, MeshRenderer } from './components';
 import { OrbitController, autoOrbitControl, type OrbitControlData } from './OrbitControls';
 import { RenderKey } from './keys';
+import { refractionBand } from './refraction';
 export { RenderKey } from './keys';
+export { refractionBand, refractionOffset } from './refraction';
 
 const _size = new THREE.Vector2();
 const _quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -81,7 +83,7 @@ function compositeOverlay(
   shown: ShaderNode,
   ui: THREE.Texture,
   holes?: ScreenHoleUniforms,
-  glass?: { regions: ScreenHoleUniforms; blurred: ShaderNode },
+  glass?: { regions: ScreenHoleUniforms; blurred: ShaderNode; sharp?: ShaderNode },
 ): ShaderNode {
   const { sRGBTransferOETF, mix } = tsl;
   const u = textureNode(ui, screenUV);
@@ -89,7 +91,15 @@ function compositeOverlay(
   const inv = u.a.oneMinus();
   // 毛玻璃（setBackdropBlur）：這些範圍裡，介面後面的 3D 畫面改用模糊過的；介面半透明的底色疊在上面
   const g = glass ? regionMask(glass.regions) : null;
-  if (glass && g) shown = mix(shown, glass.blurred, g.x);
+  if (glass && g) {
+    // 模糊很少的範圍（Liquid Glass）：用清楚的畫面（折射過的位置），模糊越多越接近模糊的畫面
+    let behind = glass.blurred;
+    if (glass.sharp) {
+      const frost = clamp(topRegionOptics(glass.regions).w.div(CLEAR_BLUR), 0, 1);
+      behind = mix(glass.sharp, glass.blurred, frost);
+    }
+    shown = mix(shown, behind, g.x);
+  }
   // 畫面上的洞（setScreenHoles）：3D 畫面在洞裡變透明（預乘 alpha：顏色和 alpha 一起乘），露出畫布下面的網頁元素；
   // 介面照常疊在上面（介面自己在洞的範圍裡清掉了它下面的東西，之後畫的元件仍會蓋住網頁）。
   // 毛玻璃蓋在網頁上：網頁有代表顏色（fill）時不挖洞，顯示引擎模糊的畫面（網頁用代表顏色代替，和旁邊的毛玻璃連續、沒有接縫）；
@@ -106,6 +116,12 @@ function compositeOverlay(
 
 /** 毛玻璃範圍的上限（setBackdropBlur） */
 export const MAX_BACKDROP_BLUR = 16;
+
+/**
+ * 自己的模糊半徑小於這個值（CSS 像素）的毛玻璃看得到清楚的畫面（Liquid Glass 幾乎透明）：
+ * 0 是清楚的、這個值以上是模糊的，中間混合（模糊的畫面是低解析度做的，很小的模糊也會糊掉，所以另外取清楚的）
+ */
+const CLEAR_BLUR = 4;
 
 /** 毛玻璃：模糊核的 sigma（固定；模糊的程度用取樣間距調整，不用重建著色器） */
 const GLASS_SIGMA = 4;
@@ -206,6 +222,16 @@ export interface ScreenHole {
    * 毛玻璃模糊下面的圖層時用這個顏色代替網頁，網頁旁邊的毛玻璃才會帶到它的顏色（沒有時當成透明）
    */
   fill?: string;
+  /**
+   * 毛玻璃才用：Liquid Glass 邊緣的折射（CSS 像素，邊緣最多偏移多少；0 或沒有：不折射）。
+   * 邊緣附近像透鏡一樣，看到的是範圍外面一點的畫面被擠進來（見 refractedUV）
+   */
+  refraction?: number;
+  /**
+   * 毛玻璃才用：這個範圍自己的模糊半徑（CSS 像素；沒有時是 setBackdropBlur 的 blur）。
+   * 小於 CLEAR_BLUR 的範圍看得到清楚的畫面（沒有分層繪製時，見 setBackdropBlur）
+   */
+  blur?: number;
 }
 
 /** 洞的著色器參數（節點）與它們的數值（每幀改數值，不用重建著色器） */
@@ -230,6 +256,10 @@ interface ScreenHoleUniforms {
   fills: ShaderNode;
   /** fills 的數值 */
   fillValues: THREE.Vector4[];
+  /** 每個範圍的折射（毛玻璃用）：x 邊緣的偏移、y 折射帶的寬度、z 算法線用的圓角、w 自己的模糊半徑（CSS 像素） */
+  optics: ShaderNode;
+  /** optics 的數值 */
+  opticsValues: THREE.Vector4[];
 }
 
 /** 建立洞的著色器參數 */
@@ -238,8 +268,11 @@ function createHoleUniforms(max: number): ScreenHoleUniforms {
   const paramValues = Array.from({ length: max }, () => new THREE.Vector4());
   const sizeValue = new THREE.Vector2(1, 1);
   const fillValues = Array.from({ length: max }, () => new THREE.Vector4());
+  const opticsValues = Array.from({ length: max }, () => new THREE.Vector4());
   const count = uniform(0, 'int');
   return {
+    optics: uniformArray(opticsValues, 'vec4') as unknown as ShaderNode,
+    opticsValues,
     fills: uniformArray(fillValues, 'vec4') as unknown as ShaderNode,
     fillValues,
     rects: uniformArray(rectValues, 'vec4') as unknown as ShaderNode,
@@ -321,6 +354,59 @@ function topRegionW(h: ScreenHoleUniforms): ShaderNode {
       top.assign(select(hit as ShaderNode, k.z, top));
     });
     return w;
+  })() as ShaderNode;
+}
+
+/** 蓋住這個像素、最晚畫的那個範圍的 optics（沒有時全是 0） */
+function topRegionOptics(h: ScreenHoleUniforms): ShaderNode {
+  return Fn(() => {
+    const p = screenUV.mul(h.size);
+    const top = float(-1).toVar();
+    const out = vec4(0, 0, 0, 0).toVar();
+    Loop(h.count, ({ i }: { i: ShaderNode }) => {
+      const r = h.rects.element(i) as ShaderNode;
+      const k = h.params.element(i) as ShaderNode;
+      const q = abs(p.sub(r.xy)).sub(r.zw).add(k.x);
+      const d = length(max(q, 0))
+        .add(min(max(q.x, q.y), 0))
+        .sub(k.x);
+      const hit = d.lessThan(0.5).and(k.z.greaterThan(top));
+      out.assign(select(hit as ShaderNode, h.optics.element(i) as ShaderNode, out));
+      top.assign(select(hit as ShaderNode, k.z, top));
+    });
+    return out;
+  })() as ShaderNode;
+}
+
+/**
+ * 毛玻璃取樣的位置（螢幕座標 0～1）：在有折射的範圍裡（optics.x > 0），靠近邊緣的像素往外偏移（沿著邊緣的法線），
+ * 看到的是範圍外面一點的畫面被擠進來，像透鏡的邊緣（Liquid Glass）。蓋住這個像素、最晚畫的範圍決定怎麼折射
+ */
+function refractedUV(h: ScreenHoleUniforms): ShaderNode {
+  const { max: vmax, normalize, sign, sqrt } = tsl;
+  return Fn(() => {
+    const p = screenUV.mul(h.size);
+    const top = float(-1).toVar();
+    const offset = vec2(0, 0).toVar();
+    Loop(h.count, ({ i }: { i: ShaderNode }) => {
+      const r = h.rects.element(i) as ShaderNode;
+      const k = h.params.element(i) as ShaderNode;
+      const o = h.optics.element(i) as ShaderNode;
+      const rel = p.sub(r.xy);
+      const q = abs(rel).sub(r.zw).add(k.x);
+      const d = length(max(q, 0))
+        .add(min(max(q.x, q.y), 0))
+        .sub(k.x);
+      // 法線：用比較大的圓角算（折射帶裡連續），朝外
+      const qn = vmax(abs(rel).sub(r.zw).add(o.z), vec2(1e-3, 1e-3));
+      const n = normalize(qn).mul(sign(rel));
+      const t = clamp(float(1).add(d.div(max(o.y, 1e-3))), 0, 1);
+      const amount = o.x.mul(float(1).sub(sqrt(float(1).sub(t.mul(t))))).mul(k.y);
+      const hit = d.lessThan(0.5).and(k.z.greaterThan(top));
+      offset.assign(select(hit as ShaderNode, n.mul(amount), offset));
+      top.assign(select(hit as ShaderNode, k.z, top));
+    });
+    return clamp(p.add(offset).div(h.size), 0, 1);
   })() as ShaderNode;
 }
 
@@ -567,6 +653,8 @@ export class RenderPlugin implements Plugin {
   private readonly glassSpread = uniform(1);
   /** 目前有沒有毛玻璃（沒有時不做模糊，不花時間） */
   private glassActive = false;
+  /** 有沒有幾乎不模糊的毛玻璃（Liquid Glass：要另外取清楚的畫面） */
+  private glassClear = false;
   /**
    * 每秒最多畫幾幀（0：不限制，跟著螢幕更新）。畫面變化很慢時（例如閒置時只有桌布在慢慢流動）調低可以省電；
    * 遊戲暫停時補畫（draw()）不受影響
@@ -1233,11 +1321,14 @@ export class RenderPlugin implements Plugin {
    * 設定毛玻璃的範圍：介面（疊加圖層）合成時，這些範圍裡介面後面的 3D 畫面變模糊（介面半透明的底色疊在上面）。
    * 2D 介面元件的 backdropBlur 屬性用它；最多 MAX_BACKDROP_BLUR 個，多的忽略。下一次繪製時生效。
    * 模糊 3D 畫面（介面分層繪製時，連下面的介面圖層一起，見 setBackdropLayers）；有後製時模糊的是後製之後的畫面。
-   * @param regions 範圍（CSS 像素，畫布左上角為原點；radius 圓角、strength 0～1 模糊的程度）；空陣列表示關閉
+   * 範圍有 refraction 時邊緣像透鏡一樣折射（Liquid Glass，見 refractedUV）；範圍自己的 blur 很小（小於 CLEAR_BLUR）時
+   * 看得到清楚的 3D 畫面（介面分層繪製時仍然用低解析度累積的畫面：下面的圖層要看得到）。
+   * @param regions 範圍（CSS 像素，畫布左上角為原點；radius 圓角、strength 0～1 模糊的程度、refraction 邊緣折射的偏移）；空陣列表示關閉
    * @param blur 模糊半徑（CSS 像素，預設 20）
    */
   setBackdropBlur(regions: readonly ScreenHole[], blur = 20): void {
     const n = Math.min(regions.length, MAX_BACKDROP_BLUR);
+    let clear = false;
     for (let i = 0; i < n; i++) {
       const h = regions[i];
       const hw = Math.max(0, h.width) / 2;
@@ -1249,8 +1340,14 @@ export class RenderPlugin implements Plugin {
         h.order ?? 0,
         0,
       );
+      const refraction = Math.max(0, h.refraction ?? 0);
+      const { band, normalRadius } = refractionBand(refraction, hw, hh, h.radius ?? 0);
+      const own = Math.max(0, h.blur ?? blur);
+      this.glass.opticsValues[i].set(band > 0 ? refraction : 0, band, normalRadius, own);
+      if (own < CLEAR_BLUR) clear = true;
     }
     this.glass.countValue.value = n;
+    this.glassClear = clear;
     this.updateBackdrop();
     // 模糊在低解析度做：取樣間距換算成那個解析度的像素
     (this.glassSpread as unknown as { value: number }).value = Math.max(
@@ -1326,6 +1423,11 @@ export class RenderPlugin implements Plugin {
   /** 著色器的結構（固定）；"" 表示沒有分層，只模糊 3D 畫面 */
   private get backdropKey(): string {
     return this.backdropLayers.length && this.glassActive ? 'stages' : '';
+  }
+
+  /** 要不要另外取清楚的畫面（有幾乎不模糊的毛玻璃、沒有分層繪製時） */
+  private get clearGlass(): boolean {
+    return this.glassActive && this.glassClear && !this.backdropKey;
   }
 
   /**
@@ -1449,32 +1551,50 @@ export class RenderPlugin implements Plugin {
     let o = this.overlayFrame;
     if (!o) {
       const target = new THREE.RenderTarget(size.x, size.y, { type: THREE.HalfFloatType, depthBuffer: false });
-      o = this.overlayFrame = { target, compositor: this.makeCompositor(target, false, '') };
+      o = this.overlayFrame = { target, compositor: this.makeCompositor(target, false, '', false) };
     }
     // 毛玻璃開關改變：換一個合成方式（key 不同，後製會重建；沒有毛玻璃時不做模糊）
-    const want = this.compositorKey(o.target, this.glassActive, this.backdropKey);
-    if (o.compositor.key !== want) o.compositor = this.makeCompositor(o.target, this.glassActive, this.backdropKey);
+    const clear = this.clearGlass;
+    const want = this.compositorKey(o.target, this.glassActive, this.backdropKey, clear);
+    if (o.compositor.key !== want)
+      o.compositor = this.makeCompositor(o.target, this.glassActive, this.backdropKey, clear);
     if (o.target.width !== size.x || o.target.height !== size.y) o.target.setSize(size.x, size.y);
     this.drawOverlaysInto(o.target);
     return o.compositor;
   }
 
   /** 後製最後一步疊介面的方式（glass：加上毛玻璃，要多模糊一次畫面） */
-  private makeCompositor(target: THREE.RenderTarget, glass: boolean, backdrop: string): OverlayCompositor {
+  private makeCompositor(
+    target: THREE.RenderTarget,
+    glass: boolean,
+    backdrop: string,
+    clear: boolean,
+  ): OverlayCompositor {
     return {
-      key: this.compositorKey(target, glass, backdrop),
+      key: this.compositorKey(target, glass, backdrop, clear),
       composite: (color: ShaderNode) =>
         compositeOverlay(
           color,
           target.texture,
           this.holes,
-          glass ? { regions: this.glass, blurred: this.backdropNode(color, true, backdrop) } : undefined,
+          glass
+            ? {
+                regions: this.glass,
+                blurred: this.backdropNode(color, true, backdrop),
+                // 清楚的畫面：後製的輸出先轉成貼圖，才能從折射過的位置取樣
+                sharp: clear
+                  ? ((rtt(color) as unknown as { sample(uv: ShaderNode): ShaderNode }).sample(
+                      refractedUV(this.glass),
+                    ) as ShaderNode)
+                  : undefined,
+              }
+            : undefined,
         ),
     };
   }
 
-  private compositorKey(target: THREE.RenderTarget, glass: boolean, backdrop: string): string {
-    return `ui${target.texture.id}${glass ? 'g' : ''}${glass && backdrop ? `|${backdrop}` : ''}`;
+  private compositorKey(target: THREE.RenderTarget, glass: boolean, backdrop: string, clear: boolean): string {
+    return `ui${target.texture.id}${glass ? 'g' : ''}${glass && backdrop ? `|${backdrop}` : ''}${clear ? '|clear' : ''}`;
   }
 
   /** 把畫面模糊（毛玻璃用）：低解析度的高斯模糊，用螢幕座標取樣 */
@@ -1494,7 +1614,8 @@ export class RenderPlugin implements Plugin {
       getTextureNode(): ShaderNode;
       updateBeforeType: string;
     };
-    return { node: blur, sample: blur.getTextureNode().sample(screenUV) as ShaderNode };
+    // 從折射過的位置取樣（沒有折射的範圍就是這個像素自己的位置）
+    return { node: blur, sample: blur.getTextureNode().sample(refractedUV(this.glass)) as ShaderNode };
   }
 
   /** 有沒有要畫的額外畫面（CameraViewport） */
@@ -1554,7 +1675,8 @@ export class RenderPlugin implements Plugin {
     const toneMapping = renderer.toneMapping;
     const glass = this.glassActive;
     const backdrop = glass ? this.backdropKey : '';
-    const key = `${encoded ? 'encoded' : toneMapping}${glass ? '|glass' : ''}${backdrop ? `|${backdrop}` : ''}`;
+    const clear = this.clearGlass;
+    const key = `${encoded ? 'encoded' : toneMapping}${glass ? '|glass' : ''}${backdrop ? `|${backdrop}` : ''}${clear ? '|clear' : ''}`;
     let quad = f.quads.get(key);
     if (!quad) {
       const { renderOutput } = tsl;
@@ -1568,11 +1690,13 @@ export class RenderPlugin implements Plugin {
         const blurred = glass
           ? toShown(this.backdropNode(textureNode(frame.texture, screenUV), false, backdrop))
           : null;
+        // 幾乎不模糊的毛玻璃（Liquid Glass）：從折射過的位置取清楚的畫面
+        const sharp = clear ? toShown(textureNode(frame.texture, refractedUV(this.glass))) : undefined;
         return compositeOverlay(
           shown,
           f.ui.texture,
           this.holes,
-          blurred ? { regions: this.glass, blurred } : undefined,
+          blurred ? { regions: this.glass, blurred, sharp } : undefined,
         );
       })();
       quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);

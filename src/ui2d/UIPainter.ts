@@ -12,6 +12,7 @@ import {
   UISlider,
 } from './elements';
 import { fontString } from './text';
+import { refractionBand, refractionOffset } from '../render/refraction';
 import { bool, isVisibleColor, num, roundRectPath, type Context2D } from './draw';
 import { UIToggle } from './widgets';
 import { createLogger } from '../core/Logger';
@@ -253,8 +254,8 @@ export class UIPainter {
         }
       }
 
-      if (this.canvasBackdrop && a.backdropBlur !== undefined)
-        this.paintBackdrop(ctx, x, y, w, h, radius, num(a.backdropBlur, 0));
+      if (this.canvasBackdrop && (a.backdropBlur !== undefined || a.refraction !== undefined))
+        this.paintBackdrop(ctx, x, y, w, h, radius, num(a.backdropBlur, 0), num(a.refraction, 0));
       if (isVisibleColor(background)) {
         const shadow = state.gpuShadow && el === this.plainRoot ? null : parseShadow(a.shadow);
         if (shadow) {
@@ -283,6 +284,7 @@ export class UIPainter {
           ctx.stroke();
         }
       }
+      if (a.specular !== undefined) this.paintSpecular(ctx, x, y, w, h, radius, num(a.specular, 0));
 
       // 元件自己的內容（還沒排版、大小為 0 時不畫：有些圖形會算出負的半徑）
       if (w > 0 && h > 0) {
@@ -356,7 +358,11 @@ export class UIPainter {
    * 毛玻璃（畫布版）：把元件範圍下面已經畫好的畫面模糊後畫回去（裁成圓角），再畫半透明的底色。
    * 支援 ctx.filter 時用 blur()；不支援（舊的 Safari）時先縮小再放大，效果接近
    */
-  private paintBackdrop(
+  /**
+   * Liquid Glass 邊緣的高光（specular 屬性，0～1）：沿著圓角邊緣一圈亮邊，迎光的左上最亮、右下次亮、中間幾乎看不到，
+   * 一條清楚的細線加上一條比較淡、比較寬的光暈，看起來像玻璃的厚度在反光
+   */
+  private paintSpecular(
     ctx: Context2D,
     x: number,
     y: number,
@@ -365,11 +371,49 @@ export class UIPainter {
     radius: number,
     amount: number,
   ): void {
-    if (amount <= 0 || w <= 0 || h <= 0) return;
+    const s = Math.min(1, Math.max(0, amount));
+    if (s <= 0 || w <= 2 || h <= 2) return;
+    const white = (k: number) => `rgba(255,255,255,${Math.round(s * k * 1000) / 1000})`;
+    const g = ctx.createLinearGradient(x, y, x + w, y + h);
+    g.addColorStop(0, white(1));
+    g.addColorStop(0.28, white(0.22));
+    g.addColorStop(0.5, white(0.06));
+    g.addColorStop(0.75, white(0.2));
+    g.addColorStop(1, white(0.65));
+    ctx.save();
+    ctx.strokeStyle = g;
+    // 寬而淡的光暈
+    ctx.globalAlpha *= 0.35;
+    ctx.lineWidth = 3;
+    roundRectPath(ctx, x + 1.5, y + 1.5, w - 3, h - 3, Math.max(0, radius - 1.5));
+    ctx.stroke();
+    ctx.restore();
+    ctx.save();
+    ctx.strokeStyle = g;
+    // 清楚的細線
+    ctx.lineWidth = 1;
+    roundRectPath(ctx, x + 0.5, y + 0.5, w - 1, h - 1, Math.max(0, radius - 0.5));
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private paintBackdrop(
+    ctx: Context2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    radius: number,
+    amount: number,
+    refraction = 0,
+  ): void {
+    const refr = Math.max(0, refraction);
+    if ((amount <= 0 && refr <= 0) || w <= 0 || h <= 0) return;
     const m = ctx.getTransform();
     const k = Math.abs(m.a) || 1;
-    const blur = amount * k;
-    const pad = Math.ceil(blur * 2);
+    const blur = Math.max(0, amount) * k;
+    // 折射會取到範圍外面一點的畫面：多留折射的距離
+    const pad = Math.ceil(blur * 2 + refr * k);
     const cw = ctx.canvas.width;
     const ch = ctx.canvas.height;
     const sx = Math.max(0, Math.floor(m.a * x + m.e) - pad);
@@ -395,7 +439,11 @@ export class UIPainter {
     g.imageSmoothingQuality = 'high';
     const tw = sw;
     const th = sh;
-    if (typeof (g as { filter?: unknown }).filter === 'string') {
+    if (blur <= 0) {
+      // 只有折射：不模糊，直接複製
+      g.clearRect(0, 0, sw, sh);
+      g.drawImage(ctx.canvas as CanvasImageSource, sx, sy, sw, sh, 0, 0, sw, sh);
+    } else if (typeof (g as { filter?: unknown }).filter === 'string') {
       g.clearRect(0, 0, sw, sh);
       (g as { filter: string }).filter = `blur(${blur}px)`;
       g.drawImage(ctx.canvas as CanvasImageSource, sx, sy, sw, sh, 0, 0, sw, sh);
@@ -440,13 +488,42 @@ export class UIPainter {
       }
     }
     g.restore();
-    ctx.save();
-    roundRectPath(ctx, x, y, w, h, radius);
-    ctx.clip();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(t as CanvasImageSource, 0, 0, tw, th, sx, sy, sw, sh);
-    ctx.restore();
+    const { band } = refractionBand(refr, w / 2, h / 2, radius);
+    if (band <= 0) {
+      ctx.save();
+      roundRectPath(ctx, x, y, w, h, radius);
+      ctx.clip();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(t as CanvasImageSource, 0, 0, tw, th, sx, sy, sw, sh);
+      ctx.restore();
+      return;
+    }
+    // Liquid Glass 的折射（和繪製外掛的著色器一樣的偏移）：從邊緣往內一圈一圈畫，每一圈以中心放大取樣的範圍，
+    // 那一圈的位置剛好往外偏移 refractionOffset；裡面的圈蓋在外面的圈上，最後中間不偏移
+    const cx = m.a * (x + w / 2) + m.e;
+    const cy = m.d * (y + h / 2) + m.f;
+    const draw = (inset: number, fx: number, fy: number) => {
+      ctx.save();
+      roundRectPath(ctx, x + inset, y + inset, w - inset * 2, h - inset * 2, Math.max(0, radius - inset));
+      ctx.clip();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.imageSmoothingEnabled = true;
+      // 目的地 [sx, sx+sw] 對應的來源：以中心 (cx, cy) 放大 fx、fy 倍
+      const srcX = cx + (sx - cx) * fx - sx;
+      const srcY = cy + (sy - cy) * fy - sy;
+      ctx.drawImage(t as CanvasImageSource, srcX, srcY, sw * fx, sh * fy, sx, sy, sw, sh);
+      ctx.restore();
+    };
+    // 圈數：每圈約 1.5 個裝置像素（太少會看得到一階一階），最多 32 圈
+    const RINGS = Math.min(32, Math.max(8, Math.ceil((band * k) / 1.5)));
+    for (let j = 0; j < RINGS; j++) {
+      const inset = (band * j) / RINGS;
+      const mid = (band * (j + 0.5)) / RINGS;
+      const off = refractionOffset(mid, refr, band);
+      draw(inset, 1 + off / Math.max(1, w / 2 - mid), 1 + off / Math.max(1, h / 2 - mid));
+    }
+    draw(band, 1, 1);
   }
 
   private paintBackgroundImage(

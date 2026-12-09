@@ -276,8 +276,8 @@ const PAINT_ONLY_ATTRS = new Set([
   'hoverBackground',
   'pressedBackground',
 ]);
-/** 不影響排版、也不用重畫的屬性（用到時才讀：浮動說明；毛玻璃每幀讀） */
-const NO_REPAINT_ATTRS = new Set(['tooltip', 'tooltipTitle', 'backdropBlur']);
+/** 不影響排版、也不用重畫的屬性（用到時才讀：浮動說明；毛玻璃、折射每幀讀） */
+const NO_REPAINT_ATTRS = new Set(['tooltip', 'tooltipTitle', 'backdropBlur', 'refraction']);
 /**
  * 只影響自己的尺寸與位置的屬性：改了只要更新自己的排版設定，不用整份重新套用
  * （例如拖曳縮放視窗，每一步都會改 width、height）

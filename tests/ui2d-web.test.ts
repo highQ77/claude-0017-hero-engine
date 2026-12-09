@@ -3,6 +3,7 @@ import type { RenderPlugin, ScreenHole } from '../src/render/RenderPlugin';
 import { UI2D, UIWeb, type UIWindow, measure, type UIElement } from '../src/ui2d';
 import { UIWebLayer } from '../src/ui2d/web2d';
 import { collectBackdropBlur } from '../src/ui2d/glass';
+import { refractionBand, refractionOffset } from '../src/render/refraction';
 
 // Node 沒有網頁：最小的假元素、假畫布
 class FakeElement {
@@ -200,5 +201,40 @@ describe('毛玻璃（backdropBlur）', () => {
     layer.update();
     const glass = collectBackdropBlur(ui).regions[0];
     expect(glass.order!).toBeGreaterThan(holes.at(-1)![0].order!);
+  });
+});
+
+describe('Liquid Glass（refraction）', () => {
+  test('只有 refraction 也算毛玻璃（自己的模糊是 0）；每個範圍帶自己的模糊與折射；被列表裁切的不折射', async () => {
+    const { ui } = await setup(`<UI padding="10" gap="10">
+      <UILayout width="200" height="100" radius="30" refraction="16"/>
+      <UILayout width="100" height="50" refraction="12" backdropBlur="8"/>
+      <UIScrollView width="300" height="40"><UILayout width="300" height="200" refraction="10"/></UIScrollView>
+      <UILayout width="100" height="50" refraction="0"/>
+    </UI>`);
+    const { regions, blur } = collectBackdropBlur(ui);
+    expect(regions).toHaveLength(3);
+    expect(blur).toBe(8);
+    expect(regions[0]).toMatchObject({ radius: 30, refraction: 16, blur: 0 });
+    expect(regions[1]).toMatchObject({ refraction: 12, blur: 8 });
+    expect(regions[2].refraction).toBeUndefined();
+  });
+
+  test('折射帶是偏移的 2.5 倍（不超過半寬、半高）；算法線的圓角至少和折射帶一樣大', () => {
+    expect(refractionBand(16, 100, 50, 30)).toEqual({ band: 40, normalRadius: 40 });
+    expect(refractionBand(16, 100, 20, 8)).toEqual({ band: 20, normalRadius: 20 });
+    expect(refractionBand(4, 100, 50, 30)).toEqual({ band: 10, normalRadius: 30 });
+    expect(refractionBand(0, 100, 50, 30).band).toBe(0);
+  });
+
+  test('偏移：折射帶內緣是 0、往邊緣越來越大（越靠近越快）、邊緣是 refraction', () => {
+    const at = (inside: number) => refractionOffset(inside, 16, 40);
+    expect(at(40)).toBe(0);
+    expect(at(60)).toBe(0);
+    expect(at(0)).toBeCloseTo(16);
+    expect(at(10)).toBeGreaterThan(at(20));
+    // 越靠近邊緣彎得越厲害：外面一半的變化比裡面一半大
+    expect(at(0) - at(20)).toBeGreaterThan(at(20) - at(40));
+    expect(refractionOffset(5, 0, 40)).toBe(0);
   });
 });

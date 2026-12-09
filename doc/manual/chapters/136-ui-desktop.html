@@ -46,6 +46,75 @@
   <li>想全部關掉（例如「減少透明效果」的設定）：把每個元件的 <code>backdropBlur</code> 設成 <code>0</code>，引擎會停掉模糊的計算。</li>
 </ul>
 
+<h2>Liquid Glass：refraction、specular</h2>
+<p>macOS 27 的 Liquid Glass 和毛玻璃不一樣：玻璃幾乎是透明的，<b>邊緣像透鏡一樣折射</b>（看到的是外面一點的畫面被擠進來、彎曲），邊緣還有一圈高光。兩個屬性：</p>
+<table>
+  <tr><th>屬性</th><th>說明</th></tr>
+  <tr><td><code>refraction</code></td><td>邊緣折射的強度：邊緣最多偏移幾個像素（例如 <code>16</code>）。折射帶是邊緣往內大約 2.5 倍的寬度，越靠近邊緣彎得越厲害。可以不寫 <code>backdropBlur</code>：只有很輕微的模糊，後面的畫面看得很清楚</td></tr>
+  <tr><td><code>specular</code></td><td>邊緣的高光（0～1，例如 <code>0.6</code>）：左上最亮、右下次亮，像玻璃的厚度在反光</td></tr>
+</table>
+<script type="text/plain" class="example" data-lang="xml" data-title="Liquid Glass" data-height="300">
+<UI background="#0d1b3e">
+  <UILayout position="absolute" left="-40" top="120" width="520" height="260" radius="130" background="#ff9230"/>
+  <UILayout position="absolute" left="200" top="-60" width="260" height="200" radius="100" background="#ffcc4d"/>
+  <UILayout position="absolute" left="40" top="30" width="120" height="120" radius="60" background="#5e5ce6"/>
+  <UILayout layer="true" position="absolute" left="30" top="40" width="170" height="170" radius="34"
+            refraction="18" specular="0.7" background="rgba(20,24,40,0.12)" padding="16" gap="2">
+    <UILabel color="#ffffffb3" fontWeight="bold" fontSize="12">DECEMBER</UILabel>
+    <UILabel color="#ffffff" fontWeight="bold" fontSize="40">9</UILabel>
+  </UILayout>
+  <UILayout layer="true" position="absolute" left="220" top="40" width="170" height="170" radius="34"
+            refraction="18" specular="0.7" backdropBlur="6" background="rgba(255,255,255,0.08)" padding="16" gap="2">
+    <UILabel color="#ffffffcc" fontWeight="bold" fontSize="13">Wenshan</UILabel>
+    <UILabel color="#ffffff" fontSize="40">21°</UILabel>
+  </UILayout>
+</UI>
+</script>
+<p>疊在 3D 畫面上也一樣（拖曳畫面轉動攝影機，看邊緣的折射）：</p>
+<script type="text/plain" class="example" data-lang="ts" data-title="3D 畫面上的 Liquid Glass" data-height="320">
+import { define } from '@engine/ecs';
+import { Transform, math } from '@engine/scene';
+import { spawn } from '@engine/render';
+import { ecs, engine, ui, world } from './engine';
+
+const Spin = define.component('Spin', () => ({ speed: 1 }));
+ecs.each('spin', [Transform, Spin], (_e, t, s, time) => math.rotate(t, [0, s.speed * time.delta, 0]));
+
+spawn.camera(world, { position: [0, 0, 6], target: [0, 0, 0], fov: 50 });
+spawn.defaultLights(world);
+// 鮮豔的物件排滿畫面（玻璃後面要有東西，才看得出邊緣的折射）
+const colors = ['#ff9230', '#ffcc4d', '#5e5ce6', '#ff5c8a', '#30d158', '#64d2ff'];
+colors.forEach((color, i) => {
+  const e = spawn.mesh(world, {
+    position: [-4 + (i % 3) * 1.9, 1 - Math.floor(i / 3) * 1.9, 0],
+    geometry: i % 2 ? { sphere: 0.85 } : { box: 1.4 },
+    material: { standard: { color, roughness: 0.35 } },
+  });
+  world.add(e, Spin, { speed: 0.3 + i * 0.12 });
+});
+
+ui.loadString(`
+  <UI padding="24" dir="h" gap="20" align="start">
+    <UILayout width="190" height="190" radius="38" refraction="20" specular="0.7"
+              background="rgba(20,24,40,0.12)" padding="18" gap="2">
+      <UILabel color="#ffffffb3" fontWeight="bold" fontSize="12">LIQUID GLASS</UILabel>
+      <UILabel color="#ffffff" fontWeight="bold" fontSize="40">9</UILabel>
+    </UILayout>
+    <UILayout width="190" height="190" radius="38" refraction="20" specular="0.7" backdropBlur="8"
+              background="rgba(255,255,255,0.08)" padding="18" gap="2">
+      <UILabel color="#ffffffcc" fontWeight="bold" fontSize="13">加上 backdropBlur</UILabel>
+      <UILabel color="#ffffff" fontSize="40">21°</UILabel>
+    </UILayout>
+  </UI>`);
+
+engine.start();
+</script>
+<ul>
+  <li>左邊只有折射（幾乎透明）；右邊再加上一點模糊（<code>backdropBlur</code>）。</li>
+  <li>疊在 3D 畫面上時折射在合成畫面的著色器裡做（WebGPU、WebGL2 都可以）；獨立畫布顯示層（上面的 XML 範例）用一圈一圈縮放近似，看起來一樣。蓋在網頁元件（<code>&lt;UIWeb&gt;</code>）上的部分沒有折射，只有模糊與高光。</li>
+  <li>被列表（<code>UIScrollView</code>）裁切的元件不折射（裁切的邊不是元件真正的邊緣）。</li>
+</ul>
+
 <h2>視窗的屬性</h2>
 <p><code>&lt;UIWindow&gt;</code> 除了標題、關閉按鈕之外，可以調整成各種作業系統的樣子：</p>
 <table>
