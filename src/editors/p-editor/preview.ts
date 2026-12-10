@@ -14,9 +14,10 @@ import { PostProcessingPlugin } from '../../postfx';
 import { Camera, OrbitControl, RenderPlugin } from '../../render';
 import { HierarchyKey, ScenePlugin, Transform, math } from '../../scene';
 import { type EffectModel, effectToFile, emitterToData } from './model';
+import { VIEWPORT_BG, viewportGrid } from '../shared/viewport';
 
 /** 背景色 */
-export const BACKGROUNDS = { dark: 0x15171a, gray: 0x4a4f57, light: 0xd9dde3 } as const;
+export const BACKGROUNDS = { dark: VIEWPORT_BG, gray: 0x4a4a4e, light: 0xdcdcdf } as const;
 export type BackgroundName = keyof typeof BACKGROUNDS;
 
 /** 不循環的特效播完後，等多久重播（秒） */
@@ -27,7 +28,7 @@ export class ParticlePreview {
   private readonly world: World;
   private readonly render: RenderPlugin;
   private readonly postfx: PostProcessingPlugin;
-  private readonly grid = new THREE.GridHelper(20, 20, 0x5a6270, 0x30353d);
+  private readonly grid = viewportGrid(20, 20);
   private readonly reference: THREE.Group;
   private model: EffectModel = { emitters: [] };
   /** 特效的原點實體 */
@@ -151,7 +152,7 @@ export class ParticlePreview {
     this.render.scene.background = new THREE.Color(BACKGROUNDS[name]);
     // 淺色背景：格線改深色
     const light = name === 'light';
-    for (const m of [this.grid.material].flat() as THREE.LineBasicMaterial[]) m.color.set(light ? 0x9aa1ab : 0xffffff);
+    for (const m of [this.grid.material].flat() as THREE.LineBasicMaterial[]) m.color.set(light ? 0xa0a0a0 : 0xffffff);
   }
 
   set showGrid(on: boolean) {

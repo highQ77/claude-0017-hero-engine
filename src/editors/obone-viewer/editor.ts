@@ -36,6 +36,7 @@ import type { OBoneFiredEvent } from '../../openbone';
 import { h } from '../shared/dom';
 import { storage } from '../shared/storage';
 import walkerUrl from './walker.obonb?url';
+import { VIEWPORT_BG, viewportGrid } from '../shared/viewport';
 
 registerUIOpenBone();
 // 強制 WebGL2（測試 Safari 等不支援 WebGPU 的瀏覽器會看到的樣子）
@@ -119,7 +120,7 @@ class View2D {
   static async create(container: HTMLElement, layer: OBoneLayer): Promise<View2D> {
     const v = new View2D();
     const ecs = new EcsPlugin();
-    const render = new RenderPlugin({ container, background: 0x171a16 });
+    const render = new RenderPlugin({ container, background: VIEWPORT_BG });
     const ui = await UIPlugin.create();
     // OpenBonePlugin：<UIOpenBone layer="…"> 畫在介面上層、介面下層或 3D 場景下層
     v.engine.use(ecs).use(new ScenePlugin()).use(render).use(ui).use(new OpenBonePlugin());
@@ -162,7 +163,7 @@ class View3D {
   private readonly world: World;
   private readonly render: RenderPlugin;
   private readonly panel: Entity;
-  private readonly grid = new THREE.GridHelper(12, 12, 0x5a6270, 0x30353d);
+  private readonly grid = viewportGrid(12, 12);
   private readonly torus = createTorus();
   el: UIOpenBone | null = null;
   spin = storage.get('obone-viewer:spin') !== '0';
@@ -172,7 +173,7 @@ class View3D {
 
   constructor(container: HTMLElement) {
     const ecs = new EcsPlugin();
-    this.render = new RenderPlugin({ container, background: 0x171a16 });
+    this.render = new RenderPlugin({ container, background: VIEWPORT_BG });
     this.engine.use(ecs).use(new ScenePlugin()).use(this.render).use(new UI3DPlugin());
     this.world = ecs.world;
     const target = new THREE.Vector3(0, 1.2, 0);

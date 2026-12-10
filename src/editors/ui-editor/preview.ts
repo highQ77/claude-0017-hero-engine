@@ -10,6 +10,7 @@ import { lookAt } from '../../scene/Transform';
 import { Camera, Light, MeshRenderer, RenderPlugin } from '../../render';
 import { PluginManager } from '../../plugins';
 import { UIList, UIPlugin, type UI2D, type UIEvent, type UIHandler } from '../../ui2d';
+import { VIEWPORT_BG } from '../shared/viewport';
 
 /** 樣板列表放幾筆示範資料，預覽時才看得到（編輯器、引擎預覽共用） */
 export function fillTemplateDemo(ui: UI2D): void {
@@ -139,7 +140,7 @@ export class EnginePreview {
     const render = new RenderPlugin({
       container: options.container,
       shadows: true,
-      background: 0x11150f,
+      background: VIEWPORT_BG,
       antialias: true,
     });
     const uiPlugin = await UIPlugin.create({ unknownTags: 'placeholder' });
@@ -177,7 +178,7 @@ export class EnginePreview {
   setBackground(mode: PreviewBackground): void {
     const scene = this.render.scene;
     for (const child of scene.children) child.visible = mode === 'scene';
-    scene.background = new THREE.Color(mode === 'scene' ? 0x11150f : 0x1a1d18);
+    scene.background = new THREE.Color(VIEWPORT_BG);
   }
 
   /** 目前的 FPS（約略） */

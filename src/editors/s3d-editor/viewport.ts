@@ -48,6 +48,7 @@ import { UI3DPlugin } from '../../ui3d';
 import { colliderGeometry } from './colliders';
 import { WorldSync } from './sync';
 import { UILayer } from './uilayer';
+import { VIEWPORT_BG, viewportGrid } from '../shared/viewport';
 
 /** 編輯器攝影機的優先度：比場景裡的攝影機都高 */
 const EDITOR_CAMERA_PRIORITY = 1_000_000;
@@ -162,7 +163,7 @@ export class SceneViewport {
   ) {
     const ecs = new EcsPlugin();
     this.scene = new ScenePlugin();
-    this.render = new RenderPlugin({ container, background: 0x1a1d19, shadows: true });
+    this.render = new RenderPlugin({ container, background: VIEWPORT_BG, shadows: true });
     // 模型（Model）與動畫（Animator）：編輯時也顯示、播放；物理只在試玩時安裝
     // 粒子編輯時就播放（即時預覽）；音效只在試玩時安裝（編輯時不出聲）
     this.engine
@@ -201,7 +202,7 @@ export class SceneViewport {
     math.lookAt(t, new THREE.Vector3());
 
     // 格線、選取框
-    this.grid = new THREE.GridHelper(40, 40, 0x4d5746, 0x2a3027);
+    this.grid = viewportGrid(40, 40);
     this.render.scene.add(this.grid, this.selectionBox, this.pivot, this.hoverBox, this.markers);
     this.selectionBox.visible = false;
     this.hoverBox.visible = false;

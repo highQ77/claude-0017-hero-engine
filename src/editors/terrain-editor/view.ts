@@ -12,6 +12,7 @@ import { Camera, OrbitControl, RenderPlugin, SceneObject, spawn } from '../../re
 import { ScenePlugin, Transform } from '../../scene';
 import { lookAt } from '../../scene/Transform';
 import { type GridRect, Terrain, type TerrainData, TerrainPlugin } from '../../terrain';
+import { VIEWPORT_BG } from '../shared/viewport';
 
 /** 滑鼠在地形上的位置 */
 export interface TerrainPoint {
@@ -48,7 +49,7 @@ export class TerrainView3D {
 
   constructor(private readonly container: HTMLElement) {
     const ecs = new EcsPlugin();
-    this.render = new RenderPlugin({ container, background: 0x1b2026, shadows: true });
+    this.render = new RenderPlugin({ container, background: VIEWPORT_BG, shadows: true });
     this.engine.use(ecs).use(new ScenePlugin()).use(this.render).use(new AssetPlugin()).use(this.terrainPlugin);
     this.world = ecs.world;
     const w = this.world;

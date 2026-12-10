@@ -24,6 +24,7 @@ import { Engine } from '../../core';
 import { EcsPlugin, type Entity, type World } from '../../ecs';
 import { OrbitControl, RenderPlugin, SceneObject, spawn } from '../../render';
 import { ScenePlugin, Transform } from '../../scene';
+import { GRID_CENTER_COLOR, GRID_COLOR, VIEWPORT_BG } from '../shared/viewport';
 
 /** 狀態換了（預覽的時間、從哪裡、到哪裡、因為第幾個轉換） */
 export interface PreviewChange {
@@ -119,7 +120,7 @@ export class AnimPreview {
     this.engine
       .use(ecs)
       .use(new ScenePlugin())
-      .use(new RenderPlugin({ container, background: 0x171a16, shadows: true }))
+      .use(new RenderPlugin({ container, background: VIEWPORT_BG, shadows: true }))
       .use(new AssetPlugin())
       .use(this.animation)
       .use(new AudioPlugin()); // 動畫事件的音效
@@ -128,12 +129,18 @@ export class AnimPreview {
     spawn.defaultLights(w, { shadows: true });
     const ground = spawn.mesh(w, {
       geometry: { box: [12, 0.1, 12] },
-      material: '#2a2a2d',
+      material: '#414144',
       position: [0, -0.05, 0],
       receiveShadow: true,
       name: '地面',
     });
-    const grid = spawn.grid(w, { size: 12, divisions: 12, color: '#3a3a3e', position: [0, 0.01, 0] });
+    const grid = spawn.grid(w, {
+      size: 12,
+      divisions: 12,
+      color: GRID_COLOR,
+      centerColor: GRID_CENTER_COLOR,
+      position: [0, 0.01, 0],
+    });
     this.floor = [ground, grid];
     this.camera = spawn.camera(w, { position: [2.6, 1.8, 3.6], target: [0, 0.9, 0], fov: 40 });
     w.add(this.camera, OrbitControl, {

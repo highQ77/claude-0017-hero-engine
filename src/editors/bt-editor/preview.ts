@@ -29,6 +29,7 @@ import { OrbitControl, RenderPlugin, spawn } from '../../render';
 import { HierarchyKey, ScenePlugin, Transform } from '../../scene';
 import type { NodeRunState } from './canvas';
 import { defOf, walk } from './model';
+import { GRID_CENTER_COLOR, GRID_COLOR, VIEWPORT_BG } from '../shared/viewport';
 
 /** 牆：[中心 x, 中心 z, 寬, 深] */
 const WALLS: [number, number, number, number][] = [
@@ -98,7 +99,7 @@ export class BTPreview {
 
   constructor(private readonly container: HTMLElement) {
     const ecs = new EcsPlugin();
-    this.render = new RenderPlugin({ container, background: 0x171a16, shadows: true });
+    this.render = new RenderPlugin({ container, background: VIEWPORT_BG, shadows: true });
     this.engine.use(ecs).use(new ScenePlugin()).use(this.render).use(this.ai);
     this.world = ecs.world;
     const w = this.world;
@@ -106,12 +107,18 @@ export class BTPreview {
     spawn.defaultLights(w, { shadows: true });
     spawn.mesh(w, {
       geometry: { box: [HALF * 2, 0.1, HALF * 2] },
-      material: '#2a2a2d',
+      material: '#414144',
       position: [0, -0.05, 0],
       receiveShadow: true,
       name: '地面',
     });
-    spawn.grid(w, { size: HALF * 2, divisions: HALF * 2, color: '#3a3a3e', position: [0, 0.01, 0] });
+    spawn.grid(w, {
+      size: HALF * 2,
+      divisions: HALF * 2,
+      color: GRID_COLOR,
+      centerColor: GRID_CENTER_COLOR,
+      position: [0, 0.01, 0],
+    });
 
     this.grid = new NavGrid({ min: { x: -HALF, z: -HALF }, max: { x: HALF, z: HALF }, cellSize: 0.5 });
     for (const [x, z, wd, d] of WALLS)
