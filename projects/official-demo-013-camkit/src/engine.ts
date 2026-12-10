@@ -14,6 +14,7 @@ import { InputPlugin } from '@engine/input';
 import * as inputModule from '@engine/input';
 import { PluginManager } from '@engine/plugins';
 import camkit, { CamKitKey } from '@engine/packages/camkit';
+import camkitModel from '@engine/packages/camkit/model';
 
 export const engine = new Engine();
 
@@ -36,9 +37,10 @@ export const render = use(new RenderPlugin({ background: 0x15181f, shadows: true
  * UIPlugin.create 會馬上讀入 ui/scene.xml，那時就要認得這兩個元件。
  * 影像處理程式庫（約 10 MB）由套件自己載入，第一次要等幾秒。
  * autoStart: false：介面建好之後才在 main.ts 開攝影機（瀏覽器會詢問權限）；sampleButtons: false：改用範例影片時，不加影片裡的按鈕（這裡有自己的按鈕）
+ * models: camkitModel：設定頁可以換成 model 模式（MediaPipe，用到時才下載）；只用 classic 的遊戲不要給，打包結果就沒有 MediaPipe 的檔案
  */
 export const plugins = new PluginManager(engine, { api: { ui2d, input: inputModule } });
-await plugins.install(camkit, { source: 'camera', autoStart: false, sampleButtons: false });
+await plugins.install(camkit, { source: 'camera', autoStart: false, sampleButtons: false, models: camkitModel });
 /** 2D 介面（public/ui 的介面檔） */
 export const uiPlugin = use(await UIPlugin.create({ scene: 'ui/scene.xml' }));
 /** 介面：ui.setHandlers({ … })、ui.require<UILabel>('id')、ui.toast(…) */

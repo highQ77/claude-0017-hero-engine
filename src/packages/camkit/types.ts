@@ -4,6 +4,7 @@
  *
  * 座標一律是「畫面座標」0～1：左上 (0, 0)、右下 (1, 1)，已經套用鏡像（看到的畫面就是這個座標）。
  */
+import type { CamKitModels } from './model';
 
 /** 狀態：idle（還沒開始）→ starting（開攝影機）→ learning（學背景，請離開座位）→ waiting（沒有坐著的人）→ calibrating（請坐好不動）→ tracking（辨識中）；error：出錯了（看 error） */
 export type CamStatus = 'idle' | 'starting' | 'learning' | 'waiting' | 'calibrating' | 'tracking' | 'error';
@@ -343,6 +344,13 @@ export interface CamKitOptions {
    * 每一格的結果晚一點（推論的時間）才出來。瀏覽器不能用時自動改在主執行緒上。false 時一律在主執行緒上（偵錯、比較用）
    */
   modelWorker?: boolean;
+  /**
+   * MediaPipe 模型：用 detector: 'model'（含之後 setDetector('model')）、fingers 或 handCheck 時要給
+   * （import camkitModel from '@engine/packages/camkit/model'，傳 models: camkitModel）。
+   * 沒給時打包結果裡沒有 MediaPipe 的檔案（約 29 MB）；要用模型卻沒給，cam.start() 時 status 變成 'error'。
+   * 範例影片用影片腳本的骨架與手指，不需要
+   */
+  models?: CamKitModels;
 }
 
 /** 虛擬按鈕的設定 */

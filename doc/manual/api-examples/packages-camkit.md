@@ -185,11 +185,12 @@ engine.start();
 
 ```ts height=360
 import camkit, { CamKitKey, type CamPose } from '@engine/packages/camkit';
+import camkitModel from '@engine/packages/camkit/model';
 
 spawn.camera(world);
 const plugins = new PluginManager(engine, { api: engineApi });
 // 第二支範例影片、model：指向、前後、交叉、拉弓、摸頭、摸肩膀都看得到（第一支 'sample' 是舉手、傾斜、低頭、張開雙臂）
-await plugins.install(camkit, { source: 'sampleGestures', detector: 'model' });
+await plugins.install(camkit, { source: 'sampleGestures', detector: 'model', models: camkitModel });
 const cam = world.getResource(CamKitKey)!;
 ui.loadString(`<UI><UICamView overlay="silhouette"/><UILabel id="pose" position="absolute" left="12" top="10" fontSize="28" color="#fff"/></UI>`);
 const text: Record<CamPose, string> = {
@@ -211,11 +212,12 @@ engine.start();
 
 ```ts height=360
 import camkit, { CamKitKey, type CamGesture } from '@engine/packages/camkit';
+import camkitModel from '@engine/packages/camkit/model';
 
 spawn.camera(world);
 const plugins = new PluginManager(engine, { api: engineApi });
 // 第二支範例影片、model、手指：點頭、搖頭、上下滑、斜劈、出拳、捏都看得到
-await plugins.install(camkit, { source: 'sampleGestures', detector: 'model', fingers: true });
+await plugins.install(camkit, { source: 'sampleGestures', detector: 'model', fingers: true, models: camkitModel });
 const cam = world.getResource(CamKitKey)!;
 ui.loadString(`<UI><UICamView/></UI>`);
 const text: Record<CamGesture, string> = {
@@ -251,10 +253,11 @@ engine.start();
 
 ```ts height=360
 import camkit, { CamKitKey, type CamHandShape } from '@engine/packages/camkit';
+import camkitModel from '@engine/packages/camkit/model';
 
 spawn.camera(world);
 const plugins = new PluginManager(engine, { api: engineApi });
-await plugins.install(camkit, { source: 'sampleGestures', fingers: true });
+await plugins.install(camkit, { source: 'sampleGestures', fingers: true, models: camkitModel });
 const cam = world.getResource(CamKitKey)!;
 ui.loadString(`<UI><UICamView overlay="debug"/></UI>`);
 const text: Record<CamHandShape, string> = {
@@ -271,10 +274,11 @@ engine.start();
 
 ```ts height=360
 import camkit, { CamKitKey, type CamFingers } from '@engine/packages/camkit';
+import camkitModel from '@engine/packages/camkit/model';
 
 spawn.camera(world);
 const plugins = new PluginManager(engine, { api: engineApi });
-await plugins.install(camkit, { source: 'sampleGestures', fingers: true, sampleButtons: false });
+await plugins.install(camkit, { source: 'sampleGestures', fingers: true, sampleButtons: false, models: camkitModel });
 const cam = world.getResource(CamKitKey)!;
 ui.loadString(`<UI><UICamView overlay="debug"/></UI>`);
 cam.addButton({ id: 'ok', x: 0.64, y: 0.51, radius: 0.08, label: '捏我', trigger: 'pinch' });

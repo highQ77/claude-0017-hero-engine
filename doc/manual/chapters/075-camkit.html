@@ -18,7 +18,7 @@ await plugins.install(camkit, { source: 'camera' }); // 預設半身、鏡像
 const cam = world.getResource(CamKitKey)!;
 </script>
 <p>遊戲自己也要做影像處理（例如找輪廓、比對圖片）時，可以另外安裝 opencv 套件（<code>@engine/packages/opencv</code>，見 API 參考），用 <code>world.getResource(OpenCVKey)</code> 取得 opencv.js 的 <code>cv</code>。兩個套件共用同一份 opencv.js，只下載一次；安裝順序不限。CamKit 只用來做體感，它的 API 不需要也不會用到 <code>cv</code>。</p>
-<p>打包時，用了 camkit 的遊戲會帶上 opencv.js 與 MediaPipe 的檔案（合計約 39 MB，MediaPipe 只有用到時玩家才下載）；沒有用 camkit、opencv 套件的遊戲完全不會有這些檔案。見<a href="#/build">打包發佈</a>的「OpenCV 與 MediaPipe 的檔案」。</p>
+<p>打包時，用了 camkit 的遊戲會帶上 opencv.js（約 10 MB）；另外 import 了 <code>@engine/packages/camkit/model</code>（見下面的「偵測方式」）時才再帶上 MediaPipe 的檔案（約 29 MB）。沒有用 camkit、opencv 套件的遊戲完全不會有這些檔案。見<a href="#/build">打包發佈</a>的「OpenCV 與 MediaPipe 的檔案」。</p>
 <p>沒有攝影機、或開發時不想一直坐到鏡頭前：<code>source: 'sample'</code> 用內建的範例影片（書房、空椅子、坐進來的玩家，33 秒一輪：學背景、坐好、舉左手、舉雙手、左右傾、低頭、張開雙臂、在左右上角揮手、滑動、手停在兩個按鈕上、碰泡泡、拍手三下、離開）。這一章的範例大多用它；點頭、搖頭、上下滑動、方向盤、手指這些新動作在第二支範例影片 <code>source: 'sampleGestures'</code>（40 秒：點頭、搖頭、往前靠、往後仰、往上滑、往下滑、指向左右、方向盤、斜劈、雙手交叉、拉弓、摸頭、摸肩膀、出拳、手形、在按鈕上捏兩下）。範例影片和攝影機一樣預設鏡像（像照鏡子：「舉左手」時畫面左邊的手舉起來）。影片裡的人會去按的虛擬按鈕（左上、右上的「揮手」，停留的「開始」「下一頁」，頭頂兩側的泡泡）會自動加上，<code>&lt;UICamView&gt;</code> 會畫出來，看得到停留的圓弧、揮動的能量條、觸發時閃一下；它們的 id 是 <code>sample:waveLeft</code>、<code>sample:start</code>…，和一般的按鈕一樣有 <code>button</code> 事件。自己放按鈕時安裝加上 <code>sampleButtons: false</code>。</p>
 <script type="text/plain" class="example" data-lang="ts" data-title="範例影片與偵錯畫面" data-height="400">
 import { engineApi, PluginManager } from '@engine/plugins';
@@ -49,6 +49,14 @@ engine.start();
 
 <h2>偵測方式（classic／model）</h2>
 <p>安裝時 <code>detector</code> 選怎麼找人與手，之後也可以 <code>await cam.setDetector('model')</code> 隨時換（會重新開始）。兩種方式的姿勢、手勢、按鈕、事件、門檻都一樣，遊戲程式不用改：</p>
+<p><b>用 model 模式（包括之後才 <code>setDetector('model')</code>）、手指（<code>fingers</code>）或確認手（<code>handCheck</code>）時，要另外 import MediaPipe 模型，安裝時傳給 <code>models</code></b>：</p>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="加上 MediaPipe 模型">
+import camkit from '@engine/packages/camkit';
+import camkitModel from '@engine/packages/camkit/model';
+
+await plugins.install(camkit, { source: 'camera', detector: 'model', models: camkitModel });
+</script>
+<p>MediaPipe 的檔案很大（約 29 MB），打包工具只要看到程式裡引用了就會收進打包結果，所以放在另一個入口：只用 classic 的遊戲不要 import <code>camkit/model</code>，打包結果裡就完全沒有 MediaPipe。import 了也不會馬上下載，真的開攝影機用到模型時才下載。沒給 <code>models</code> 卻要用模型時，安裝時 console 會提醒，開攝影機時 <code>cam.status</code> 是 <code>'error'</code>、<code>cam.error</code> 說明怎麼加；範例影片用影片腳本的骨架與手指，不需要模型，所以沒給也能跑。</p>
 <table>
   <tr><th></th><th><code>'classic'</code>（預設）</th><th><code>'model'</code></th></tr>
   <tr><td>怎麼找人</td><td>背景相減：和學到的空位比</td><td>身體關鍵點模型（MediaPipe Pose）的人像遮罩</td></tr>
@@ -67,11 +75,12 @@ engine.start();
 import { engineApi, PluginManager } from '@engine/plugins';
 import { spawn } from '@engine/render';
 import camkit, { CamKitKey } from '@engine/packages/camkit';
+import camkitModel from '@engine/packages/camkit/model';
 import { engine, ui, world } from './engine';
 
 spawn.camera(world);
 const plugins = new PluginManager(engine, { api: engineApi });
-await plugins.install(camkit, { source: 'sample', detector: 'model' });
+await plugins.install(camkit, { source: 'sample', detector: 'model', models: camkitModel });
 const cam = world.getResource(CamKitKey)!;
 // 偵錯圖層：人像遮罩、紫色的骨架、左手綠圈、右手紅圈
 ui.loadString(`<UI><UICamView overlay="debug"/></UI>`);
@@ -94,9 +103,9 @@ engine.start();
 </table>
 <p>幾種常見的做法：</p>
 <ul>
-  <li><b>預設 classic，設定頁可以換 model</b>（範例專案 official-demo-013-camkit 的做法）：大部分玩家不用下載模型；環境不好、辨識不穩時自己切換。模型載入失敗（<code>status</code> 是 <code>'error'</code>）時改回 classic。</li>
+  <li><b>預設 classic，設定頁可以換 model</b>（範例專案 official-demo-013-camkit 的做法）：安裝時給 <code>models: camkitModel</code>（打包結果會有 MediaPipe），大部分玩家不用下載模型；環境不好、辨識不穩時自己切換。模型載入失敗（<code>status</code> 是 <code>'error'</code>）時改回 classic。</li>
   <li><b>預設 model</b>：遊戲要用雙手交叉、拉弓、出拳這些動作，或是在展場、教室這類沒辦法控制背景與光線的地方。記得在隱私權說明寫上使用統計，並準備載入中的畫面。</li>
-  <li><b>只用 classic</b>：動作只有舉手、傾斜、揮手、按鈕，而且不想讓遊戲變大或傳任何資料。</li>
+  <li><b>只用 classic</b>：動作只有舉手、傾斜、揮手、按鈕，而且不想讓遊戲變大或傳任何資料。不要 import <code>@engine/packages/camkit/model</code>，打包結果少約 29 MB。</li>
 </ul>
 <p>手指（<code>fingers: true</code>）和偵測方式無關：classic、model 都可以開，但它一定會載入 MediaPipe 的手部模型（約 7.8 MB）並傳使用統計。model 模式的揮手、滑動、拍手照樣用前後格相減，所以兩種方式都會載入 opencv.js。</p>
 <p>確認手（<code>handCheck: true</code>，model 模式）：身體模型看不到手時（放下到畫面外、被身體擋住）還是會猜一個手腕的位置，左右也偶爾標反，<code>cam.hands</code> 就會多出不存在的手、顏色互換。開了之後用手部模型確認：手部模型看到、而且和身體模型的手腕對得上才算出現；約 0.5 秒都沒看到就算不在（身體模型還有位置也不算），所以單手、雙手、都不在都分得清楚；手揮太快、影像模糊而短暫看不到時，這 0.5 秒內照身體模型的位置。左右看手接在哪一隻手臂上（手腕離哪一邊的手肘近、在前臂的長度以內）：身體模型常把兩個手腕都放到看得到的那隻手上、手部模型偶爾把一隻手回報兩次（一左一右），左右標籤也不可靠（手背、握拳時常標反），手肘則接在肩膀上、很少弄錯。所以只舉一隻手時只有那一隻，雙手都在時顏色不會互換。位置：身體模型的和手部模型看到的對得上時用身體模型的（每一格都有、比較平順），對不上時用手部模型的。手肘看不到時用身體模型的手腕配對；兩樣都沒有時只延續剛剛在附近看到的手，新的手要等身體模型也看到（手剛舉進畫面時手部模型常把前臂也當成一隻手，只看標籤會變兩顆）。配對時也看位置的連續性：每隻手記著速度，推算它「現在應該在哪裡」，離預測位置近的比較可能是同一隻（兩手交叉、快速錯身時，只看上一次的位置會配給剛好經過的另一隻手，顏色互換）。手部模型看到時還分不出左右的手保留 0.3 秒，身體模型一看到手肘就補上。在手臂上的「手」不算：手部模型把手肘、前臂當成手，或身體模型把看不到的那隻手的手腕放在另一隻手臂上（雙手交叉、手碰到另一隻手肘時，這隻手的手肘看得到就沒關係）。手部模型確認過的手，之後手部模型看不到（手舉到畫面上緣、手指出了畫面）時，身體模型看得很清楚、位置連續就繼續算在（比對的是上一格跟著的位置，手在移動也跟得上），最多 4 秒（手放在頭上時手部模型常認不出來）。前臂能伸多遠也看肩寬（上臂朝向鏡頭時畫面上很短）；距離門檻的單位（臉寬）平滑過、至少 0.35 個肩寬（手臂擋住耳朵時量到的會忽大忽小）。身體模型偶爾整個骨架亂掉一格（肩寬突然差 30% 以上，或左右肩對調）：那一格不判斷左右手，兩隻手留在上一格的位置，手部模型那一格的結果下一格再配（差很多的情況連續超過 5 格就當作真的靠近、遠離鏡頭）。一隻手放下、在畫面外時，身體模型常把那隻手的手腕猜在舉起來的手上：手部模型看到的手，另一邊身體模型的手腕在上面、這一邊沒有（或看得比較不清楚）時給另一邊；兩顆球疊在一起（不到 1 個臉寬）、手部模型在那裡只看到一隻手、有一邊身體模型看得不夠清楚（低於 0.85）時，只留看得清楚的那一邊（兩手真的交叉時兩邊都看得很清楚，不會拿掉）。手臂遮住臉時，身體模型常整個找不到人（它要先看到臉才找得到人）：這時手部模型 1 秒內還看得到手就當作人還在（不會觸發 leave、不清掉基準），手的位置跟著手部模型，左右照預測的位置延續；手部模型也看不到超過 1 秒才開始判斷離開。手部模型和 <code>fingers</code> 共用（約 7.8 MB，用到時才下載，每一格多跑一次推論，在 Worker 裡）；它超過 1 秒沒有新結果（太慢、卡住）時改回只看身體模型。範例影片不用。</p>
@@ -185,12 +194,13 @@ import { engineApi, PluginManager } from '@engine/plugins';
 import { spawn } from '@engine/render';
 import type { UILabel } from '@engine/ui2d';
 import camkit, { CamKitKey, type CamPose } from '@engine/packages/camkit';
+import camkitModel from '@engine/packages/camkit/model';
 import { engine, ui, world } from './engine';
 
 spawn.camera(world);
 const plugins = new PluginManager(engine, { api: engineApi });
 // 交叉、拉弓、摸頭、摸肩膀只有 model 有；指向、前後 classic 也有
-await plugins.install(camkit, { source: 'sampleGestures', detector: 'model' });
+await plugins.install(camkit, { source: 'sampleGestures', detector: 'model', models: camkitModel });
 const cam = world.getResource(CamKitKey)!;
 ui.loadString(`<UI>
   <UICamView overlay="debug"/>
@@ -342,12 +352,13 @@ import { engineApi, PluginManager } from '@engine/plugins';
 import { spawn } from '@engine/render';
 import type { UILabel } from '@engine/ui2d';
 import camkit, { CamKitKey, type CamGesture } from '@engine/packages/camkit';
+import camkitModel from '@engine/packages/camkit/model';
 import { engine, input, ui, world } from './engine';
 
 spawn.camera(world);
 const plugins = new PluginManager(engine, { api: engineApi });
 // 出拳只有 model 有；其他 classic 也有
-await plugins.install(camkit, { source: 'sampleGestures', detector: 'model' });
+await plugins.install(camkit, { source: 'sampleGestures', detector: 'model', models: camkitModel });
 const cam = world.getResource(CamKitKey)!;
 ui.loadString(`<UI>
   <UICamView overlay="debug"/>
@@ -390,6 +401,7 @@ import { engineApi, PluginManager } from '@engine/plugins';
 import { spawn } from '@engine/render';
 import { Transform } from '@engine/scene';
 import camkit, { CamKitKey } from '@engine/packages/camkit';
+import camkitModel from '@engine/packages/camkit/model';
 import { engine, ui, world } from './engine';
 
 spawn.camera(world, { position: [0, 2, 6], target: [0, 0.5, 0] });
@@ -397,7 +409,7 @@ spawn.defaultLights(world);
 const car = spawn.mesh(world, { geometry: { box: [1, 0.5, 1.6] }, material: '#ffb347', position: [0, 0.25, 0] });
 const plugins = new PluginManager(engine, { api: engineApi });
 // 第二支範例影片：7.8 秒往前靠、9.4 秒往後仰、18.5～21 秒握方向盤往右轉、往左轉
-await plugins.install(camkit, { source: 'sampleGestures', detector: 'model' });
+await plugins.install(camkit, { source: 'sampleGestures', detector: 'model', models: camkitModel });
 const cam = world.getResource(CamKitKey)!;
 ui.loadString(`<UI><UICamView width="240" height="180" left="auto" top="auto" right="8" bottom="8" radius="8" overlay="debug"/></UI>`);
 let was = false;
@@ -413,7 +425,7 @@ engine.start();
 </script>
 
 <h2>手指</h2>
-<p>安裝時 <code>fingers: true</code> 另外載入 MediaPipe 的手部模型（約 7.8 MB，用到時才下載，跟著專案發布；載入時提示「正在載入手部偵測模型…」），classic、model 都可以用。<code>cam.fingers.left</code>／<code>right</code>（以玩家為準）是每隻手的手指：</p>
+<p>安裝時 <code>fingers: true</code>（加上 <code>models: camkitModel</code>，見「偵測方式」）另外載入 MediaPipe 的手部模型（約 7.8 MB，用到時才下載，跟著專案發布；載入時提示「正在載入手部偵測模型…」），classic、model 都可以用。<code>cam.fingers.left</code>／<code>right</code>（以玩家為準）是每隻手的手指：</p>
 <table>
   <tr><th>屬性</th><th>意思</th></tr>
   <tr><td><code>shape</code></td><td>手形：<code>open</code>（張開）、<code>fist</code>（握拳）、<code>point</code>（比一）、<code>victory</code>（比 V）、<code>thumbsUp</code>（比讚）、<code>other</code>、<code>none</code>（找不到手）。連續 0.15 秒才確認，改變時觸發 <code>handShape</code> 事件</td></tr>
@@ -425,12 +437,13 @@ engine.start();
 import { engineApi, PluginManager } from '@engine/plugins';
 import { spawn } from '@engine/render';
 import camkit, { CamKitKey } from '@engine/packages/camkit';
+import camkitModel from '@engine/packages/camkit/model';
 import { engine, input, ui, world } from './engine';
 
 spawn.camera(world);
 const plugins = new PluginManager(engine, { api: engineApi });
 // 第二支範例影片 32.6 秒起左手張開、握拳、比一、比 V、比讚，35.5、36 秒在按鈕上捏兩下（影片裡的按鈕 sample:pinch）
-await plugins.install(camkit, { source: 'sampleGestures', fingers: true });
+await plugins.install(camkit, { source: 'sampleGestures', fingers: true, models: camkitModel });
 const cam = world.getResource(CamKitKey)!;
 ui.loadString(`<UI><UICamView overlay="debug"/></UI>`);
 cam.on('handShape', (e) => console.log(`${cam.time.toFixed(1)} 秒 ${e.hand === 'left' ? '左手' : '右手'}：${e.shape}（${cam.fingers[e.hand].count} 根手指）`));

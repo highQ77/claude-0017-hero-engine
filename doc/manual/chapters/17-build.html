@@ -29,10 +29,11 @@ PROJECT=my-game npx vite preview --outDir dist/my-game/web   # 在本機預覽�
   <tr><th>遊戲 import 的套件</th><th>打包結果多出來的檔案</th><th>玩家什麼時候下載</th></tr>
   <tr><td>都沒有</td><td>沒有</td><td>—</td></tr>
   <tr><td><code>@engine/packages/opencv</code></td><td>opencv.js（<code>assets/cv-*.js</code>，約 10 MB）</td><td>安裝套件時（<code>plugins.install(opencv)</code>）才下載，遊戲一開始不用等</td></tr>
-  <tr><td><code>@engine/packages/camkit</code></td><td>opencv.js（約 10 MB）＋ MediaPipe：WASM（<code>vision_wasm_internal-*.wasm</code>，約 15 MB，和它的載入程式）、姿勢模型（<code>pose_landmarker_lite-*.task</code>，約 5.8 MB）、手部模型（<code>hand_landmarker-*.task</code>，約 7.8 MB）、Worker 程式，合計約 39 MB</td><td>opencv.js：安裝 camkit 時。MediaPipe：只有 <code>detector: 'model'</code>、<code>fingers: true</code> 或 <code>handCheck: true</code> 時才下載，classic 模式不會下載</td></tr>
+  <tr><td><code>@engine/packages/camkit</code>（只用 classic）</td><td>opencv.js（約 10 MB）</td><td>安裝 camkit 時</td></tr>
+  <tr><td>再加上 <code>@engine/packages/camkit/model</code>（<code>models: camkitModel</code>）</td><td>再加上 MediaPipe：WASM（<code>vision_wasm_internal-*.wasm</code>，約 15 MB，和它的載入程式）、姿勢模型（<code>pose_landmarker_lite-*.task</code>，約 5.8 MB）、手部模型（<code>hand_landmarker-*.task</code>，約 7.8 MB）、Worker 程式，合計約 29 MB</td><td>只有 <code>detector: 'model'</code>、<code>fingers: true</code> 或 <code>handCheck: true</code> 真的開攝影機時才下載；classic 模式、範例影片不會下載</td></tr>
 </table>
 <p>兩個套件一起用時共用同一份 opencv.js，只打包、下載一次。所有檔案都跟著遊戲發布，不依賴 Google 或其他 CDN，離線、內網也能玩。</p>
-<p>用 camkit 的 classic 模式、沒有開手指時，MediaPipe 的檔案雖然玩家不會下載，但仍然在 <code>dist/</code> 裡（camkit 用 <code>import()</code> 引用它，打包時一定會收進來），網頁版的網站空間與 macOS、Windows、Android、iOS App 的大小都會多約 29 MB。打包後的遊戲裡有 opencv.js 或 MediaPipe 時，記得附上授權條文；用到 MediaPipe 時還要在隱私權說明告知玩家它會傳使用統計（見<a href="#/intro">簡介</a>的「授權」與<a href="#/camkit">體感（CamKit）</a>的「偵測方式」）。</p>
+<p>MediaPipe 放在另一個入口（<code>@engine/packages/camkit/model</code>），因為打包工具只要看到程式裡引用了檔案就會收進 <code>dist/</code>，看不出遊戲執行時會不會用到。只用 classic 模式的遊戲不要 import 它，網頁版的網站空間與 macOS、Windows、Android、iOS App 就少約 29 MB；要用 model 模式、手指、確認手（包括設定頁讓玩家切換成 model）時才 import，見<a href="#/camkit">體感（CamKit）</a>的「偵測方式」。打包後的遊戲裡有 opencv.js 或 MediaPipe 時，記得附上授權條文；用到 MediaPipe 時還要在隱私權說明告知玩家它會傳使用統計（見<a href="#/intro">簡介</a>的「授權」與<a href="#/camkit">體感（CamKit）</a>的「偵測方式」）。</p>
 
 <h2>建置與發布設定（build.json）</h2>
 <p>App 名稱、版本號、識別碼、圖示、啟動畫面、視窗大小、全螢幕、螢幕方向等設定放在專案資料夾的 <code>build.json</code>。不用手動編輯：開發伺服器開著時打開 <code>/build-editor.html</code>（每個編輯器上面的「發布」，或入口頁打包選單的「建置與發布設定…」），改好按「儲存」，旁邊有圖示與啟動畫面的預覽，也可以直接打包。沒有 <code>build.json</code> 的專案用預設值。</p>

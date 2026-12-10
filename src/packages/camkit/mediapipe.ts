@@ -2,7 +2,8 @@
  * MediaPipe Pose Landmarker（detector: 'model'）：33 個身體關鍵點＋人像遮罩；
  * MediaPipe Hand Landmarker（fingers: true）：每隻手 21 個關鍵點。
  * camkit 裡只有這個檔案（與 mediapipeCore.ts、mediapipe.worker.ts）用到 MediaPipe，CamKit 的 API 看不到它；
- * camkit.ts 用到時才動態 import，沒用 detector: 'model'（或只播範例影片）的遊戲不會下載。
+ * 只有 model.ts（@engine/packages/camkit/model）引用這個檔案，而且是用到時才動態 import：
+ * 遊戲沒有 import camkit/model 時打包結果裡沒有 MediaPipe；import 了但沒用到模型（classic、範例影片）時不會下載。
  *
  * 偵測在 Web Worker 裡做（mediapipe.worker.ts，每個模型一個 Worker）：推論要幾十毫秒，放在主執行緒上
  * 遊戲那一幀就會卡住。用法是「送一格、之後拿結果」：send() 把畫面複本送出去，take() 拿到那一格的結果
@@ -10,8 +11,8 @@
  * 介面一樣，只是 send() 當下就算完。
  *
  * 檔案全部跟著專案發布（不依賴 Google 的 CDN，離線、內網也能用）：
- *   @mediapipe/tasks-vision 的 WASM（約 15 MB）、model/pose_landmarker_lite.task（約 5.8 MB）與
- *   model/hand_landmarker.task（約 7.8 MB），都是 Apache 2.0
+ *   @mediapipe/tasks-vision 的 WASM（約 15 MB）、models/pose_landmarker_lite.task（約 5.8 MB）與
+ *   models/hand_landmarker.task（約 7.8 MB），都是 Apache 2.0
  */
 import wasmLoaderPath from '@mediapipe/tasks-vision/vision_wasm_internal.js?url';
 import wasmBinaryPath from '@mediapipe/tasks-vision/vision_wasm_internal.wasm?url';
@@ -23,8 +24,8 @@ import {
   type ModelPaths,
   type PoseDetection,
 } from './mediapipeCore';
-import handModelPath from './model/hand_landmarker.task?url';
-import modelPath from './model/pose_landmarker_lite.task?url';
+import handModelPath from './models/hand_landmarker.task?url';
+import modelPath from './models/pose_landmarker_lite.task?url';
 
 export type { HandDetection, PoseDetection } from './mediapipeCore';
 

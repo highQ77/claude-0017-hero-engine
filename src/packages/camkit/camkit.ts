@@ -12,6 +12,7 @@ import { HandsOnlyTracker } from './handsOnly';
 import { HeadGesture } from './headGesture';
 import { LightWatch } from './lighting';
 import type { HandDetection, HandModel, PoseModel } from './mediapipe';
+import type { CamKitModels } from './model';
 import {
   collectHands,
   type FocusRegion,
@@ -71,6 +72,9 @@ export interface DeviceButtons {
   release(id: string): void;
   releaseAll(): void;
 }
+
+/** 要用 MediaPipe 模型卻沒有在安裝時給 models: camkitModel */
+class MissingModelsError extends Error {}
 
 /** 學背景幾秒、姿勢要連續幾秒才確認（預設；每秒 30 格時是 40 格、6 格） */
 const LEARN_TIME = 4 / 3;
@@ -290,6 +294,11 @@ export class CamKitImpl implements CamKit {
     this.options = options;
     this.sourceSpec = options.source ?? 'camera';
     this.detectorKind = options.detector ?? 'classic';
+    // 範例影片不用模型，開發時不會出錯：先提醒，換成攝影機時才不會意外
+    if (!options.models && (this.detectorKind === 'model' || options.fingers || options.handCheck))
+      console.warn(
+        "[camkit] detector: 'model'、fingers、handCheck 要用 MediaPipe 模型：import camkitModel from '@engine/packages/camkit/model'，安裝時加上 models: camkitModel（範例影片不需要）",
+      );
     this.mirror = options.mirror ?? defaultMirror(this.sourceSpec);
     this.thresholds = { ...DEFAULT_THRESHOLDS, ...options.thresholds };
     const th = () => this.thresholds;
@@ -377,6 +386,15 @@ export class CamKitImpl implements CamKit {
     return !!this.options.fingers || (!!this.options.handCheck && this.isModel);
   }
 
+  /** 安裝時給的 MediaPipe 模型（models: camkitModel）；沒給時丟出 MissingModelsError */
+  private requireModels(): CamKitModels {
+    if (this.options.models) return this.options.models;
+    const what = this.isModel ? "detector: 'model'" : this.options.fingers ? 'fingers' : 'handCheck';
+    throw new MissingModelsError(
+      `${what} 要用 MediaPipe 模型：import camkitModel from '@engine/packages/camkit/model'，安裝 camkit 時加上 models: camkitModel`,
+    );
+  }
+
   private get isModel(): boolean {
     return this.detectorKind === 'model';
   }
@@ -442,15 +460,17 @@ export class CamKitImpl implements CamKit {
       this.loadingModel = true;
       this.updatePrompt();
       try {
-        const { createPoseModel } = await import('./mediapipe');
-        const model = await createPoseModel(this.options.modelWorker !== false);
+        const model = await this.requireModels().pose(this.options.modelWorker !== false);
         if (this.disposed) model.close();
         else this.model = model;
       } catch (err) {
         this.loadingModel = false;
         if (gen !== this.generation) return;
         source.stop();
-        this.error = `身體偵測模型載入失敗（${(err as Error)?.message ?? err}），請檢查網路後重試，或改用 detector: 'classic'`;
+        this.error =
+          err instanceof MissingModelsError
+            ? err.message
+            : `身體偵測模型載入失敗（${(err as Error)?.message ?? err}），請檢查網路後重試，或改用 detector: 'classic'`;
         this.setStatus('error');
         return;
       }
@@ -465,15 +485,20 @@ export class CamKitImpl implements CamKit {
       this.loadingHands = true;
       this.updatePrompt();
       try {
-        const { createHandModel } = await import('./mediapipe');
-        const model = await createHandModel(this.options.modelWorker !== false, this.options.handFocus ? 2 : 0);
+        const model = await this.requireModels().hand(
+          this.options.modelWorker !== false,
+          this.options.handFocus ? 2 : 0,
+        );
         if (this.disposed) model.close();
         else this.handModel = model;
       } catch (err) {
         this.loadingHands = false;
         if (gen !== this.generation) return;
         source.stop();
-        this.error = `手部偵測模型載入失敗（${(err as Error)?.message ?? err}），請檢查網路後重試，或不要用 ${this.options.fingers ? 'fingers' : 'handCheck'}`;
+        this.error =
+          err instanceof MissingModelsError
+            ? err.message
+            : `手部偵測模型載入失敗（${(err as Error)?.message ?? err}），請檢查網路後重試，或不要用 ${this.options.fingers ? 'fingers' : 'handCheck'}`;
         this.setStatus('error');
         return;
       }

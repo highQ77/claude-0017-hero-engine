@@ -12,6 +12,10 @@
  *   await plugins.install(camkit, { source: 'camera' });   // 'sample'：內建的範例影片，沒有攝影機也能開發
  *   const cam = world.getResource(CamKitKey)!;
  *
+ * 用 detector: 'model'、fingers、handCheck 時另外 import MediaPipe 模型（約 29 MB；只用 classic 的遊戲不要 import，打包結果就沒有它）：
+ *   import camkitModel from '@engine/packages/camkit/model';
+ *   await plugins.install(camkit, { source: 'camera', detector: 'model', models: camkitModel });
+ *
  * 遊戲也可以另外安裝 opencv 套件（@engine/packages/opencv）自己做影像處理：兩個套件共用同一份 opencv.js，只下載一次。
  *
  * 用法：
