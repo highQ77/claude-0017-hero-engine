@@ -51,7 +51,9 @@ function base64(bytes: Uint8Array): string {
 export async function writeTerrain(name: string, file: TerrainFile, data: TerrainData): Promise<void> {
   const body: Record<string, unknown> = { file, height: base64(await heightmapToPng(data.heights, file.height)) };
   if (file.layers.length > 1) body.splat = base64(await channelMapToPng(data.splat));
+  if (file.layers.length > 4 && data.splat2) body.splat2 = base64(await channelMapToPng(data.splat2));
   if (file.foliage.length > 0 && data.foliage) body.foliage = base64(await channelMapToPng(data.foliage));
+  if (file.foliage.length > 4 && data.foliage2) body.foliage2 = base64(await channelMapToPng(data.foliage2));
   await requestText(`${API}/${encodeURIComponent(name)}`, {
     method: 'PUT',
     body: JSON.stringify(body),
@@ -78,6 +80,6 @@ export async function listTextures(): Promise<string[]> {
   const assets = await request<{ path: string }[]>('/__scenes/assets');
   return assets
     .map((a) => a.path)
-    .filter((p) => /\.(png|jpe?g|webp)$/i.test(p) && !/\.(height|splat|foliage)\.png$/i.test(p))
+    .filter((p) => /\.(png|jpe?g|webp)$/i.test(p) && !/\.(height|splat|splat2|foliage|foliage2)\.png$/i.test(p))
     .sort();
 }

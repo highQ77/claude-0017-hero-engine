@@ -95,6 +95,14 @@ engine.start();
 
 <p>效能：地形的網格是平的，高度放在一張高度貼圖裡（直接用高度圖的資料），由著色器推高、算法線（陰影也一樣）。所以 <code>refresh(實體, 範圍)</code> 不用重算法線、更新網格，WebGPU 時只上傳改到的那一塊（WebGL2 整張上傳）；大地形、大筆刷時特別明顯。點選地面（<code>render.pick</code>）沿著射線在高度圖上找交點，和看到的一樣。載入時解碼圖片、換成高度圖在 Web Worker 裡做，植被整個重建時每一棵的位置也在 Worker 裡算。</p>
 
+<p>大地形（每邊超過 256 格）自動切成 64 格一塊的區塊：近的區塊每個格點一個頂點，遠的每 2、4、8 個格點一個（LOD），看不到的區塊不畫；區塊的邊有往下垂的裙邊，粗細不同的區塊之間不會有縫。貼圖最多 8 層（第 5～8 層的權重存在 <code>名稱.splat2.png</code>，8 層加起來是 100%；用 <code>paintLayer</code> 畫）。植被設了顯示距離（<code>distance</code>）時，內建形狀在接近那個距離時由 GPU 逐個像素淡出，不會整塊突然消失。</p>
+<p>一筆一筆改高度（地形編輯器、遊戲裡挖坑）：<code>controller.beginStroke(地形)</code>，每一下 <code>controller.paintHeights(地形, 筆刷種類, 筆刷, 秒數)</code>，最後 <code>await controller.endStroke(地形)</code>。WebGPU 時升高、降低、平滑、整平在 GPU 上算（compute 著色器，只算筆刷的範圍），放開時才把改到的範圍讀回 CPU 的高度圖；碰撞體、植被也是 <code>endStroke</code> 時才更新，畫的時候不用每一下都重建。畫的過程中 CPU 的高度（<code>heightAt</code>）還是舊的。WebGL2 和雜訊筆刷在 CPU 上算；<code>controller.gpuBrush = false</code> 一律在 CPU 上算。</p>
+
+<p>植被的內建形狀是程式產生的（<code>shape</code>：<code>tree</code> 闊葉樹、<code>pine</code> 松樹、<code>bush</code> 灌木、<code>grass</code> 草、<code>flower</code> 花叢、<code>rock</code> 石頭、<code>mushroom</code> 蘑菇、<code>stump</code> 樹樁、<code>log</code> 倒木、<code>crystal</code> 水晶），<code>params</code> 調參數、<code>shapeSeed</code> 換樣子（地形編輯器的物件庫可以預覽）；最多 8 種植被（第 5～8 種的密度在 <code>名稱.foliage2.png</code>）。程式裡也可以直接產生：<code>generateFoliageShape('pine', { height: 8 }, 3)</code> 傳回幾何。</p>
+
+<h2>水面</h2>
+<p>地形檔案加上 <code>water</code>（地形編輯器的「水面」）：水位以下的地方有水（湖、海）。顏色依水深（水位減地面的高度）從淺水（<code>color</code>）漸變到深水（<code>deepColor</code>，超過 <code>depth</code> 公尺），越深越不透明（<code>opacity</code>），岸邊有一圈白色的浪，表面有隨時間移動的波紋（<code>waves</code> 0～1）。水深直接從地形的高度算，用筆刷改了地面水深跟著變。點選（<code>render.pick</code>）穿過水面打到地面；水面在 <code>controller.viewOf(地形).water</code>。尋路時不想走進水裡：<code>grid.bakeFromHeights(…, { minHeight: 水位 })</code>。</p>
+
 <h2>檔案</h2>
 <ul>
   <li><code>名稱.terrain.json</code>：大小（公尺）、高度範圍、貼圖層（名稱、顏色、貼圖、重複次數）、自動上色的規則、植被種類。</li>

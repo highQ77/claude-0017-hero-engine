@@ -11,7 +11,7 @@ export type { StickToTerrainData, TerrainComponentData, TerrainStatus, TerrainVi
 export { TerrainPlugin, TerrainKey, TERRAIN_PRIORITY } from './TerrainPlugin';
 export { Heightmap } from './heightmap';
 export type { GridRect } from './heightmap';
-export { ChannelMap, applyHeightBrush, paintChannel, fillNoise } from './brushes';
+export { ChannelMap, applyHeightBrush, paintChannel, paintLayer, fillNoise } from './brushes';
 export type { TerrainBrush, HeightTool, HeightToolOptions, FillNoiseOptions } from './brushes';
 export { parseTerrainFile, stringifyTerrainFile } from './terrainFile';
 export type {
@@ -22,6 +22,7 @@ export type {
   TerrainFoliageShape,
 } from './terrainFile';
 export { scatterFoliage } from './foliage';
+export { generateFoliageShape } from './foliageShapes';
 export type { FoliageRect } from './foliage';
 export { loadTerrain, createTerrainData, heightmapToPng, channelMapToPng, decodeR16 } from './terrainData';
 export type { LoadTerrainOptions } from './terrainData';

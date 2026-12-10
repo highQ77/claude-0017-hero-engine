@@ -12,7 +12,8 @@ import { Camera, OrbitControl, RenderPlugin, SceneObject, spawn } from '../../re
 import { ScenePlugin, Transform } from '../../scene';
 import { lookAt } from '../../scene/Transform';
 import { type GridRect, Terrain, type TerrainData, TerrainPlugin } from '../../terrain';
-import { intersectTerrain } from '../../terrain/mesh';
+import type { TerrainController as TerrainPluginController } from '../../terrain/Terrain';
+import { intersectTerrain, updateWaterMesh } from '../../terrain/mesh';
 import { VIEWPORT_BG } from '../shared/viewport';
 
 /** 滑鼠在地形上的位置 */
@@ -151,6 +152,25 @@ export class TerrainView3D {
     this.updateRing();
   }
 
+  /** 開始畫一筆（碰撞體、植被放開滑鼠才更新） */
+  beginStroke(): void {
+    this.terrainPlugin.controller.beginStroke(this.entity);
+  }
+
+  /** 高度筆刷畫一下（WebGPU 時在 GPU 上算） */
+  paintHeights(
+    ...args: Parameters<TerrainPluginController['paintHeights']> extends [unknown, ...infer R] ? R : never
+  ): GridRect | null {
+    const rect = this.terrainPlugin.controller.paintHeights(this.entity, ...args);
+    if (rect) this.updateRing();
+    return rect;
+  }
+
+  /** 放開滑鼠：GPU 上畫的高度讀回來，更新碰撞體、植被 */
+  endStroke(): Promise<GridRect | null> {
+    return this.terrainPlugin.controller.endStroke(this.entity);
+  }
+
   /** 植被密度改了（rect 是密度圖的範圍）或植被種類改了（不給 rect）：重建植被 */
   refreshFoliage(rect?: GridRect | null): void {
     this.terrainPlugin.controller.refreshFoliage(this.entity, rect);
@@ -159,6 +179,12 @@ export class TerrainView3D {
   /** 每種植被幾棵 */
   foliageCounts(): number[] {
     return this.terrainPlugin.controller.foliageCounts(this.entity);
+  }
+
+  /** 即時改水面的水位、顏色（拖拉滑桿時） */
+  updateWater(water: NonNullable<TerrainData['file']['water']>): void {
+    const w = this.terrainPlugin.controller.viewOf(this.entity)?.water;
+    if (w) updateWaterMesh(w, water);
   }
 
   /** 改一層的顏色（馬上生效） */

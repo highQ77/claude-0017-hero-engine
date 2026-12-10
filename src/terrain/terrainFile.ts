@@ -2,7 +2,9 @@
  * 地形檔案（public/terrain/<名稱>.terrain.json，地形編輯器存的檔案）與它旁邊的圖：
  *   <名稱>.height.png    高度：16 位元灰階（0～65535 對應 height 的最低到最高）；8 位元灰階也可以讀
  *   <名稱>.splat.png     貼圖混合：RGBA，每個通道是一層貼圖的權重（只有一層貼圖時不需要）
+ *   <名稱>.splat2.png    第 5～8 層的貼圖混合（超過 4 層時才有；8 層的權重加起來是 255）
  *   <名稱>.foliage.png   植被密度：RGBA，每個通道一種植被（沒有植被種類時不需要）
+ *   <名稱>.foliage2.png  第 5～8 種植被的密度（超過 4 種時才有）
  *
  *   {
  *     "format": "hero-terrain",
@@ -19,19 +21,21 @@
  * - size：寬、深（公尺），地形的中心在實體的位置
  * - height：高度圖的 0 和 65535 對應的高度（公尺）
  * - 高度圖的大小（格點數）就是 PNG 的寬高；貼圖混合、植被可以是別的大小
- * - layers 最多 4 層；texture 可以省略（只用顏色）；有貼圖時顏色會乘上去（白色是原本的顏色）
+ * - layers 最多 8 層；texture 可以省略（只用顏色）；有貼圖時顏色會乘上去（白色是原本的顏色）
  * - autoPaint：自動上色的規則（地形編輯器用；遊戲不會自動套用，結果已經存在 splat.png）
+ * - water：水面（省略時沒有水）：水位以下的地方有水，顏色依水深從淺到深
  * - editor 只給地形編輯器用
  */
+import { FOLIAGE_SHAPE_KINDS, type FoliageShapeKind, type FoliageShapeParams } from './foliageShapes';
 
 /** 檔案的 format 欄位 */
 export const TERRAIN_FILE_FORMAT = 'hero-terrain';
 /** 目前的版本 */
 export const TERRAIN_FILE_VERSION = 1;
-/** 最多幾層貼圖 */
-export const MAX_TERRAIN_LAYERS = 4;
-/** 最多幾種植被 */
-export const MAX_TERRAIN_FOLIAGE = 4;
+/** 最多幾層貼圖（第 5～8 層的權重在 splat2.png） */
+export const MAX_TERRAIN_LAYERS = 8;
+/** 最多幾種植被（第 5～8 種的密度在 foliage2.png） */
+export const MAX_TERRAIN_FOLIAGE = 8;
 
 /** 一層貼圖 */
 export interface TerrainLayerDef {
@@ -59,8 +63,8 @@ export interface TerrainAutoPaintRule {
   amount?: number;
 }
 
-/** 內建的植被形狀：樹、松樹、灌木、草、石頭 */
-export type TerrainFoliageShape = 'tree' | 'pine' | 'bush' | 'grass' | 'rock';
+/** 內建的植被形狀（程式產生，可以調參數與種子；見 foliageShapes.ts）：闊葉樹、松樹、灌木、草、花叢、石頭、蘑菇、樹樁、倒木、水晶 */
+export type TerrainFoliageShape = FoliageShapeKind;
 
 /** 一種植被（樹、草、石頭…）：依植被密度圖與種子散佈，用 instancing 畫 */
 export interface TerrainFoliageDef {
@@ -70,8 +74,12 @@ export interface TerrainFoliageDef {
   model?: string;
   /** 內建的形狀（沒有模型時） */
   shape?: TerrainFoliageShape;
-  /** 顏色（內建的形狀用） */
+  /** 主要的顏色（內建的形狀用；等於 params.color，舊的檔案用這個） */
   color?: string;
+  /** 內建形狀的參數（高度、大小、顏色…，見 FOLIAGE_SHAPES；少的用預設值） */
+  params?: FoliageShapeParams;
+  /** 內建形狀的種子：換一個數字就是另一個樣子（和散佈的 seed 分開） */
+  shapeSeed?: number;
   /** 密度圖畫滿時，每 100 平方公尺幾棵 */
   density: number;
   /** 大小範圍（倍率） */
@@ -92,6 +100,27 @@ export interface TerrainFoliageDef {
   collider?: boolean;
 }
 
+/** 水面（湖、海）：水位以下的地方有水；顏色依水深（水位減地面的高度）從淺水到深水，岸邊有一圈白色的浪 */
+export interface TerrainWaterDef {
+  /** 水位（公尺，地形的區域座標） */
+  level: number;
+  /** 淺水的顏色 */
+  color: string;
+  /** 深水的顏色 */
+  deepColor: string;
+  /** 多深算深水（公尺）：超過這個深度就是深水的顏色、最不透明 */
+  depth: number;
+  /** 深水的不透明度（0～1） */
+  opacity: number;
+  /** 波紋的強度（0：平靜，1：波浪明顯） */
+  waves: number;
+}
+
+/** 水面的預設值（編輯器新增水面時用） */
+export function defaultTerrainWater(level = 0): TerrainWaterDef {
+  return { level, color: '#3fa7b8', deepColor: '#0d3550', depth: 6, opacity: 0.85, waves: 0.5 };
+}
+
 /** 地形檔案的內容 */
 export interface TerrainFile {
   /** 固定是 'hero-terrain' */
@@ -102,12 +131,14 @@ export interface TerrainFile {
   size: [number, number];
   /** 高度圖 0 和 65535 對應的高度（公尺） */
   height: [number, number];
-  /** 貼圖層（最多 4 層） */
+  /** 貼圖層（最多 8 層） */
   layers: TerrainLayerDef[];
   /** 自動上色的規則 */
   autoPaint: TerrainAutoPaintRule[];
-  /** 植被種類（最多 4 種） */
+  /** 植被種類（最多 8 種） */
   foliage: TerrainFoliageDef[];
+  /** 水面（省略時沒有水） */
+  water?: TerrainWaterDef;
   /** 編輯器用的資料（遊戲不讀） */
   editor?: Record<string, unknown>;
 }
@@ -155,7 +186,7 @@ function parseRule(i: number, raw: unknown, layers: number): TerrainAutoPaintRul
   return out;
 }
 
-const SHAPES = ['tree', 'pine', 'bush', 'grass', 'rock'] as const;
+const SHAPES = FOLIAGE_SHAPE_KINDS;
 
 function parseFoliage(i: number, raw: unknown): TerrainFoliageDef {
   const where = `第 ${i + 1} 種植被`;
@@ -188,6 +219,16 @@ function parseFoliage(i: number, raw: unknown): TerrainFoliageDef {
     if (typeof raw.color !== 'string' || !COLOR.test(raw.color)) throw new Error(`${where}的 color 要是 #rrggbb`);
     out.color = raw.color.toLowerCase();
   }
+  if (raw.params !== undefined) {
+    if (!isObject(raw.params)) throw new Error(`${where}的 params 要是物件`);
+    const params: FoliageShapeParams = {};
+    for (const [k, v] of Object.entries(raw.params)) {
+      if (isNum(v) || (typeof v === 'string' && COLOR.test(v))) params[k] = typeof v === 'string' ? v.toLowerCase() : v;
+      else throw new Error(`${where}的 params.${k} 要是數字或 #rrggbb`);
+    }
+    out.params = params;
+  }
+  if (raw.shapeSeed !== undefined) out.shapeSeed = Math.floor(num('shapeSeed', 1, 0));
   for (const key of ['castShadow', 'collider'] as const) {
     const v = raw[key];
     if (v === undefined) continue;
@@ -236,11 +277,35 @@ export function parseTerrainFile(input: unknown): TerrainFile {
     autoPaint: rawRules.map((r, i) => parseRule(i, r, layers.length)),
     foliage: rawFoliage.map((f, i) => parseFoliage(i, f)),
   };
+  if (data.water !== undefined) out.water = parseWater(data.water);
   if (data.editor !== undefined) {
     if (!isObject(data.editor)) throw new Error('editor 要是物件');
     out.editor = data.editor;
   }
   return out;
+}
+
+function parseWater(raw: unknown): TerrainWaterDef {
+  if (!isObject(raw)) throw new Error('water 要是物件 { level, color, … }');
+  const def = defaultTerrainWater();
+  const num = (key: 'level' | 'depth' | 'opacity' | 'waves', min: number, max: number) => {
+    const v = raw[key] ?? def[key];
+    if (!isNum(v) || v < min || v > max) throw new Error(`water 的 ${key} 要是 ${min}～${max} 的數字`);
+    return v;
+  };
+  const color = (key: 'color' | 'deepColor') => {
+    const v = raw[key] ?? def[key];
+    if (typeof v !== 'string' || !COLOR.test(v)) throw new Error(`water 的 ${key} 要是 #rrggbb`);
+    return v.toLowerCase();
+  };
+  return {
+    level: num('level', Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY),
+    color: color('color'),
+    deepColor: color('deepColor'),
+    depth: num('depth', 0.01, Number.POSITIVE_INFINITY),
+    opacity: num('opacity', 0, 1),
+    waves: num('waves', 0, 1),
+  };
 }
 
 /**
@@ -257,6 +322,7 @@ export function stringifyTerrainFile(file: TerrainFile): string {
     autoPaint: file.autoPaint,
     foliage: file.foliage,
   };
+  if (file.water) out.water = file.water;
   if (file.editor && Object.keys(file.editor).length) out.editor = file.editor;
   return `${JSON.stringify(out, null, 2)}\n`;
 }
@@ -266,7 +332,7 @@ export function stringifyTerrainFile(file: TerrainFile): string {
  * @param url 地形檔案的網址
  * @param kind 哪一張圖
  */
-export function terrainImageUrl(url: string, kind: 'height' | 'splat' | 'foliage'): string {
+export function terrainImageUrl(url: string, kind: 'height' | 'splat' | 'splat2' | 'foliage' | 'foliage2'): string {
   if (!url.endsWith('.terrain.json')) throw new Error(`地形檔案的名稱要是 <名稱>.terrain.json：${url}`);
   return `${url.slice(0, -'.terrain.json'.length)}.${kind}.png`;
 }

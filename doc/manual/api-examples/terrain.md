@@ -370,6 +370,17 @@ map.fill(255, 0, 0, 0);
 console.log('(0, 0) 第一層的權重：', map.sample(0, 0, 0));
 ```
 
+## paintLayer
+畫貼圖層（最多 8 層：第 1～4 層在 `splat`、第 5～8 層在 `splat2`），這一層增加時其他層依比例減少，8 層加起來是 255（地形編輯器的「貼圖」筆刷）。4 層以內（沒有 `splat2`）時和 `paintChannel` 一樣。
+
+```ts
+const file = parseTerrainFile({ format: 'hero-terrain', version: 1, size: [32, 32], height: [0, 10], layers: Array.from({ length: 6 }, (_, i) => ({ name: `L${i + 1}`, color: '#888888', tile: 4 })) });
+const data = createTerrainData(file, 33);
+data.splat2 = new ChannelMap(33, 33, 32, 32);
+paintLayer(data.splat, data.splat2, 5, { x: 0, z: 0, radius: 4, strength: 2, falloff: 0.3 }, 0.5);
+console.log('中心第 6 層的權重：', data.splat2.sample(0, 0, 1).toFixed(2), '，第 1 層：', data.splat.sample(0, 0, 0).toFixed(2));
+```
+
 ## paintChannel
 用筆刷畫通道圖：貼圖混合（`normalize`，其他層一起減少），或植被密度（只改那個通道，強度負數是擦掉）。
 
@@ -481,4 +492,20 @@ for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) view.setUint16((r * 4 + 
 const img = decodeR16(bytes);
 console.log('大小：', img.width, '×', img.height, '，', img.depth, '位元');
 console.log('第一列：', Array.from(img.data.slice(0, 4)).join(', '));
+```
+
+## generateFoliageShape
+程式產生植被與小物件的幾何（低多邊形、頂點顏色，底部在 y = 0）：`tree`、`pine`、`bush`、`grass`、`flower`、`rock`、`mushroom`、`stump`、`log`、`crystal`。參數少的用預設值；同樣的參數、同樣的種子形狀一樣。地形植被的 `shape`、`params`、`shapeSeed` 用的就是它（地形編輯器的物件庫）。
+
+```ts
+spawn.camera(world, { position: [0, 3, 9], target: [0, 1.5, 0] });
+spawn.defaultLights(world);
+const kinds = ['tree', 'pine', 'bush', 'flower', 'rock', 'mushroom', 'stump', 'crystal'] as const;
+kinds.forEach((kind, i) => {
+  const mesh = create.mesh(generateFoliageShape(kind, {}, 7), create.material({ standard: { vertexColors: true, flatShading: true } }), {
+    position: [(i - 3.5) * 1.6, 0, 0],
+  });
+  world.spawn(Transform, SceneObject.with({ object: mesh }));
+});
+engine.start();
 ```

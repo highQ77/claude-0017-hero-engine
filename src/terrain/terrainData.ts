@@ -2,7 +2,7 @@
  * 載入後的地形：檔案（設定）＋高度圖＋貼圖混合＋植被密度。
  * 遊戲用 Terrain 元件的 src 自動載入；編輯器用同樣的函式讀寫。
  */
-import { ChannelMap } from './brushes';
+import { ChannelMap, writeWeights } from './brushes';
 import { Heightmap } from './heightmap';
 import { setPrebuiltMesh } from './meshArrays';
 import { decodeTerrainInWorker, terrainWorkerAvailable } from './terrainWorker';
@@ -21,10 +21,14 @@ export interface TerrainData {
   file: TerrainFile;
   /** 高度（公尺） */
   heights: Heightmap;
-  /** 貼圖混合（每個通道一層的權重） */
+  /** 貼圖混合（每個通道一層的權重；第 0～3 層） */
   splat: ChannelMap;
-  /** 植被密度（沒有植被時 null） */
+  /** 第 4～7 層的貼圖混合（超過 4 層時；大小和 splat 一樣） */
+  splat2?: ChannelMap | null;
+  /** 植被密度（沒有植被時 null；第 1～4 種） */
   foliage: ChannelMap | null;
+  /** 第 5～8 種植被的密度（超過 4 種時） */
+  foliage2?: ChannelMap | null;
 }
 
 /**
@@ -114,17 +118,23 @@ export function channelMapToPng(map: ChannelMap): Promise<Uint8Array> {
  * @param heights 高度圖
  * @param splat 貼圖混合（直接改）
  * @param rules 規則
+ * @param splat2 第 4～7 層的貼圖混合（超過 4 層時）
  * @example
  * autoPaint(data.heights, data.splat, [{ layer: 1, slope: [30, 90], blend: 8 }, { layer: 2, height: [25, 100] }]);
  */
-export function autoPaint(heights: Heightmap, splat: ChannelMap, rules: readonly TerrainAutoPaintRule[]): void {
-  const w = [0, 0, 0, 0];
+export function autoPaint(
+  heights: Heightmap,
+  splat: ChannelMap,
+  rules: readonly TerrainAutoPaintRule[],
+  splat2: ChannelMap | null = null,
+): void {
+  const w = [0, 0, 0, 0, 0, 0, 0, 0];
   for (let y = 0; y < splat.height; y++) {
     const z = splat.zOf(y);
     for (let x = 0; x < splat.width; x++) {
       const px = splat.xOf(x);
+      w.fill(0);
       w[0] = 1;
-      w[1] = w[2] = w[3] = 0;
       let slope = -1;
       const h = heights.sample(px, z);
       for (const rule of rules) {
@@ -136,20 +146,28 @@ export function autoPaint(heights: Heightmap, splat: ChannelMap, rules: readonly
           k *= rangeWeight(slope, rule.slope, blend);
         }
         if (k <= 0) continue;
-        for (let i = 0; i < 4; i++) w[i] *= 1 - k;
+        for (let i = 0; i < 8; i++) w[i] *= 1 - k;
         w[rule.layer] += k;
       }
       const o = (y * splat.width + x) * 4;
-      let sum = 0;
-      for (let i = 0; i < 4; i++) {
-        splat.data[o + i] = Math.round(w[i] * 255);
-        sum += splat.data[o + i];
-      }
       // 四捨五入的誤差補到最大的那一層
-      if (sum !== 255) {
-        let m = 0;
-        for (let i = 1; i < 4; i++) if (w[i] > w[m]) m = i;
-        splat.data[o + m] += 255 - sum;
+      let m = 0;
+      for (let i = 1; i < 8; i++) if (w[i] > w[m]) m = i;
+      if (splat2)
+        writeWeights(
+          splat.data,
+          splat2.data,
+          o,
+          w.map((v) => v * 255),
+          m,
+        );
+      else {
+        let sum = 0;
+        for (let i = 0; i < 4; i++) {
+          splat.data[o + i] = Math.round(w[i] * 255);
+          sum += splat.data[o + i];
+        }
+        if (sum !== 255) splat.data[o + Math.min(m, 3)] += 255 - sum;
       }
     }
   }
@@ -218,7 +236,7 @@ export async function loadTerrain(
   } catch (e) {
     throw new Error(`${key}：${(e as Error).message}`);
   }
-  const bytesOf = async (kind: 'height' | 'splat' | 'foliage', needed: boolean) => {
+  const bytesOf = async (kind: 'height' | 'splat' | 'splat2' | 'foliage' | 'foliage2', needed: boolean) => {
     if (!needed) return null;
     const u = terrainImageUrl(key, kind);
     const bytes = new Uint8Array(await (await get(u)).arrayBuffer());
@@ -226,24 +244,32 @@ export async function loadTerrain(
     return { u, bytes };
   };
   // 只有一層貼圖時不需要貼圖混合；沒有植被種類時不需要植被密度
-  const [hb, sb, fb] = await Promise.all([
+  const [hb, sb, fb, s2b, f2b] = await Promise.all([
     bytesOf('height', true),
     bytesOf('splat', file.layers.length > 1),
     bytesOf('foliage', file.foliage.length > 0),
+    bytesOf('splat2', file.layers.length > 4),
+    bytesOf('foliage2', file.foliage.length > 4),
   ]);
   // Worker：解碼、換算、算網格頂點都在那裡做（送複本過去，出錯時這裡還能自己做）
   if (options.worker !== false) {
     if (terrainWorkerAvailable()) {
       try {
         const copy = (b: { bytes: Uint8Array } | null) => (b ? (b.bytes.slice().buffer as ArrayBuffer) : undefined);
-        const r = await decodeTerrainInWorker(file, { height: copy(hb)!, splat: copy(sb), foliage: copy(fb) });
+        const r = await decodeTerrainInWorker(file, {
+          height: copy(hb)!,
+          splat: copy(sb),
+          foliage: copy(fb),
+          splat2: copy(s2b),
+          foliage2: copy(f2b),
+        });
         setPrebuiltMesh(r.heights, r.mesh);
         let splat = r.splat;
         if (!splat) {
           splat = new ChannelMap(r.heights.cols, r.heights.rows, file.size[0], file.size[1]);
           splat.fill(255, 0, 0, 0);
         }
-        return { file, heights: r.heights, splat, foliage: r.foliage };
+        return { file, heights: r.heights, splat, foliage: r.foliage, splat2: r.splat2, foliage2: r.foliage2 };
       } catch (e) {
         console.warn(`[terrain] ${key} 在 Worker 裡解碼失敗，改在主執行緒上：${(e as Error).message}`);
       }
@@ -257,7 +283,7 @@ export async function loadTerrain(
       throw new Error(`${b.u}：${(e as Error).message}`);
     }
   };
-  const [h, s, f] = await Promise.all([png(hb), png(sb), png(fb)]);
+  const [h, s, f, s2, f2] = await Promise.all([png(hb), png(sb), png(fb), png(s2b), png(f2b)]);
   const heights = heightmapFromPng(h!, file);
   let splat: ChannelMap;
   if (s) splat = channelMapFromPng(s, file);
@@ -265,5 +291,12 @@ export async function loadTerrain(
     splat = new ChannelMap(heights.cols, heights.rows, file.size[0], file.size[1]);
     splat.fill(255, 0, 0, 0);
   }
-  return { file, heights, splat, foliage: f ? channelMapFromPng(f, file) : null };
+  return {
+    file,
+    heights,
+    splat,
+    foliage: f ? channelMapFromPng(f, file) : null,
+    splat2: s2 ? channelMapFromPng(s2, file) : null,
+    foliage2: f2 ? channelMapFromPng(f2, file) : null,
+  };
 }

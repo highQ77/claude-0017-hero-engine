@@ -71,15 +71,32 @@ const toChannels = (m: ChannelsMsg | null) => (m ? new ChannelMap(m.width, m.hei
  */
 export async function decodeTerrainInWorker(
   file: TerrainFile,
-  images: { height: ArrayBuffer; splat?: ArrayBuffer; foliage?: ArrayBuffer },
-): Promise<{ heights: Heightmap; splat: ChannelMap | null; foliage: ChannelMap | null; mesh: TerrainMeshArrays }> {
-  const transfer = [images.height, images.splat, images.foliage].filter((b): b is ArrayBuffer => !!b);
+  images: {
+    height: ArrayBuffer;
+    splat?: ArrayBuffer;
+    foliage?: ArrayBuffer;
+    splat2?: ArrayBuffer;
+    foliage2?: ArrayBuffer;
+  },
+): Promise<{
+  heights: Heightmap;
+  splat: ChannelMap | null;
+  foliage: ChannelMap | null;
+  splat2: ChannelMap | null;
+  foliage2: ChannelMap | null;
+  mesh: TerrainMeshArrays;
+}> {
+  const transfer = [images.height, images.splat, images.foliage, images.splat2, images.foliage2].filter(
+    (b): b is ArrayBuffer => !!b,
+  );
   const r = await request<'loaded'>({ type: 'load', file, ...images }, transfer);
   const h = r.heights;
   return {
     heights: new Heightmap(h.cols, h.rows, h.sizeX, h.sizeZ, h.data),
     splat: toChannels(r.splat),
     foliage: toChannels(r.foliage),
+    splat2: toChannels(r.splat2),
+    foliage2: toChannels(r.foliage2),
     mesh: r.mesh,
   };
 }
@@ -90,21 +107,26 @@ export async function decodeTerrainInWorker(
  */
 export async function scatterFoliageInWorker(
   heights: Heightmap,
-  density: ChannelMap,
+  density: ChannelMap | null,
+  density2: ChannelMap | null,
   types: { def: TerrainFoliageDef; channel: number }[],
   chunk: number,
 ): Promise<[string, Float32Array][][]> {
   const h = heights.data.slice();
-  const d = density.data.slice();
+  const msg = (m: ChannelMap | null) =>
+    m && { data: m.data.slice(), width: m.width, height: m.height, sizeX: m.sizeX, sizeZ: m.sizeZ };
+  const d = msg(density);
+  const d2 = msg(density2);
   const r = await request<'foliage'>(
     {
       type: 'foliage',
       heights: { data: h, cols: heights.cols, rows: heights.rows, sizeX: heights.sizeX, sizeZ: heights.sizeZ },
-      density: { data: d, width: density.width, height: density.height, sizeX: density.sizeX, sizeZ: density.sizeZ },
+      density: d,
+      density2: d2,
       types,
       chunk,
     },
-    [h.buffer, d.buffer],
+    [h.buffer, ...(d ? [d.data.buffer] : []), ...(d2 ? [d2.data.buffer] : [])],
   );
   return r.types;
 }

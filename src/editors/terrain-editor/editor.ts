@@ -8,7 +8,8 @@
  *
  * 格式與筆刷、自動上色都在引擎（src/terrain），遊戲和編輯器用同一份程式。
  */
-import { ChannelMap, Heightmap, applyHeightBrush, fillNoise, paintChannel, type HeightTool } from '../../terrain';
+import { ChannelMap, Heightmap, fillNoise, paintChannel, type HeightTool } from '../../terrain';
+import { paintLayer as paintLayerWeights, writeWeights } from '../../terrain/brushes';
 import { decodePng } from '../../terrain/png';
 import { autoPaint, createTerrainData, decodeR16, fitHeightRange, heightmapFromPng } from '../../terrain/terrainData';
 import { FOLIAGE_SHAPE_COLORS } from '../../terrain/foliage';
@@ -21,6 +22,7 @@ import {
   type TerrainFile,
   type TerrainFoliageDef,
   type TerrainFoliageShape,
+  defaultTerrainWater,
 } from '../../terrain/terrainFile';
 import type { TerrainData } from '../../terrain';
 import { showAlert, showConfirm, showPrompt, dialogOpen } from '../shared/dialog';
@@ -36,6 +38,8 @@ import {
   writeTerrain,
 } from './files';
 import { TerrainView3D, type TerrainPoint } from './view';
+import { type LibraryItem, ObjectLibrary } from './library';
+import { FOLIAGE_SHAPES, FOLIAGE_SHAPE_KINDS, foliageShapeParams } from '../../terrain/foliageShapes';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -82,7 +86,11 @@ interface Snapshot {
   splat: Uint8Array;
   splatW: number;
   splatH: number;
+  /** 第 5～8 層（超過 4 層時） */
+  splat2: Uint8Array | null;
   foliage: Uint8Array | null;
+  /** 第 5～8 種植被的密度 */
+  foliage2: Uint8Array | null;
   folW: number;
   folH: number;
 }
@@ -112,6 +120,16 @@ const redoStack: Snapshot[] = [];
 
 const view = new TerrainView3D($('viewport'));
 
+/** 物件庫（右邊面板）：程式產生的物件，預覽、調參數與種子 */
+const library = new ObjectLibrary($('library'), {
+  onAdd: (item) => addFoliageItem(item),
+  onApply: (item) => applyFoliageItem(item),
+  applyTarget: () => {
+    const def = file?.foliage[paintFoliage];
+    return def && !def.model ? def.name : null;
+  },
+});
+
 // ───────── 復原 ─────────
 
 function snapshot(): Snapshot {
@@ -123,7 +141,9 @@ function snapshot(): Snapshot {
     splat: data!.splat.data.slice(),
     splatW: data!.splat.width,
     splatH: data!.splat.height,
+    splat2: data!.splat2?.data.slice() ?? null,
     foliage: data!.foliage?.data.slice() ?? null,
+    foliage2: data!.foliage2?.data.slice() ?? null,
     folW: data!.foliage?.width ?? 0,
     folH: data!.foliage?.height ?? 0,
   };
@@ -132,7 +152,10 @@ function snapshot(): Snapshot {
 /** 復原最多保留的步數（依地形大小，大約 200MB 以內） */
 function undoLimit(): number {
   if (!data) return 50;
-  const bytes = data.heights.data.length * 4 + data.splat.data.length + (data.foliage?.data.length ?? 0);
+  const bytes =
+    data.heights.data.length * 4 +
+    data.splat.data.length * (data.splat2 ? 2 : 1) +
+    (data.foliage?.data.length ?? 0) * (data.foliage2 ? 2 : 1);
   return Math.max(5, Math.min(60, Math.floor(200e6 / bytes)));
 }
 
@@ -150,7 +173,9 @@ function restore(s: Snapshot): void {
   const heights = new Heightmap(s.cols, s.rows, file.size[0], file.size[1], s.heights.slice());
   const splat = new ChannelMap(s.splatW, s.splatH, file.size[0], file.size[1], s.splat.slice());
   const foliage = s.foliage ? new ChannelMap(s.folW, s.folH, file.size[0], file.size[1], s.foliage.slice()) : null;
-  data = { file, heights, splat, foliage };
+  const splat2 = s.splat2 ? new ChannelMap(s.splatW, s.splatH, file.size[0], file.size[1], s.splat2.slice()) : null;
+  const foliage2 = s.foliage2 ? new ChannelMap(s.folW, s.folH, file.size[0], file.size[1], s.foliage2.slice()) : null;
+  data = { file, heights, splat, foliage, splat2, foliage2 };
   view.setData(data, !sameSize);
   paintLayer = Math.min(paintLayer, file.layers.length - 1);
   paintFoliage = Math.max(0, Math.min(paintFoliage, file.foliage.length - 1));
@@ -316,39 +341,67 @@ function brushAt(p: TerrainPoint) {
   };
 }
 
+/** 上一筆還在讀回 GPU 上畫的高度：這一筆不畫（復原要用正確的高度） */
+let strokeEnding: Promise<unknown> | null = null;
+let skipStroke = false;
+
 view.onStroke = (p, dt, first) => {
   if (!data || !file) return;
   if (first) {
+    skipStroke = !!strokeEnding;
+    if (skipStroke) return;
     strokeBefore = snapshot();
     flattenTarget = p.y;
+    view.beginStroke();
   }
+  if (skipStroke) return;
   const b = brushAt(p);
   if (prefs.get('mode') === 'height') {
     const tool = prefs.get('tool');
     // 強度 0～1 換成每秒的量：升高、降低、雜訊和半徑成比例（大筆刷改得多），平滑、整平是每秒接近幾成
     const k = prefs.get('strength');
     const strength = tool === 'smooth' || tool === 'flatten' ? k * 3 : k * Math.max(1, b.radius) * 0.8;
-    const rect = applyHeightBrush(data.heights, tool, { ...b, strength }, dt, {
+    // WebGPU 時在 GPU 上算（放開滑鼠才讀回）；碰撞體、植被放開滑鼠才更新
+    view.paintHeights(tool, { ...b, strength }, dt, {
       target: flattenTarget,
       noiseScale: Math.max(2, b.radius / 2),
       seed: 7,
     });
-    if (rect) view.refresh(rect);
   } else if (prefs.get('mode') === 'paint') {
-    const rect = paintChannel(data.splat, paintLayer, { ...b, strength: prefs.get('strength') * 4 }, dt, true);
+    const rect = paintLayerWeights(
+      data.splat,
+      data.splat2 ?? null,
+      paintLayer,
+      {
+        ...b,
+        strength: prefs.get('strength') * 4,
+      },
+      dt,
+    );
     if (rect) view.refresh(null);
-  } else if (data.foliage && paintFoliage < file.foliage.length) {
+  } else if (paintFoliage < file.foliage.length) {
     const k = prefs.get('strength') * 4 * (prefs.get('erase') ? -1 : 1);
-    const rect = paintChannel(data.foliage, paintFoliage, { ...b, strength: k }, dt, false);
+    // 第 5～8 種的密度在 foliage2
+    const map = ensureFoliageMap(paintFoliage);
+    const rect = paintChannel(map, paintFoliage % 4, { ...b, strength: k }, dt, false);
     if (rect) view.refreshFoliage(rect);
   }
 };
 
 view.onStrokeEnd = () => {
-  if (strokeBefore) pushUndo(strokeBefore);
+  if (skipStroke) {
+    skipStroke = false;
+    return;
+  }
+  const before = strokeBefore;
   strokeBefore = null;
-  renderTerrainInfo();
-  renderFoliageCounts();
+  const done = view.endStroke().finally(() => {
+    if (strokeEnding === done) strokeEnding = null;
+    if (before) pushUndo(before);
+    renderTerrainInfo();
+    renderFoliageCounts();
+  });
+  strokeEnding = done;
 };
 
 view.onBuilt = () => renderFoliageCounts();
@@ -360,10 +413,12 @@ view.onHover = (p) => {
     return;
   }
   const slope = data.heights.slope(p.x, p.z);
-  const w = [0, 1, 2, 3]
+  const w = [0, 1, 2, 3, 4, 5, 6, 7]
     .slice(0, file?.layers.length ?? 1)
-    .map((k) => Math.round(data!.splat.sample(p.x, p.z, k) * 100));
-  const f = (file?.foliage ?? []).map((_, k) => Math.round((data!.foliage?.sample(p.x, p.z, k) ?? 0) * 100));
+    .map((k) => Math.round(layerWeight(p.x, p.z, k) * 100));
+  const f = (file?.foliage ?? []).map((_, k) =>
+    Math.round(((k < 4 ? data!.foliage : data!.foliage2)?.sample(p.x, p.z, k % 4) ?? 0) * 100),
+  );
   el.textContent = `x ${p.x.toFixed(1)}  z ${p.z.toFixed(1)}  高 ${p.y.toFixed(2)}  坡 ${slope.toFixed(0)}°  層 ${w.join('/')}${f.length ? `  植被 ${f.join('/')}` : ''}`;
 };
 
@@ -422,6 +477,7 @@ function renderTools(): void {
 
 function selectFoliage(i: number): void {
   paintFoliage = i;
+  library.refreshTarget();
   prefs.set('mode', 'foliage');
   renderTools();
   renderFoliage();
@@ -545,6 +601,9 @@ function addLayer(): void {
   pushUndo();
   const i = file.layers.length;
   file.layers.push({ name: LAYER_NAMES[i] ?? `第 ${i + 1} 層`, color: LAYER_COLORS[i] ?? '#888888', tile: 20 });
+  // 第 5 層起：權重放在第二張貼圖混合（和第一張一樣大，一開始全部是 0）
+  if (file.layers.length > 4 && !data.splat2)
+    data.splat2 = new ChannelMap(data.splat.width, data.splat.height, file.size[0], file.size[1]);
   view.rebuild();
   renderAll();
 }
@@ -553,15 +612,20 @@ function removeLayer(i: number): void {
   if (!file || !data || file.layers.length <= 1) return;
   pushUndo();
   file.layers.splice(i, 1);
-  // 貼圖混合：這一層的權重給第一層（刪的是第一層時給新的第一層），後面的通道往前移
+  // 貼圖混合：這一層的權重給第一層（刪的是第一層時給新的第一層），後面的層往前移（8 層時跨兩張）
   const d = data.splat.data;
+  const d2 = data.splat2?.data ?? null;
   for (let p = 0; p < d.length; p += 4) {
-    const w = [d[p], d[p + 1], d[p + 2], d[p + 3]];
+    const w = [d[p], d[p + 1], d[p + 2], d[p + 3], ...(d2 ? [d2[p], d2[p + 1], d2[p + 2], d2[p + 3]] : [0, 0, 0, 0])];
     const removed = w.splice(i, 1)[0];
     w.push(0);
     w[0] += removed;
-    for (let k = 0; k < 4; k++) d[p + k] = w[k];
+    for (let k = 0; k < 4; k++) {
+      d[p + k] = w[k];
+      if (d2) d2[p + k] = w[k + 4];
+    }
   }
+  if (file.layers.length <= 4) data.splat2 = null;
   // 規則：刪掉指向這一層的，後面的層號減一
   file.autoPaint = file.autoPaint
     .filter((r) => r.layer !== i)
@@ -661,7 +725,7 @@ function addRule(): void {
 function applyAutoPaint(): void {
   if (!file || !data) return;
   pushUndo();
-  autoPaint(data.heights, data.splat, file.autoPaint as TerrainAutoPaintRule[]);
+  autoPaint(data.heights, data.splat, file.autoPaint as TerrainAutoPaintRule[], data.splat2 ?? null);
   view.refresh(null);
 }
 
@@ -682,7 +746,43 @@ function renderCode(): void {
   ].join('\n');
 }
 
+function renderWater(): void {
+  const on = $<HTMLInputElement>('waterOn');
+  on.disabled = !file;
+  on.checked = !!file?.water;
+  $('waterBox').hidden = !file?.water;
+  const w = file?.water;
+  if (!w || !data) return;
+  const [lo, hi] = data.heights.range();
+  const lv = $<HTMLInputElement>('waterLevel');
+  lv.min = String(Math.floor(Math.min(lo, w.level) - 1));
+  lv.max = String(Math.ceil(Math.max(hi, w.level) + 1));
+  lv.value = String(w.level);
+  $<HTMLInputElement>('waterLevelNum').value = w.level.toFixed(1);
+  $<HTMLInputElement>('waterColor').value = w.color;
+  $<HTMLInputElement>('waterDeep').value = w.deepColor;
+  $<HTMLInputElement>('waterDepth').value = String(w.depth);
+  $<HTMLInputElement>('waterOpacity').value = String(w.opacity);
+  $<HTMLInputElement>('waterWaves').value = String(w.waves);
+}
+
+/** 改水面：live 為 true 時只即時更新水位、顏色（拖拉中），否則記錄復原並重建 */
+let waterBefore: Snapshot | null = null;
+function editWater(fn: (w: NonNullable<TerrainFile['water']>) => void, live: boolean): void {
+  if (!file?.water) return;
+  waterBefore ??= snapshot();
+  fn(file.water);
+  if (live) view.updateWater(file.water);
+  else {
+    pushUndo(waterBefore);
+    waterBefore = null;
+    view.rebuild();
+    renderWater();
+  }
+}
+
 function renderAll(): void {
+  renderWater();
   renderHeader();
   renderTools();
   renderTerrainInfo();
@@ -694,13 +794,7 @@ function renderAll(): void {
 
 // ───────── 植被 ─────────
 
-const SHAPE_NAMES: [TerrainFoliageShape, string][] = [
-  ['tree', '樹'],
-  ['pine', '松樹'],
-  ['bush', '灌木'],
-  ['grass', '草'],
-  ['rock', '石頭'],
-];
+const SHAPE_NAMES: [TerrainFoliageShape, string][] = FOLIAGE_SHAPE_KINDS.map((k) => [k, FOLIAGE_SHAPES[k].label]);
 
 function renderFoliageCounts(): void {
   const counts = view.foliageCounts();
@@ -750,16 +844,31 @@ function renderFoliage(): void {
         } else {
           delete def.model;
           def.shape = v as TerrainFoliageShape;
-          def.color = FOLIAGE_SHAPE_COLORS[def.shape];
+          delete def.color;
+          def.params = foliageShapeParams(def.shape);
         }
       }, true);
     const color = el('input', {
       type: 'color',
-      value: def.color ?? FOLIAGE_SHAPE_COLORS[def.shape ?? 'tree'],
-      title: '顏色（內建的形狀）',
+      value: String(def.params?.color ?? def.color ?? FOLIAGE_SHAPE_COLORS[def.shape ?? 'tree']),
+      title: '主要的顏色（內建的形狀；其他參數按「外觀」在物件庫調）',
     });
     color.disabled = !!def.model;
-    color.onchange = () => editFoliage(() => (def.color = color.value));
+    color.onchange = () =>
+      editFoliage(() => {
+        delete def.color;
+        def.params = { ...def.params, color: color.value };
+      });
+    const look = el(
+      'button',
+      { class: 'ghost', title: '在物件庫打開這一種的形狀、參數、種子（調好後按「套用」）' },
+      '外觀',
+    );
+    look.disabled = !!def.model;
+    look.onclick = () => {
+      selectFoliage(i);
+      library.load(itemOf(def));
+    };
 
     const num = (value: number, attrs: Record<string, string>, apply: (v: number) => void) => {
       const input = el('input', { type: 'number', value: String(value), ...attrs });
@@ -854,7 +963,7 @@ function renderFoliage(): void {
       el(
         'div',
         { class: 'sub', style: 'flex-direction:column;align-items:stretch' },
-        el('div', { style: 'display:flex;gap:5px;align-items:center' }, kind, count),
+        el('div', { style: 'display:flex;gap:5px;align-items:center' }, kind, look, count),
         el(
           'div',
           { class: 'grid' },
@@ -883,47 +992,95 @@ function renderFoliage(): void {
   });
   $<HTMLButtonElement>('addFoliageBtn').disabled = file.foliage.length >= MAX_TERRAIN_FOLIAGE || !data;
   renderFoliageCounts();
+  library.refreshTarget();
 }
 
-function ensureFoliageMap(): ChannelMap {
-  if (!data!.foliage)
-    data!.foliage = new ChannelMap(data!.heights.cols, data!.heights.rows, file!.size[0], file!.size[1]);
-  return data!.foliage;
+/** 第 i 種植被的密度圖（第 1～4 種在 foliage、第 5～8 種在 foliage2；還沒有時建立） */
+function ensureFoliageMap(i = 0): ChannelMap {
+  const make = () => new ChannelMap(data!.heights.cols, data!.heights.rows, file!.size[0], file!.size[1]);
+  data!.foliage ??= make();
+  if (i < 4) return data!.foliage;
+  data!.foliage2 ??= make();
+  return data!.foliage2;
 }
 
 function addFoliage(): void {
+  library.add();
+}
+
+/** 物件庫的物件加成一種植被 */
+function addFoliageItem(item: LibraryItem): void {
   if (!file || !data || file.foliage.length >= MAX_TERRAIN_FOLIAGE) return;
   const i = file.foliage.length;
-  const shape = (['tree', 'grass', 'rock', 'pine'] as const)[i];
+  const shape = item.kind;
+  const small = shape === 'grass' || shape === 'flower' || shape === 'mushroom';
   const def: TerrainFoliageDef = {
-    name: SHAPE_NAMES.find(([s]) => s === shape)![1],
+    name: FOLIAGE_SHAPES[shape].label,
     shape,
-    color: FOLIAGE_SHAPE_COLORS[shape],
-    density: shape === 'grass' ? 100 : shape === 'rock' ? 2 : 4,
+    params: { ...item.params },
+    shapeSeed: item.seed,
+    density: shape === 'grass' ? 100 : small ? 20 : shape === 'rock' || shape === 'crystal' ? 2 : 4,
     scale: shape === 'rock' ? [0.5, 1.5] : [0.8, 1.3],
-    align: shape === 'grass' || shape === 'rock' ? 1 : 0,
+    align: small || shape === 'rock' || shape === 'log' ? 1 : 0,
     maxSlope: shape === 'rock' ? 60 : 35,
     seed: i + 1,
   };
-  if (shape === 'grass') def.distance = 80;
+  if (small) def.distance = 80;
+  if (!FOLIAGE_SHAPES[shape].castShadow) def.castShadow = false;
   editFoliage(() => {
-    ensureFoliageMap();
+    ensureFoliageMap(i);
     file!.foliage.push(def);
   }, true);
   selectFoliage(i);
+}
+
+/** 物件庫的物件套用到選取的植被（換形狀、參數、種子） */
+function applyFoliageItem(item: LibraryItem): void {
+  const def = file?.foliage[paintFoliage];
+  if (!def) return;
+  editFoliage(() => {
+    delete def.model;
+    delete def.color;
+    def.shape = item.kind;
+    def.params = { ...item.params };
+    def.shapeSeed = item.seed;
+  }, true);
+}
+
+/** 一種植被的外觀（物件庫用） */
+function itemOf(def: TerrainFoliageDef): LibraryItem {
+  const kind = def.shape ?? 'tree';
+  return {
+    kind,
+    params: foliageShapeParams(kind, { ...(def.color ? { color: def.color } : {}), ...def.params }),
+    seed: def.shapeSeed ?? 1,
+  };
 }
 
 function removeFoliage(i: number): void {
   if (!file || !data) return;
   editFoliage(() => {
     file!.foliage.splice(i, 1);
-    // 後面的通道往前移
+    // 後面的種類往前移（8 種時跨兩張密度圖）
     const d = data!.foliage?.data;
+    const d2 = data!.foliage2?.data ?? null;
     if (d)
       for (let p = 0; p < d.length; p += 4) {
-        for (let k = i; k < 3; k++) d[p + k] = d[p + k + 1];
-        d[p + 3] = 0;
+        const w = [
+          d[p],
+          d[p + 1],
+          d[p + 2],
+          d[p + 3],
+          ...(d2 ? [d2[p], d2[p + 1], d2[p + 2], d2[p + 3]] : [0, 0, 0, 0]),
+        ];
+        w.splice(i, 1);
+        w.push(0);
+        for (let k = 0; k < 4; k++) {
+          d[p + k] = w[k];
+          if (d2) d2[p + k] = w[k + 4];
+        }
       }
+    if (file!.foliage.length <= 4) data!.foliage2 = null;
     if (!file!.foliage.length) data!.foliage = null;
     paintFoliage = Math.max(0, Math.min(paintFoliage, file!.foliage.length - 1));
   }, true);
@@ -933,13 +1090,13 @@ function removeFoliage(i: number): void {
 function fillFoliage(i: number, how: string): void {
   if (!file || !data) return;
   editFoliage(() => {
-    const map = ensureFoliageMap();
+    const map = ensureFoliageMap(i);
     for (let y = 0; y < map.height; y++)
       for (let x = 0; x < map.width; x++) {
-        const o = (y * map.width + x) * 4 + i;
+        const o = (y * map.width + x) * 4 + (i % 4);
         if (how === 'all') map.data[o] = 255;
         else if (how === 'none') map.data[o] = 0;
-        else map.data[o] = Math.round(data!.splat.sample(map.xOf(x), map.zOf(y), Number(how)) * 255);
+        else map.data[o] = Math.round(layerWeight(map.xOf(x), map.zOf(y), Number(how)) * 255);
       }
   });
 }
@@ -956,7 +1113,10 @@ function resize(): void {
   // 格點不變，只是間距變了
   data.heights = new Heightmap(data.heights.cols, data.heights.rows, x, z, data.heights.data);
   data.splat = new ChannelMap(data.splat.width, data.splat.height, x, z, data.splat.data);
+  if (data.splat2) data.splat2 = new ChannelMap(data.splat2.width, data.splat2.height, x, z, data.splat2.data);
   if (data.foliage) data.foliage = new ChannelMap(data.foliage.width, data.foliage.height, x, z, data.foliage.data);
+  if (data.foliage2)
+    data.foliage2 = new ChannelMap(data.foliage2.width, data.foliage2.height, x, z, data.foliage2.data);
   data.file = file;
   view.setData(data, true);
   renderAll();
@@ -968,10 +1128,38 @@ function resample(): void {
   if (!n || n === data.heights.cols) return;
   pushUndo();
   data.heights = data.heights.resample(n, n);
-  data.splat = resampleChannels(data.splat, n, n);
+  [data.splat, data.splat2] = resampleSplats(data.splat, data.splat2 ?? null, n, n);
   if (data.foliage) data.foliage = resampleChannels(data.foliage, n, n, false);
+  if (data.foliage2) data.foliage2 = resampleChannels(data.foliage2, n, n, false);
   view.setData(data, false);
   renderAll();
+}
+
+/** 貼圖混合換大小：8 層（有 splat2 時）一起正規化，加起來是 255 */
+function resampleSplats(a: ChannelMap, b: ChannelMap | null, w: number, hgt: number): [ChannelMap, ChannelMap | null] {
+  if (!b) return [resampleChannels(a, w, hgt), null];
+  const ra = resampleChannels(a, w, hgt, false);
+  const rb = resampleChannels(b, w, hgt, false);
+  const weights = new Array<number>(8);
+  for (let o = 0; o < ra.data.length; o += 4) {
+    let sum = 0;
+    for (let k = 0; k < 4; k++) {
+      weights[k] = ra.data[o + k];
+      weights[k + 4] = rb.data[o + k];
+    }
+    for (const v of weights) sum += v;
+    const scaled = weights.map((v) => (sum > 0 ? (v / sum) * 255 : 0));
+    if (sum <= 0) scaled[0] = 255;
+    writeWeights(ra.data, rb.data, o, scaled, scaled.indexOf(Math.max(...scaled)));
+  }
+  return [ra, rb];
+}
+
+/** 第 layer 層在 (x, z) 的權重（0～1；第 5～8 層在 splat2） */
+function layerWeight(x: number, z: number, layer: number): number {
+  if (!data) return 0;
+  if (layer < 4) return data.splat.sample(x, z, layer);
+  return data.splat2?.sample(x, z, layer - 4) ?? 0;
 }
 
 /** 通道圖換大小（雙線性內插；normalize 時讓四個通道加起來是 255，貼圖混合用） */
@@ -1034,9 +1222,11 @@ async function importHeightmap(f: File): Promise<void> {
   const heights = heightmapFromPng(img, { ...file, height: [lo, hi] });
   data.heights = heights;
   if (data.splat.width !== heights.cols || data.splat.height !== heights.rows)
-    data.splat = resampleChannels(data.splat, heights.cols, heights.rows);
+    [data.splat, data.splat2] = resampleSplats(data.splat, data.splat2 ?? null, heights.cols, heights.rows);
   if (data.foliage && (data.foliage.width !== heights.cols || data.foliage.height !== heights.rows))
     data.foliage = resampleChannels(data.foliage, heights.cols, heights.rows, false);
+  if (data.foliage2 && (data.foliage2.width !== heights.cols || data.foliage2.height !== heights.rows))
+    data.foliage2 = resampleChannels(data.foliage2, heights.cols, heights.rows, false);
   view.setData(data, true);
   renderAll();
 }
@@ -1097,6 +1287,29 @@ $('noiseBtn').onclick = () => regenerate(false);
 $('flatBtn').onclick = () => regenerate(true);
 $('addLayerBtn').onclick = addLayer;
 $('addFoliageBtn').onclick = addFoliage;
+$<HTMLInputElement>('waterOn').onchange = () => {
+  if (!file || !data) return;
+  pushUndo();
+  if ($<HTMLInputElement>('waterOn').checked) {
+    const [lo, hi] = data.heights.range();
+    file.water = defaultTerrainWater(Math.round((lo + (hi - lo) * 0.3) * 10) / 10);
+  } else delete file.water;
+  view.rebuild();
+  renderWater();
+};
+for (const [id, live, apply] of [
+  ['waterLevel', true, (w, v) => (w.level = Number(v))],
+  ['waterLevelNum', false, (w, v) => (w.level = Number(v) || 0)],
+  ['waterColor', true, (w, v) => (w.color = v)],
+  ['waterDeep', true, (w, v) => (w.deepColor = v)],
+  ['waterDepth', false, (w, v) => (w.depth = Math.max(0.1, Number(v) || 1))],
+  ['waterOpacity', false, (w, v) => (w.opacity = Number(v))],
+  ['waterWaves', false, (w, v) => (w.waves = Number(v))],
+] as [string, boolean, (w: NonNullable<TerrainFile['water']>, v: string) => void][]) {
+  const input = $<HTMLInputElement>(id);
+  if (live) input.oninput = () => editWater((w) => apply(w, input.value), true);
+  input.onchange = () => editWater((w) => apply(w, input.value), false);
+}
 $('eraseBtn').onclick = () => {
   prefs.set('erase', !prefs.get('erase'));
   renderTools();

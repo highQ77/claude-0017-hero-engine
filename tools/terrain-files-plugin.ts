@@ -23,8 +23,8 @@ import { httpError, listFiles, readBody, sendError, sendJson } from './dev-http'
 const MAX_SIZE = 64 * 1024 * 1024;
 const NAME = /^[A-Za-z0-9_-]+$/;
 const FILE = /^[A-Za-z0-9_-]+\.terrain\.json$/;
-const WATCHED = /^[A-Za-z0-9_-]+\.(terrain\.json|height\.png|splat\.png|foliage\.png)$/;
-const IMAGES = ['height', 'splat', 'foliage'] as const;
+const WATCHED = /^[A-Za-z0-9_-]+\.(terrain\.json|height\.png|splat\.png|splat2\.png|foliage\.png|foliage2\.png)$/;
+const IMAGES = ['height', 'splat', 'splat2', 'foliage', 'foliage2'] as const;
 
 export function terrainFilesPlugin(): Plugin {
   let dir = '';
@@ -59,7 +59,14 @@ export function terrainFilesPlugin(): Plugin {
           if (m) {
             const base = baseOf(decodeURIComponent(m[1]));
             if (req.method === 'PUT') {
-              let body: { file?: unknown; height?: unknown; splat?: unknown; foliage?: unknown };
+              let body: {
+                file?: unknown;
+                height?: unknown;
+                splat?: unknown;
+                splat2?: unknown;
+                foliage?: unknown;
+                foliage2?: unknown;
+              };
               let text: string;
               try {
                 body = JSON.parse(await readBody(req, MAX_SIZE));

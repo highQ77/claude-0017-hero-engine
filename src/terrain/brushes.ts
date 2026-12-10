@@ -368,6 +368,82 @@ export function paintChannel(
 }
 
 /** 四個通道四捨五入後總和不是 255 時，差的量加到 channel 上 */
+/**
+ * 畫貼圖層（最多 8 層：第 0～3 層在 splat、第 4～7 層在 splat2）：這一層往筆刷的強度增加，
+ * 其他層依比例分配剩下的，8 層加起來維持 255。沒有 splat2（4 層以內）時和 paintChannel 一樣
+ * @param splat 第 0～3 層的貼圖混合
+ * @param splat2 第 4～7 層的貼圖混合（大小和 splat 一樣；4 層以內是 null）
+ * @param layer 第幾層
+ * @param b 筆刷
+ * @param dt 這一筆的時間（秒）
+ * @returns 改到的範圍（像素）；筆刷在範圍外時 null
+ */
+export function paintLayer(
+  splat: ChannelMap,
+  splat2: ChannelMap | null,
+  layer: number,
+  b: TerrainBrush,
+  dt: number,
+): GridRect | null {
+  if (!splat2) return layer < 4 ? paintChannel(splat, layer, b, dt, true) : null;
+  const rect = rectOf(
+    b,
+    splat.width,
+    splat.height,
+    (x) => splat.pxOf(x),
+    (z) => splat.pyOf(z),
+  );
+  if (!rect) return null;
+  const a = splat.data;
+  const c = splat2.data;
+  const w = new Array<number>(8);
+  for (let y = rect.r0; y <= rect.r1; y++) {
+    const z = splat.zOf(y);
+    for (let x = rect.c0; x <= rect.c1; x++) {
+      const k = brushWeight(Math.hypot(splat.xOf(x) - b.x, z - b.z), b.radius, b.falloff);
+      if (k <= 0) continue;
+      const i = (y * splat.width + x) * 4;
+      for (let n = 0; n < 4; n++) {
+        w[n] = a[i + n];
+        w[n + 4] = c[i + n];
+      }
+      const cur = w[layer];
+      const step = Math.abs(b.strength) * dt * k * 255;
+      const want = b.strength < 0 ? 0 : 255;
+      const next = cur < want ? Math.min(want, cur + step) : Math.max(want, cur - step);
+      let others = 0;
+      for (let n = 0; n < 8; n++) if (n !== layer) others += w[n];
+      const rest = 255 - next;
+      for (let n = 0; n < 8; n++) if (n !== layer) w[n] = others > 0 ? (w[n] / others) * rest : 0;
+      w[layer] = next;
+      writeWeights(a, c, i, w, layer);
+    }
+  }
+  return rect;
+}
+
+/**
+ * 8 層的權重寫回兩張貼圖混合（四捨五入；誤差補到 prefer 那一層，讓總和是 255）
+ * @param a 第 0～3 層
+ * @param c 第 4～7 層
+ * @param i 像素的位置（× 4）
+ * @param w 8 個權重（0～255）
+ * @param prefer 誤差補到哪一層
+ */
+export function writeWeights(a: Uint8Array, c: Uint8Array, i: number, w: readonly number[], prefer: number): void {
+  let sum = 0;
+  const r = w.map((v) => {
+    const q = Math.max(0, Math.min(255, Math.round(v)));
+    sum += q;
+    return q;
+  });
+  if (sum !== 255) r[prefer] = Math.max(0, Math.min(255, r[prefer] + 255 - sum));
+  for (let n = 0; n < 4; n++) {
+    a[i + n] = r[n];
+    c[i + n] = r[n + 4];
+  }
+}
+
 function fixSum(d: Uint8Array, i: number, channel: number): void {
   // Uint8Array 已經捨去小數；補上誤差
   const sum = d[i] + d[i + 1] + d[i + 2] + d[i + 3];

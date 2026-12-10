@@ -27,6 +27,13 @@
       .layer.fol .count { font: 11px var(--mono); color: var(--accent-hi); margin-left: auto; white-space: nowrap; }
       .layer.fol .btns { margin-top: 6px; }
       .layer.fol .btns select { flex: 1; min-width: 0; }
+      .lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; }
+      .lib-card { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px; height: auto; border-radius: 10px; font-size: 11.5px; }
+      .lib-card canvas { width: 100%; aspect-ratio: 1; border-radius: 7px; display: block; }
+      .lib-card.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-a40); }
+      .lib-preview { width: 100%; aspect-ratio: 4 / 3; border-radius: 10px; margin: 10px 0 8px; display: block; cursor: grab; border: 1px solid var(--line); }
+      .lib-params .row input[type=range] { flex: 1; min-width: 0; }
+      .lib-params .val { font: 11px var(--mono); color: var(--text2); min-width: 36px; text-align: right; }
       #layerSeg .sw { width: 11px; height: 11px; border-radius: 3px; border: 1px solid var(--line-hi); }
 
       main { display: grid; grid-template-columns: minmax(0, 1fr) 330px; min-height: 0; }
@@ -130,14 +137,31 @@
         <section class="sec">
           <h2 class="panel-title">貼圖層</h2>
           <div id="layers"></div>
-          <div class="btns"><button id="addLayerBtn" title="加一層貼圖（最多 4 層）">＋ 層</button></div>
+          <div class="btns"><button id="addLayerBtn" title="加一層貼圖（最多 8 層）">＋ 層</button></div>
           <p class="hint">點一層選取要畫的層（貼圖模式）；貼圖可以省略，只用顏色。有貼圖時顏色會乘上去（白色是原本的顏色）。</p>
+        </section>
+        <section class="sec">
+          <h2 class="panel-title">物件庫</h2>
+          <div id="library"></div>
+          <p class="hint">程式產生的樹、草、石頭、花叢、蘑菇、樹樁、倒木、水晶：點一格選取，調參數、換種子（🎲）就是另一個樣子；預覽可以拖曳轉動。「加到植被」後在植被模式畫上去。</p>
         </section>
         <section class="sec">
           <h2 class="panel-title">植被</h2>
           <div id="foliage"></div>
-          <div class="btns"><button id="addFoliageBtn" title="加一種植被（最多 4 種）">＋ 植被</button></div>
+          <div class="btns"><button id="addFoliageBtn" title="把物件庫選的物件加成一種植被（最多 8 種）">＋ 植被</button></div>
           <p class="hint">樹、草、石頭：在「植被」模式畫上密度，依密度散佈（同一個種子位置固定）。坡度、高度範圍以外不長。草很多時設「顯示距離」。</p>
+        </section>
+        <section class="sec">
+          <h2 class="panel-title">水面</h2>
+          <div class="row"><label>水面</label><label class="hint" style="margin:0"><input id="waterOn" type="checkbox" /> 有水（湖、海）</label></div>
+          <div id="waterBox">
+            <div class="row"><label>水位（公尺）</label><div class="pair"><input id="waterLevel" type="range" step="0.1" /><input id="waterLevelNum" type="number" step="0.1" style="max-width:70px" /></div></div>
+            <div class="row"><label>顏色</label><div class="pair"><input id="waterColor" type="color" title="淺水的顏色" /><input id="waterDeep" type="color" title="深水的顏色" /></div></div>
+            <div class="row"><label>深水（公尺）</label><input id="waterDepth" type="number" min="0.1" step="0.5" title="多深算深水：超過這個深度就是深水的顏色、最不透明" /></div>
+            <div class="row"><label>不透明度</label><input id="waterOpacity" type="range" min="0" max="1" step="0.05" title="深水的不透明度" /></div>
+            <div class="row"><label>波紋</label><input id="waterWaves" type="range" min="0" max="1" step="0.05" title="0：平靜，1：波浪明顯" /></div>
+          </div>
+          <p class="hint">水位以下的地方有水，顏色依水深從淺水漸變到深水，岸邊有一圈白色的浪；筆刷改了地面，水深跟著變。</p>
         </section>
         <section class="sec">
           <h2 class="panel-title">自動上色</h2>

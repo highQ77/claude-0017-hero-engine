@@ -20,6 +20,7 @@ import {
   heightmapToPng,
   loadTerrain,
   paintChannel,
+  paintLayer,
   parseTerrainFile,
   scatterFoliage,
   stringifyTerrainFile,
@@ -33,7 +34,7 @@ import {
   updateTerrainHeights,
 } from '../src/terrain/mesh';
 import { terrainMeshArrays } from '../src/terrain/meshArrays';
-import { fitHeightRange } from '../src/terrain/terrainData';
+import { autoPaint, fitHeightRange } from '../src/terrain/terrainData';
 import { terrainFileChanged } from '../src/terrain/Terrain';
 import type { TerrainFile } from '../src/terrain/terrainFile';
 import { fakeScheduler } from './helpers';
@@ -85,7 +86,7 @@ describe('地形檔案', () => {
     expect(min.autoPaint).toEqual([]);
     expect(() => parseTerrainFile({ ...FILE, format: 'x' })).toThrow('不是地形檔案');
     expect(() => parseTerrainFile({ ...FILE, height: [5, 5] })).toThrow('height');
-    expect(() => parseTerrainFile({ ...FILE, layers: [1, 2, 3, 4, 5].map(() => ({})) })).toThrow('最多 4 層');
+    expect(() => parseTerrainFile({ ...FILE, layers: Array.from({ length: 9 }, () => ({})) })).toThrow('最多 8 層');
     expect(() => parseTerrainFile({ ...FILE, autoPaint: [{ layer: 3 }] })).toThrow('第 1 條自動上色規則');
     expect(() => parseTerrainFile({ ...FILE, layers: [{ color: 'red' }] })).toThrow('第 1 層貼圖');
   });
@@ -740,5 +741,128 @@ describe('r16 高度圖', () => {
     expect(decodeR16(new Uint8Array(4 * 2 * 2), 4)).toMatchObject({ width: 4, height: 2 });
     expect(() => decodeR16(new Uint8Array(10))).toThrow('不是正方形');
     expect(() => decodeR16(new Uint8Array(12), 4)).toThrow('對不上');
+  });
+});
+
+describe('水面', () => {
+  test('檔案：讀寫來回不變、預設值、錯誤說明；沒有水時不寫', () => {
+    const f = parseTerrainFile({ ...FILE, water: { level: 2 } });
+    expect(f.water).toEqual({ level: 2, color: '#3fa7b8', deepColor: '#0d3550', depth: 6, opacity: 0.85, waves: 0.5 });
+    expect(parseTerrainFile(stringifyTerrainFile(f)).water).toEqual(f.water);
+    expect(stringifyTerrainFile(parseTerrainFile(FILE))).not.toContain('water');
+    expect(() => parseTerrainFile({ ...FILE, water: { level: 1, opacity: 2 } })).toThrow(/opacity/);
+    expect(() => parseTerrainFile({ ...FILE, water: { level: 1, color: 'blue' } })).toThrow(/color/);
+  });
+
+  test('Terrain 元件：有 water 時建立水面（水位、點選穿過水面）；即時改水位', async () => {
+    const { createWaterMesh, updateWaterMesh, createHeightTexture } = await import('../src/terrain/mesh');
+    const hm = new Heightmap(9, 9, 8, 8);
+    const water = createWaterMesh(
+      { ...parseTerrainFile({ ...FILE, water: { level: 1.5 } }).water! },
+      {
+        texture: createHeightTexture(hm),
+        heightmap: hm,
+      },
+    );
+    expect(water.position.y).toBe(1.5);
+    const ray = new THREE.Raycaster(new THREE.Vector3(0, 10, 0), new THREE.Vector3(0, -1, 0));
+    expect(ray.intersectObject(water)).toHaveLength(0);
+    updateWaterMesh(water, { level: 3, color: '#000000', deepColor: '#ffffff', depth: 1, opacity: 1, waves: 0 });
+    expect(water.position.y).toBe(3);
+  });
+});
+
+describe('超過 4 層貼圖', () => {
+  test('paintLayer：8 層加起來維持 255；畫第 6 層時其他層一起減少', () => {
+    const a = new ChannelMap(9, 9, 8, 8);
+    const b = new ChannelMap(9, 9, 8, 8);
+    a.fill(255, 0, 0, 0);
+    const rect = paintLayer(a, b, 5, { x: 0, z: 0, radius: 2, strength: 1, falloff: 0 }, 0.5);
+    expect(rect).not.toBeNull();
+    const i = (4 * 9 + 4) * 4; // 中心
+    expect(b.data[i + 1]).toBeGreaterThan(100);
+    for (let p = 0; p < a.data.length; p += 4) {
+      const sum =
+        a.data[p] +
+        a.data[p + 1] +
+        a.data[p + 2] +
+        a.data[p + 3] +
+        b.data[p] +
+        b.data[p + 1] +
+        b.data[p + 2] +
+        b.data[p + 3];
+      expect(sum).toBe(255);
+    }
+    // 沒有 splat2：和 paintChannel 一樣；第 5 層起沒有地方畫
+    expect(paintLayer(a, null, 1, { x: 0, z: 0, radius: 1, strength: 1, falloff: 0 }, 0.1)).not.toBeNull();
+    expect(paintLayer(a, null, 5, { x: 0, z: 0, radius: 1, strength: 1, falloff: 0 }, 0.1)).toBeNull();
+  });
+
+  test('自動上色 8 層；存成 splat2.png 再載入', async () => {
+    const file = parseTerrainFile({
+      ...FILE,
+      layers: Array.from({ length: 6 }, (_, k) => ({ name: `L${k}`, color: '#808080', tile: 5 })),
+      autoPaint: [{ layer: 5, height: [-100, 100] }],
+    });
+    expect(file.layers).toHaveLength(6);
+    const data = createTerrainData(file, 17);
+    data.splat2 = new ChannelMap(17, 17, file.size[0], file.size[1]);
+    autoPaint(data.heights, data.splat, file.autoPaint, data.splat2);
+    expect(data.splat2.data[1]).toBe(255); // 第 6 層 = splat2 的第 2 個通道
+    expect(data.splat.data[0]).toBe(0);
+    const files: Record<string, Uint8Array | string> = {
+      'terrain/a.terrain.json': stringifyTerrainFile(file),
+      'terrain/a.height.png': await heightmapToPng(data.heights, file.height),
+      'terrain/a.splat.png': await channelMapToPng(data.splat),
+      'terrain/a.splat2.png': await channelMapToPng(data.splat2),
+    };
+    const fetchFn = async (u: string) =>
+      files[u] !== undefined ? new Response(files[u] as BodyInit) : new Response('', { status: 404 });
+    const loaded = await loadTerrain('terrain/a.terrain.json', fetchFn);
+    expect(loaded.splat2!.data).toEqual(data.splat2.data);
+    expect(() => parseTerrainFile({ ...FILE, layers: Array.from({ length: 9 }, () => ({})) })).toThrow(/8 層/);
+  });
+});
+
+describe('大地形的 LOD', () => {
+  test('每邊超過 256 格時切成 64 格的區塊，遠的用比較粗的網格；裙邊；小地形是一整塊', async () => {
+    const { createTerrainObject, terrainMeshes, TERRAIN_CHUNK } = await import('../src/terrain/mesh');
+    const mat = new THREE.MeshBasicMaterial();
+    const small = createTerrainObject(new Heightmap(129, 129, 128, 128), mat);
+    expect(terrainMeshes(small)).toEqual([small]);
+    const hm = new Heightmap(513, 513, 512, 512);
+    const root = createTerrainObject(hm, mat);
+    const lods = root.children.filter((c): c is THREE.LOD => c instanceof THREE.LOD);
+    expect(lods).toHaveLength((512 / TERRAIN_CHUNK) ** 2);
+    expect(lods[0].levels).toHaveLength(4);
+    const verts = lods[0].levels.map((l) => (l.object as THREE.Mesh).geometry.getAttribute('position').count);
+    expect(verts[1]).toBeLessThan(verts[0] / 3);
+    expect(verts[3]).toBeLessThan(verts[1] / 10);
+    // 裙邊：四邊有往下垂的頂點
+    const skirt = (lods[0].levels[0].object as THREE.Mesh).geometry.getAttribute('skirt');
+    let n = 0;
+    for (let i = 0; i < skirt.count; i++) n += skirt.getX(i);
+    expect(n).toBe(65 * 4);
+    // 遠的區塊用粗的
+    const cam = new THREE.PerspectiveCamera();
+    cam.position.set(-256, 10, -256);
+    cam.updateMatrixWorld();
+    root.updateMatrixWorld(true);
+    for (const l of lods) l.update(cam);
+    const near = lods[0];
+    const far = lods[lods.length - 1];
+    expect(near.getCurrentLevel()).toBe(0);
+    expect(far.getCurrentLevel()).toBe(3);
+    // 區塊的外框只有自己那一塊
+    const box = (near.levels[0].object as THREE.Mesh).geometry.boundingBox!;
+    expect(box.max.x - box.min.x).toBeCloseTo(64, 5);
+  });
+});
+
+describe('植被的顯示距離', () => {
+  test('有顯示距離的內建形狀：GPU 上逐個像素淡出（maskNode）；沒有時一直畫', async () => {
+    const { foliageShapeMaterial } = await import('../src/terrain/foliage');
+    expect((foliageShapeMaterial('grass', 60) as unknown as { maskNode: unknown }).maskNode).not.toBeNull();
+    expect((foliageShapeMaterial('tree') as unknown as { maskNode: unknown }).maskNode).toBeNull();
   });
 });

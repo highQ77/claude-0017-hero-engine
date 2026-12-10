@@ -35,13 +35,25 @@ export interface ChannelsMsg {
 
 /** 主執行緒送來的訊息 */
 export type TerrainRequest =
-  | { type: 'load'; id: number; file: TerrainFile; height: ArrayBuffer; splat?: ArrayBuffer; foliage?: ArrayBuffer }
+  | {
+      type: 'load';
+      id: number;
+      file: TerrainFile;
+      height: ArrayBuffer;
+      splat?: ArrayBuffer;
+      foliage?: ArrayBuffer;
+      splat2?: ArrayBuffer;
+      foliage2?: ArrayBuffer;
+    }
   | {
       type: 'foliage';
       id: number;
       heights: HeightsMsg;
-      density: ChannelsMsg;
-      /** 每種植被：設定、密度圖的第幾個通道 */
+      /** 第 1～4 種的密度（沒有時 null） */
+      density: ChannelsMsg | null;
+      /** 第 5～8 種的密度（沒有時 null） */
+      density2: ChannelsMsg | null;
+      /** 每種植被：設定、第幾種（0～7；第 5～8 種用 density2） */
       types: { def: TerrainFoliageDef; channel: number }[];
       /** 區塊的大小（公尺） */
       chunk: number;
@@ -55,6 +67,8 @@ export type TerrainResponse =
       heights: HeightsMsg;
       splat: ChannelsMsg | null;
       foliage: ChannelsMsg | null;
+      splat2: ChannelsMsg | null;
+      foliage2: ChannelsMsg | null;
       mesh: TerrainMeshArrays;
     }
   | { type: 'foliage'; id: number; types: [string, Float32Array][][] }
@@ -103,14 +117,24 @@ scope.addEventListener('message', async (e) => {
   try {
     if (msg.type === 'load') {
       const png = (b: ArrayBuffer | undefined) => (b ? decodePng(new Uint8Array(b)) : Promise.resolve(null));
-      const [h, s, f] = await Promise.all([png(msg.height), png(msg.splat), png(msg.foliage)]);
+      const [h, s, f, s2, f2] = await Promise.all([
+        png(msg.height),
+        png(msg.splat),
+        png(msg.foliage),
+        png(msg.splat2),
+        png(msg.foliage2),
+      ]);
       const heights = heightmapFromPng(h!, msg.file);
       const splat = s ? channelMapFromPng(s, msg.file) : null;
       const foliage = f ? channelMapFromPng(f, msg.file) : null;
+      const splat2 = s2 ? channelMapFromPng(s2, msg.file) : null;
+      const foliage2 = f2 ? channelMapFromPng(f2, msg.file) : null;
       const mesh = terrainMeshArrays(heights);
       const transfer: Transferable[] = [heights.data.buffer, mesh.position.buffer, mesh.uv.buffer, mesh.index.buffer];
       if (splat) transfer.push(splat.data.buffer);
       if (foliage) transfer.push(foliage.data.buffer);
+      if (splat2) transfer.push(splat2.data.buffer);
+      if (foliage2) transfer.push(foliage2.data.buffer);
       scope.postMessage(
         {
           type: 'loaded',
@@ -124,16 +148,22 @@ scope.addEventListener('message', async (e) => {
           },
           splat: splat && channels(splat),
           foliage: foliage && channels(foliage),
+          splat2: splat2 && channels(splat2),
+          foliage2: foliage2 && channels(foliage2),
           mesh,
         },
         transfer,
       );
     } else if (msg.type === 'foliage') {
       const h = msg.heights;
-      const d = msg.density;
       const heights = new Heightmap(h.cols, h.rows, h.sizeX, h.sizeZ, h.data);
-      const density = new ChannelMap(d.width, d.height, d.sizeX, d.sizeZ, d.data);
-      const types = msg.types.map((t) => scatterAll(heights, density, t.def, t.channel, msg.chunk));
+      const map = (d: ChannelsMsg | null) => d && new ChannelMap(d.width, d.height, d.sizeX, d.sizeZ, d.data);
+      const density = map(msg.density);
+      const density2 = map(msg.density2);
+      const types = msg.types.map((t) => {
+        const m = t.channel < 4 ? density : density2;
+        return m ? scatterAll(heights, m, t.def, t.channel % 4, msg.chunk) : [];
+      });
       const transfer = types.flatMap((list) => list.map(([, m]) => m.buffer));
       scope.postMessage({ type: 'foliage', id: msg.id, types }, transfer);
     }

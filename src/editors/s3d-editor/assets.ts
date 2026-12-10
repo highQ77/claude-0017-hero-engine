@@ -40,7 +40,7 @@ const ANIM = /\.animsm\.json$/i;
 const ANIMEV = /\.animev\.json$/i;
 const TERRAIN = /\.terrain\.json$/i;
 /** 地形旁邊的圖（高度圖、貼圖混合、植被密度）不是貼圖 */
-const TERRAIN_IMAGE = /\.(height|splat|foliage)\.png$/i;
+const TERRAIN_IMAGE = /\.(height|splat|splat2|foliage|foliage2)\.png$/i;
 const GROUPS: [AssetKind, string, string][] = [
   ['prefab', '預製物件', '📦'],
   ['model', '模型', '▲'],
