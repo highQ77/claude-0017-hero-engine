@@ -33,34 +33,42 @@ async function importOpenCV(): Promise<OpenCV> {
     // 測試：經過 ./cv.ts 載入（見那個檔案的說明）；打包時整段拿掉
     const { box } = await import('./cv');
     cv = box.cv as Record<string, unknown>;
-  } else if (typeof document !== 'undefined') cv = await loadByScript();
-  else cv = await loadByFetch();
+  } else if (typeof document !== 'undefined') cv = (await loadByScript()).cv;
+  else cv = (await loadByFetch()).cv;
   await waitRuntime(cv);
   return cv as unknown as OpenCV;
 }
 
+/**
+ * cv 有 then（emscripten 的模組），不能直接交給 Promise（resolve(cv)、async 函式 return cv）：
+ * Promise 會呼叫 cv.then，它又把 cv 交回來，一直重複、主執行緒卡死。所以包在 { cv } 裡傳。
+ */
+interface CvBox {
+  cv: Record<string, unknown>;
+}
+
 /** 主執行緒：<script> 載入，opencv.js 把 cv 放在 window.cv */
-function loadByScript(): Promise<Record<string, unknown>> {
+function loadByScript(): Promise<CvBox> {
   const g = globalThis as { cv?: Record<string, unknown> };
-  if (g.cv && typeof g.cv === 'object' && 'Mat' in g.cv) return Promise.resolve(g.cv);
+  if (g.cv && typeof g.cv === 'object' && 'Mat' in g.cv) return Promise.resolve({ cv: g.cv });
   return new Promise((resolve, reject) => {
     const script = document.createElement('script');
     script.src = opencvUrl;
     script.async = true;
-    script.onload = () => (g.cv ? resolve(g.cv) : reject(new Error('opencv.js 載入後找不到 cv')));
+    script.onload = () => (g.cv ? resolve({ cv: g.cv }) : reject(new Error('opencv.js 載入後找不到 cv')));
     script.onerror = () => reject(new Error(`opencv.js 下載失敗：${opencvUrl}`));
     document.head.append(script);
   });
 }
 
 /** Worker：下載後當成 CommonJS 執行（opencv.js 有 module.exports 時把 cv 放在那裡） */
-async function loadByFetch(): Promise<Record<string, unknown>> {
+async function loadByFetch(): Promise<CvBox> {
   const url = new URL(opencvUrl, (globalThis as { location?: { href: string } }).location?.href).href;
   const res = await fetch(url);
   if (!res.ok) throw new Error(`opencv.js 下載失敗：${url}（HTTP ${res.status}）`);
   const mod: { exports: Record<string, unknown> } = { exports: {} };
   new Function('module', 'exports', await res.text())(mod, mod.exports);
-  return mod.exports;
+  return { cv: mod.exports };
 }
 
 /**

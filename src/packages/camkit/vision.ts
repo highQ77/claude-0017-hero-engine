@@ -51,14 +51,14 @@ const UPDATE_EVERY = 10;
 const MIN_BACKGROUND = 0.25;
 
 /** 滑動用的變化門檻（亮度差，0～255） */
-const SWIPE_DIFF = 25;
+export const SWIPE_DIFF = 25;
 /** 最大區塊的最小面積（480×360 時 3000 像素） */
-const MIN_BODY = 3000 / (480 * 360);
+export const MIN_BODY = 3000 / (480 * 360);
 /** 膚色區塊的最小面積（480×360 時 30 像素） */
 const MIN_SKIN = 30 / (480 * 360);
 
 /** 奇數大小（至少 3），依處理解析度換算（480 寬時是 base） */
-const odd = (base: number, scale: number) => {
+export const odd = (base: number, scale: number) => {
   const v = Math.max(3, Math.round(base * scale));
   return v % 2 ? v : v + 1;
 };

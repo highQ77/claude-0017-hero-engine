@@ -6,7 +6,7 @@
  * fingers: true 再加上手形與捏），並且用手去「碰」畫面上的虛擬按鈕。遊戲只看到姿勢名稱、數字與事件；影像處理（背景相減、剪影、膚色）
  * 封裝在套件裡面：套件自己載入影像處理程式庫（opencv.js），CamKit 的 API 裡完全看不到它。
  *
- * 安裝（影像處理程式庫約 10 MB，安裝時才下載，第一次要等幾秒）：
+ * 安裝（影像處理程式庫約 10 MB，安裝時才下載，第一次要等幾秒；detector: 'model' 用攝影機時不需要它，不下載）：
  *   import camkit, { CamKitKey } from '@engine/packages/camkit';
  *   const plugins = new PluginManager(engine, { api: engineApi });
  *   await plugins.install(camkit, { source: 'camera' });   // 'sample'：內建的範例影片，沒有攝影機也能開發
@@ -87,16 +87,22 @@ export default pluginApi.plugin<CamKitOptions>({
   requires: ['ecs'],
   description: '體感：用攝影機辨識上半身的姿勢、揮手與滑動、虛擬按鈕（不需要模型檔）',
   async setup(ctx: PluginContext, options: CamKitOptions = {}) {
-    // 影像處理程式庫（opencv.js）由套件自己載入、只在內部使用；全部共用一份，只下載一次
-    let cv: unknown;
-    try {
-      cv = await loadOpenCV();
-    } catch (err) {
-      throw new Error(
-        `camkit：載入影像處理程式庫失敗（${err instanceof Error ? err.message : String(err)}），請檢查網路後重試`,
-      );
+    // 影像處理程式庫（opencv.js）由套件自己載入、只在內部使用；全部共用一份，只下載一次。
+    // classic 模式、範例影片安裝時就載入；model 模式用攝影機時不需要（剪影是 MediaPipe 的人像遮罩）：
+    // 不載入，之後換成 classic 或範例影片時（start）才載入
+    const opts = options ?? {};
+    const sample = opts.source === 'sample' || opts.source === 'sampleGestures';
+    let cv: CV | (() => Promise<CV>) = () => loadOpenCV() as unknown as Promise<CV>;
+    if (opts.detector !== 'model' || sample) {
+      try {
+        cv = (await loadOpenCV()) as unknown as CV;
+      } catch (err) {
+        throw new Error(
+          `camkit：載入影像處理程式庫失敗（${err instanceof Error ? err.message : String(err)}），請檢查網路後重試`,
+        );
+      }
     }
-    const cam = new CamKitImpl(cv as CV, options ?? {});
+    const cam = new CamKitImpl(cv, opts);
     ctx.setResource(CamKitKey, cam);
     ctx.onDispose(() => cam.dispose());
 

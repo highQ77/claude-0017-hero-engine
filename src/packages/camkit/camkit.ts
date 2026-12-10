@@ -41,7 +41,7 @@ import {
   sampleLandmarks,
 } from './sample';
 import { PunchDetector, SteerTracker } from './steer';
-import { defaultMirror, type FrameSource, openSource } from './source';
+import { defaultMirror, type FrameBuffer, type FrameSource, openSource } from './source';
 import type {
   CamAnchor,
   CamBaseline,
@@ -64,6 +64,7 @@ import type {
 } from './types';
 import { anchorPosition, type PxBody, UpperBody } from './upperBody';
 import { SyncVision, type VisionBackend, VisionWorkerHost } from './visionBackend';
+import { LiteVision } from './liteVision';
 import type { VisionFrame } from './vision';
 import { drawDebug } from './debug';
 
@@ -240,7 +241,8 @@ export class CamKitImpl implements CamKit {
   private vision: VisionBackend | null = null;
   /** classic 模式的影像處理 Worker（真的影像、visionWorker 不是 false、瀏覽器支援時；移除套件時才關） */
   private visionHost: VisionWorkerHost | null = null;
-  private frame: Mat | null = null;
+  /** 這一格的畫面（W×H×4 RGBA，已經鏡像） */
+  private frame: FrameBuffer | null = null;
   private W = 0;
   private H = 0;
   private readonly upper: UpperBody;
@@ -298,10 +300,21 @@ export class CamKitImpl implements CamKit {
   private generation = 0;
   private disposed = false;
 
-  constructor(
-    private readonly cv: CV,
-    options: CamKitOptions = {},
-  ) {
+  /** opencv.js（classic 模式、範例影片才要；model 模式用攝影機時不載入）；還沒載入時 null */
+  private cv: CV | null;
+  private readonly loadCv: (() => Promise<CV>) | null;
+
+  /**
+   * @param cv opencv.js，或用到時才載入的函式（model 模式用攝影機時不需要 opencv）
+   */
+  constructor(cv: CV | (() => Promise<CV>), options: CamKitOptions = {}) {
+    if (typeof cv === 'function') {
+      this.cv = null;
+      this.loadCv = cv;
+    } else {
+      this.cv = cv;
+      this.loadCv = null;
+    }
     this.options = options;
     this.sourceSpec = options.source ?? 'camera';
     this.detectorKind = options.detector ?? 'classic';
@@ -461,6 +474,17 @@ export class CamKitImpl implements CamKit {
     this.setStatus('starting');
     let source: FrameSource;
     try {
+      // classic 模式、範例影片要用 opencv.js：第一次用到時才載入
+      if (!this.cv && (!this.isModel || this.specClip)) {
+        try {
+          this.cv = await this.loadCv!();
+        } catch (err) {
+          throw new Error(
+            `載入影像處理程式庫失敗（${err instanceof Error ? err.message : String(err)}），請檢查網路後重試`,
+          );
+        }
+        if (gen !== this.generation) return;
+      }
       source = await openSource(this.cv, this.sourceSpec, this.options.camera);
     } catch (err) {
       if (gen !== this.generation) return;
@@ -763,14 +787,14 @@ export class CamKitImpl implements CamKit {
       this.disposeVision();
       this.W = W;
       this.H = H;
-      // model 模式不學背景（剪影是人像遮罩）
-      const learnTime = this.isModel ? 0 : (this.options.learnTime ?? LEARN_TIME);
-      // classic、真的影像：在 Worker 裡處理；model 模式（剪影是人像遮罩，很快）、範例影片在主執行緒上
-      this.vision =
-        this.visionHost && !this.isModel && !source.isSample
-          ? this.visionHost.open(W, H, learnTime)
-          : new SyncVision(this.cv, W, H, learnTime);
-      this.frame = new this.cv.Mat(H, W, this.cv.CV_8UC4);
+      // model 模式：剪影是人像遮罩，不學背景，不用 opencv（LiteVision）。
+      // classic、真的影像：在 Worker 裡處理；範例影片在主執行緒上
+      this.vision = this.isModel
+        ? new LiteVision(W, H)
+        : this.visionHost && !source.isSample
+          ? this.visionHost.open(W, H, this.options.learnTime ?? LEARN_TIME)
+          : new SyncVision(this.cv!, W, H, this.options.learnTime ?? LEARN_TIME);
+      this.frame = { data: new Uint8Array(W * H * 4) };
       if (this.status !== 'learning' && !this.isModel) {
         this.resetTracking();
         this.setStatus('learning');
@@ -1307,7 +1331,7 @@ export class CamKitImpl implements CamKit {
     H: number,
   ): { landmarks: PoseLandmarks | null; mask: Uint8Array | null } {
     if (source.isSample) {
-      const cv = this.cv;
+      const cv = this.cv!;
       const m = (this.sampleMats ??= { person: new cv.Mat(), gray: new cv.Mat(), small: new cv.Mat() });
       renderSamplePerson(cv, m.person, this.sampleTime, source.clip);
       cv.cvtColor(m.person, m.gray, cv.COLOR_RGBA2GRAY);
@@ -1504,7 +1528,6 @@ export class CamKitImpl implements CamKit {
   private disposeVision(): void {
     this.vision?.delete();
     this.vision = null;
-    this.frame?.delete();
     this.frame = null;
     if (this.sampleMats) for (const m of Object.values(this.sampleMats)) m.delete();
     this.sampleMats = null;

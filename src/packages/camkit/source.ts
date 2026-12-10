@@ -1,11 +1,17 @@
 /**
  * 影像來源：攝影機（getUserMedia）、影片、畫布、MediaStream、內建的範例影片。
- * 每次處理把畫面縮到處理解析度、套用鏡像，寫進一張 RGBA 的 Mat。
+ * 每次處理把畫面縮到處理解析度、套用鏡像，寫進一格 RGBA 的像素（FrameBuffer）。
+ * 只有範例影片用到 opencv（畫出來的）；攝影機、影片、畫布用 2D 畫布讀像素，不需要 opencv。
  */
 import type { CV, Mat } from './cv';
 import { renderSampleFrame, SAMPLE_HEIGHT, SAMPLE_WIDTH, type SampleClip, sampleClip } from './sample';
 import { type ExposureCapabilities, type ExposureSettings, exposureConstraints } from './lighting';
 import type { CamKitOptions, CamSource } from './types';
+
+/** 一格畫面的像素（W×H×4，RGBA，已經鏡像） */
+export interface FrameBuffer {
+  data: Uint8Array;
+}
 
 /** 一個影像來源 */
 export interface FrameSource {
@@ -20,11 +26,11 @@ export interface FrameSource {
   /** 原始畫面的寬高（還沒準備好時 0） */
   size(): { width: number; height: number };
   /**
-   * 取一格：縮到 W×H、鏡像，寫進 dst（CV_8UC4）
+   * 取一格：縮到 W×H、鏡像，寫進 dst（W×H×4，RGBA）
    * @param t 範例影片的時間（秒）
    * @returns 還沒有畫面時 false
    */
-  grab(dst: Mat, W: number, H: number, mirror: boolean, t: number): boolean;
+  grab(dst: FrameBuffer, W: number, H: number, mirror: boolean, t: number): boolean;
   /** 停止（關攝影機） */
   stop(): void;
   /**
@@ -78,6 +84,7 @@ class SampleSource implements FrameSource {
   readonly element: HTMLCanvasElement | null;
   private readonly frame: Mat;
   private readonly scaled: Mat;
+  private readonly flipped: Mat;
   label = '';
 
   constructor(
@@ -86,6 +93,7 @@ class SampleSource implements FrameSource {
   ) {
     this.frame = new cv.Mat(SAMPLE_HEIGHT, SAMPLE_WIDTH, cv.CV_8UC4);
     this.scaled = new cv.Mat();
+    this.flipped = new cv.Mat();
     if (hasDom()) {
       this.element = document.createElement('canvas');
       this.element.width = SAMPLE_WIDTH;
@@ -97,7 +105,7 @@ class SampleSource implements FrameSource {
     return { width: SAMPLE_WIDTH, height: SAMPLE_HEIGHT };
   }
 
-  grab(dst: Mat, W: number, H: number, mirror: boolean, t: number): boolean {
+  grab(dst: FrameBuffer, W: number, H: number, mirror: boolean, t: number): boolean {
     const cv = this.cv;
     this.label = renderSampleFrame(cv, this.frame, t, this.clip);
     if (this.element) cv.imshow(this.element, this.frame);
@@ -106,14 +114,18 @@ class SampleSource implements FrameSource {
       cv.resize(this.frame, this.scaled, new cv.Size(W, H), 0, 0, cv.INTER_AREA);
       src = this.scaled;
     }
-    if (mirror) cv.flip(src, dst, 1);
-    else src.copyTo(dst);
+    if (mirror) {
+      cv.flip(src, this.flipped, 1);
+      src = this.flipped;
+    }
+    dst.data.set((src.data as Uint8Array).subarray(0, W * H * 4));
     return true;
   }
 
   stop(): void {
     this.frame.delete();
     this.scaled.delete();
+    this.flipped.delete();
   }
 }
 
@@ -156,7 +168,7 @@ class ElementSource implements FrameSource {
     return { width: el.width, height: el.height };
   }
 
-  grab(dst: Mat, W: number, H: number, mirror: boolean): boolean {
+  grab(dst: FrameBuffer, W: number, H: number, mirror: boolean): boolean {
     const el = this.element;
     if ('readyState' in el && el.readyState < 2) return false;
     const { width, height } = this.size();
@@ -179,7 +191,7 @@ class ElementSource implements FrameSource {
     g.restore();
     this.fresh = false;
     const img = g.getImageData(0, 0, W, H);
-    (dst.data as Uint8Array).set(img.data);
+    dst.data.set(img.data);
     return true;
   }
 
@@ -283,17 +295,20 @@ async function videoOf(stream: MediaStream): Promise<HTMLVideoElement> {
 
 /**
  * 開啟影像來源
- * @param cv opencv.js
+ * @param cv opencv.js（只有範例影片要用；其他來源可以是 null）
  * @param source 來源
  * @param camera 攝影機設定
  * @throws 攝影機不能用時丟出 Error（訊息是中文說明）
  */
 export async function openSource(
-  cv: CV,
+  cv: CV | null,
   source: CamSource,
   camera: CamKitOptions['camera'] = {},
 ): Promise<FrameSource> {
-  if (source === 'sample' || source === 'sampleGestures') return new SampleSource(cv, sampleClip(source));
+  if (source === 'sample' || source === 'sampleGestures') {
+    if (!cv) throw new Error('範例影片要用 opencv.js，但還沒有載入');
+    return new SampleSource(cv, sampleClip(source));
+  }
   if (source === 'camera') {
     const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
     if (!md?.getUserMedia) throw new Error('這個瀏覽器不能使用攝影機（網頁要用 https 或 localhost 打開）');

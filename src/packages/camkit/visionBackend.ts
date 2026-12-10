@@ -1,5 +1,6 @@
 /**
- * classic 模式的影像處理放在哪裡：主執行緒（SyncVision，當下處理完）或 Web Worker（vision.worker.ts，晚一點才有結果）。
+ * 影像處理放在哪裡：主執行緒（SyncVision，當下處理完）或 Web Worker（vision.worker.ts，晚一點才有結果），都是 classic 模式用（opencv）。
+ * model 模式用 LiteVision（liteVision.ts，不用 opencv）。
  * 用法和 MediaPipe 一樣是「送一格、之後拿結果」：send() 送出（上一格還沒回來時 false），take() 拿那一格的結果。
  *
  * Worker 版本的按鈕量測：送出時把按鈕的範圍一起送過去，Worker 處理完那一格就量好（按鈕的位置是送出時的，晚一格）。
@@ -7,6 +8,7 @@
  */
 import type { PxShape } from './buttons';
 import type { CV, Mat } from './cv';
+import type { FrameBuffer } from './source';
 import type { CamKitThresholds } from './types';
 import { Vision, type VisionFrame } from './vision';
 import type { ButtonMeasure, VisionRequest, VisionResponse } from './vision.worker';
@@ -27,12 +29,12 @@ export interface VisionBackend {
   readonly failed: boolean;
   /**
    * 送一格去處理
-   * @param frame 這一格的畫面（W×H CV_8UC4，已經鏡像）；Worker 版本會複製一份，送出後可以改
+   * @param frame 這一格的畫面（W×H×4 RGBA，已經鏡像）；會複製一份，送出後可以改
    * @param buttons 要量的按鈕（Worker 版本用；主執行緒版本之後直接 measure）
    * @returns 有沒有送出（上一格還在處理時 false）
    */
   send(
-    frame: Mat,
+    frame: FrameBuffer,
     th: CamKitThresholds,
     wantSkin: boolean,
     opts: VisionSendOptions,
@@ -53,14 +55,18 @@ export class SyncVision implements VisionBackend {
   readonly inWorker = false;
   readonly failed = false;
   private readonly vision: Vision;
+  /** 這一格的畫面（opencv 的 Mat；從 send 的像素複製過來） */
+  private readonly mat: Mat;
   private result: VisionFrame | null = null;
 
   constructor(cv: CV, W: number, H: number, learnTime: number) {
     this.vision = new Vision(cv, W, H, learnTime);
+    this.mat = new cv.Mat(H, W, cv.CV_8UC4);
   }
 
-  send(frame: Mat, th: CamKitThresholds, wantSkin: boolean, opts: VisionSendOptions): boolean {
-    this.result = this.vision.process(frame, th, wantSkin, opts);
+  send(frame: FrameBuffer, th: CamKitThresholds, wantSkin: boolean, opts: VisionSendOptions): boolean {
+    (this.mat.data as Uint8Array).set(frame.data.subarray(0, this.vision.W * this.vision.H * 4));
+    this.result = this.vision.process(this.mat, th, wantSkin, opts);
     return true;
   }
 
@@ -80,6 +86,7 @@ export class SyncVision implements VisionBackend {
 
   delete(): void {
     this.vision.delete();
+    this.mat.delete();
   }
 }
 
@@ -198,7 +205,7 @@ class WorkerVision implements VisionBackend {
   }
 
   send(
-    frame: Mat,
+    frame: FrameBuffer,
     th: CamKitThresholds,
     wantSkin: boolean,
     opts: VisionSendOptions,
@@ -207,7 +214,7 @@ class WorkerVision implements VisionBackend {
     if (this.deleted || this.failed) return false;
     if (this.pending && performance.now() - this.sentAt < STALL_MS) return false;
     // 複製一份轉移過去（CamKit 下一格會重用自己的畫面）
-    const buffer = (frame.data as Uint8Array).slice(0, this.W * this.H * 4).buffer;
+    const buffer = frame.data.slice(0, this.W * this.H * 4).buffer;
     this.pending = true;
     this.sentAt = performance.now();
     this.result = null;
