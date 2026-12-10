@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-Hant">
+<html lang="zh-Hant" class="loading">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -51,6 +51,13 @@
         transition: opacity 0.4s var(--ease);
       }
       @keyframes rise { from { opacity: 0; transform: translateY(14px) scale(0.98); } }
+
+      /* ───────── 載入畫面：列表與背景都好了才淡出（editor.ts 拿掉 <html> 的 .loading），對話框同時浮上來 ───────── */
+      .loader { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; background: inherit; transition: opacity 0.5s var(--ease), visibility 0s 0.5s; }
+      .loader .logo { width: 48px; height: 48px; font-size: 17px; border-radius: 13px; animation: breathe 1.4s var(--ease) infinite alternate; }
+      @keyframes breathe { from { opacity: 0.45; transform: scale(0.94); } }
+      html:not(.loading) .loader { opacity: 0; visibility: hidden; pointer-events: none; }
+      html.loading .dialog { animation-play-state: paused; }
 
       .dlg-head { display: flex; align-items: center; gap: 14px; padding: 22px 24px 16px; }
       .dlg-head .logo { width: 40px; height: 40px; font-size: 15px; border-radius: 11px; flex: none; }
@@ -155,6 +162,8 @@
       }
       @media (prefers-reduced-motion: reduce) {
         .dialog { animation: none; }
+        .loader { transition-duration: 0.15s, 0s; transition-delay: 0s, 0.15s; }
+        .loader .logo { animation: none; }
         .item { transition: none; }
         .item.fresh { animation: none; }
       }
@@ -184,6 +193,7 @@
         </div>
       </section>
     </div>
+    <div class="loader" aria-hidden="true"><span class="logo">HE</span></div>
     <script type="module" src="./editor.ts"></script>
   </body>
 </html>

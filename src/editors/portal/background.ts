@@ -131,6 +131,12 @@ function resize(): void {
 addEventListener('resize', resize);
 resize();
 
+/** 第一幀畫好（WebGPU 初始化完成、背景出現）時完成；入口頁等它才淡出載入畫面 */
+let firstFrameDone: () => void;
+export const firstFrame = new Promise<void>((r) => {
+  firstFrameDone = r;
+});
+
 // THREE.Timer：three.js r183 起取代 THREE.Clock（每幀先 update 再讀 getDelta）
 const timer = new THREE.Timer();
 let time = 0;
@@ -145,4 +151,5 @@ renderer.setAnimationLoop((now) => {
   camera.lookAt(0, 0, 0);
   updateGlass();
   pipeline.render();
+  firstFrameDone();
 });

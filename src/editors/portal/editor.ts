@@ -756,8 +756,12 @@ listEl.addEventListener('keydown', (e) => {
 setStatus();
 void load().then(async () => {
   (listEl.querySelector<HTMLButtonElement>('.item.current') ?? listEl.querySelector('.item'))?.focus();
-  // 背景（three.js，好幾 MB）等列表畫好才載入
-  import('./background').catch((error) => console.warn('入口頁的背景載入失敗', error));
+  // 背景（three.js，好幾 MB）等列表畫好才載入；背景的第一幀畫好後載入畫面淡出（最多等 4 秒，背景壞了也不卡住）
+  const background = import('./background').then((m) => m.firstFrame);
+  background.catch((error) => console.warn('入口頁的背景載入失敗', error));
+  void Promise.race([background, new Promise((r) => setTimeout(r, 4000))])
+    .catch(() => {})
+    .then(() => document.documentElement.classList.remove('loading'));
   // 重新打開入口頁時，接著顯示還在進行的打包
   try {
     const { job } = await request<{ job: BuildJob | null }>('/__projects/build');
