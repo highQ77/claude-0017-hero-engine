@@ -754,7 +754,7 @@ listEl.addEventListener('keydown', (e) => {
 });
 
 /** 載入畫面至少顯示多久（毫秒，從打開頁面算起） */
-const LOADER_MIN_MS = 3000;
+const LOADER_MIN_MS = 1000;
 
 setStatus();
 void load().then(async () => {
