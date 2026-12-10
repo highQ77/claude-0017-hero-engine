@@ -6,10 +6,19 @@
  *   頁面畫出來之前就套用，不會先閃一下別的顏色；這個模組負責之後的切換與按鈕。
  * - 色票在 theme.css：<html data-theme="light|dark"> 強制指定，沒有時跟著系統；--glass-tint 是玻璃的濃淡。
  * - 用 canvas 畫圖的編輯器讀 CSS 變數的顏色用 cssColor()，外觀改變時（THEME_EVENT）重畫。
+ * - appearance.css 用 ?inline 讀成字串、自己放進 <style>：開發時一般的 CSS 模組會載入 Vite 的用戶端（/@vite/client），
+ *   入口頁就會在切換專案、開發伺服器重新啟動時整頁重新整理（入口頁刻意不放 Vite 的用戶端，見 tools/project.ts）。
  */
-import './appearance.css';
+import css from './appearance.css?inline';
 import { h } from './dom';
 import { storage } from './storage';
+
+if (!document.querySelector('style[data-appearance]')) {
+  const style = h('style');
+  style.dataset.appearance = '';
+  style.textContent = css;
+  document.head.append(style);
+}
 
 export type AppearanceMode = 'auto' | 'light' | 'dark';
 export interface Appearance {
