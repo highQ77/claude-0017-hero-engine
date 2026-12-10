@@ -753,15 +753,21 @@ listEl.addEventListener('keydown', (e) => {
   e.preventDefault();
 });
 
+/** 載入畫面至少顯示多久（毫秒，從打開頁面算起） */
+const LOADER_MIN_MS = 3000;
+
 setStatus();
 void load().then(async () => {
   (listEl.querySelector<HTMLButtonElement>('.item.current') ?? listEl.querySelector('.item'))?.focus();
-  // 背景（three.js，好幾 MB）等列表畫好才載入；背景的第一幀畫好後載入畫面淡出（最多等 4 秒，背景壞了也不卡住）
+  // 背景（three.js，好幾 MB）等列表畫好才載入；背景的第一幀畫好後載入畫面淡出（最多等 4 秒，背景壞了也不卡住），
+  // 但載入畫面從打開頁面算起至少留 LOADER_MIN_MS
   const background = import('./background').then((m) => m.firstFrame);
   background.catch((error) => console.warn('入口頁的背景載入失敗', error));
-  void Promise.race([background, new Promise((r) => setTimeout(r, 4000))])
-    .catch(() => {})
-    .then(() => document.documentElement.classList.remove('loading'));
+  const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  void Promise.all([
+    Promise.race([background, wait(4000)]).catch(() => {}),
+    wait(LOADER_MIN_MS - performance.now()),
+  ]).then(() => document.documentElement.classList.remove('loading'));
   // 重新打開入口頁時，接著顯示還在進行的打包
   try {
     const { job } = await request<{ job: BuildJob | null }>('/__projects/build');
