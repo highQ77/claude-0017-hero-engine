@@ -6,6 +6,7 @@ import { ChannelMap } from './brushes';
 import type { TerrainMeshArrays } from './meshArrays';
 import type { TerrainFile, TerrainFoliageDef } from './terrainFile';
 import type { ChannelsMsg, TerrainRequest, TerrainResponse } from './terrain.worker';
+import type { SurfacePixelsKind } from './surfaces';
 import { Heightmap } from './heightmap';
 
 let worker: Worker | null = null;
@@ -129,4 +130,15 @@ export async function scatterFoliageInWorker(
     [h.buffer, ...(d ? [d.data.buffer] : []), ...(d2 ? [d2.data.buffer] : [])],
   );
   return r.types;
+}
+
+/**
+ * 在 Worker 裡算地表貼圖的像素（surfaces.ts）
+ * @param kind 種類
+ * @param seed 種子
+ * @param size 大小（像素）
+ */
+export async function surfaceInWorker(kind: SurfacePixelsKind, seed: number, size: number): Promise<Uint8Array> {
+  const r = await request<'surface'>({ type: 'surface', kind, seed, size }, []);
+  return r.pixels;
 }

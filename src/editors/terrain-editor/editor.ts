@@ -39,6 +39,17 @@ import {
 } from './files';
 import { TerrainView3D, type TerrainPoint } from './view';
 import { type LibraryItem, ObjectLibrary } from './library';
+import {
+  SURFACES,
+  SURFACE_KINDS,
+  type SurfaceKind,
+  surfaceAverage,
+  surfaceFromName,
+  surfacePixels,
+} from '../../terrain/surfaces';
+import { colorWheel } from '../shared/colorWheel';
+import { DEFAULT_HEIGHT_BLEND } from '../../terrain/mesh';
+import * as THREE from 'three';
 import { FOLIAGE_SHAPES, FOLIAGE_SHAPE_KINDS, foliageShapeParams } from '../../terrain/foliageShapes';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -211,7 +222,12 @@ function defaultFile(): TerrainFile {
     version: TERRAIN_FILE_VERSION,
     size: [100, 100],
     height: [0, 30],
-    layers: [0, 1, 2].map((i) => ({ name: LAYER_NAMES[i], color: LAYER_COLORS[i], tile: 20 })),
+    layers: (['grass', 'rock', 'sand'] as const).map((surface) => ({
+      name: SURFACES[surface].label,
+      color: surfaceAverage(surface).hex,
+      tile: SURFACES[surface].tile,
+      surface,
+    })),
     autoPaint: [
       { layer: 2, height: [-1000, 0.8], blend: 1 },
       { layer: 1, slope: [30, 90], blend: 8 },
@@ -237,7 +253,34 @@ async function refreshFileList(): Promise<string[]> {
   return names;
 }
 
+/**
+ * 舊地形只用顏色的層：依名稱換成對應的地表（草→草地、岩石→岩石…）；有換的話回傳 true（要存檔）
+ * @param f 地形檔案
+ */
+function upgradeLayers(f: TerrainFile): boolean {
+  let changed = false;
+  for (const layer of f.layers) {
+    if (layer.texture) continue;
+    // 之前的版本：地表的顏色是白色（乘上去）；現在顏色是地表整體的顏色
+    if (layer.surface) {
+      if (layer.color.toLowerCase() === '#ffffff') {
+        layer.color = surfaceAverage(layer.surface, layer.surfaceSeed ?? 1).hex;
+        changed = true;
+      }
+      continue;
+    }
+    const kind = surfaceFromName(layer.name);
+    if (!kind) continue;
+    layer.surface = kind;
+    layer.color = surfaceAverage(kind).hex;
+    changed = true;
+  }
+  return changed;
+}
+
 function setTerrain(name: string, f: TerrainFile, d: TerrainData, saved: boolean): void {
+  // 舊的層換成地表（重複次數保留）；換了就要存檔
+  if (upgradeLayers(f)) saved = false;
   fileName = name;
   file = f;
   data = d;
@@ -523,89 +566,283 @@ function renderTerrainInfo(): void {
   $('heightInfo').textContent = `最低 ${lo.toFixed(2)} m，最高 ${hi.toFixed(2)} m`;
 }
 
+/** 縮圖（地表貼圖乘上顏色；圖片用圖片；只有顏色時是純色） */
+const thumbCache = new Map<string, HTMLCanvasElement>();
+function layerThumb(layer: {
+  surface?: SurfaceKind;
+  surfaceSeed?: number;
+  texture?: string;
+  color: string;
+}): HTMLCanvasElement {
+  const key = `${layer.surface ?? ''}:${layer.surfaceSeed ?? 1}:${layer.texture ?? ''}:${layer.color}`;
+  const cached = thumbCache.get(key);
+  if (cached) return copyCanvas(cached);
+  const size = 64;
+  const canvas = el('canvas', { width: String(size), height: String(size) }) as HTMLCanvasElement;
+  const ctx = canvas.getContext('2d')!;
+  const tint = new THREE.Color(layer.color);
+  if (layer.surface) {
+    const px = surfacePixels(layer.surface, layer.surfaceSeed ?? 1, size);
+    const img = ctx.createImageData(size, size);
+    // 和地形一樣：貼圖 × 顏色 ÷ 平均（在線性色彩空間）
+    const avg = surfaceAverage(layer.surface, layer.surfaceSeed ?? 1).linear;
+    const lin = new THREE.Color();
+    for (let i = 0; i < px.length; i += 4) {
+      lin.setRGB(px[i] / 255, px[i + 1] / 255, px[i + 2] / 255, THREE.SRGBColorSpace);
+      lin.setRGB(
+        (lin.r * tint.r) / Math.max(avg[0], 1e-3),
+        (lin.g * tint.g) / Math.max(avg[1], 1e-3),
+        (lin.b * tint.b) / Math.max(avg[2], 1e-3),
+      );
+      lin.getRGB(lin, THREE.SRGBColorSpace);
+      img.data[i] = lin.r * 255;
+      img.data[i + 1] = lin.g * 255;
+      img.data[i + 2] = lin.b * 255;
+      img.data[i + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+  } else if (layer.texture) {
+    ctx.fillStyle = layer.color;
+    ctx.fillRect(0, 0, size, size);
+    const img = new Image();
+    img.onload = () => {
+      ctx.drawImage(img, 0, 0, size, size);
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = layer.color;
+      ctx.fillRect(0, 0, size, size);
+      ctx.globalCompositeOperation = 'source-over';
+    };
+    img.src = layer.texture;
+  } else {
+    const px = surfacePixels('plain', layer.surfaceSeed ?? 1, size);
+    const img = ctx.createImageData(size, size);
+    for (let i = 0; i < px.length; i += 4) {
+      img.data[i] = px[i] * tint.r;
+      img.data[i + 1] = px[i + 1] * tint.g;
+      img.data[i + 2] = px[i + 2] * tint.b;
+      img.data[i + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+  if (layer.surface || !layer.texture) thumbCache.set(key, copyCanvas(canvas));
+  return canvas;
+}
+
+function copyCanvas(src: HTMLCanvasElement): HTMLCanvasElement {
+  const c = el('canvas', { width: String(src.width), height: String(src.height) }) as HTMLCanvasElement;
+  c.getContext('2d')!.drawImage(src, 0, 0);
+  return c;
+}
+
+/** 現在打開設定（ⓘ）的那一層（-1：沒有） */
+let detailLayer = -1;
+/** 新增的選單開著 */
+let addMenuOpen = false;
+
 function renderLayers(): void {
   const box = $('layers');
   box.replaceChildren();
+  $('layerDetail').replaceChildren();
   if (!file) return;
+  const grid = el('div', { class: 'surf-grid' });
   file.layers.forEach((layer, i) => {
-    const radio = el('input', { type: 'radio', name: 'paintLayer', title: '在貼圖模式畫這一層' }) as HTMLInputElement;
-    radio.checked = i === paintLayer;
-    radio.onchange = () => selectLayer(i);
-    const name = el('input', { class: 'name', value: layer.name, title: '名稱' }) as HTMLInputElement;
-    name.onchange = () => {
-      pushUndo();
-      layer.name = name.value.trim() || `第 ${i + 1} 層`;
-      renderTools();
-      renderRules();
-    };
-    const color = el('input', {
-      type: 'color',
-      value: layer.color,
-      title: '顏色（有貼圖時乘上去）',
-    }) as HTMLInputElement;
-    let colorBefore: Snapshot | null = null;
-    color.oninput = () => {
-      colorBefore ??= snapshot();
-      layer.color = color.value;
-      view.setLayerColor(i, color.value);
-    };
-    color.onchange = () => {
-      if (colorBefore) pushUndo(colorBefore);
-      colorBefore = null;
-      renderTools();
-    };
-    const del = el(
-      'button',
-      { class: 'del ghost', title: '刪除這一層（這一層畫的地方換成第一層）' },
-      '✕',
-    ) as HTMLButtonElement;
+    const tile = el('div', {
+      class: `surf${i === paintLayer ? ' active' : ''}`,
+      title: `${layer.name}：點一下畫這一層`,
+    });
+    tile.append(layerThumb(layer), el('span', { class: 'nm' }, layer.name));
+    tile.onclick = () => selectLayer(i);
+    const del = el('button', { class: 'x', title: '刪除這一層（畫的地方換成第一層）' }, '✕') as HTMLButtonElement;
     del.disabled = file!.layers.length <= 1;
-    del.onclick = () => removeLayer(i);
-    const tex = el('select', { title: '貼圖（專案 public 裡的圖）' }) as HTMLSelectElement;
-    tex.append(el('option', { value: '' }, '（只用顏色）'));
-    const options = layer.texture && !textures.includes(layer.texture) ? [...textures, layer.texture] : textures;
-    for (const t of options) tex.append(el('option', { value: t }, t));
-    tex.value = layer.texture ?? '';
-    tex.onchange = () => {
-      pushUndo();
-      if (tex.value) layer.texture = tex.value;
-      else delete layer.texture;
-      view.rebuild();
+    del.onclick = (e) => {
+      e.stopPropagation();
+      removeLayer(i);
     };
-    const tile = el('input', {
-      type: 'number',
-      min: '0.1',
-      step: '1',
-      value: String(layer.tile),
-      title: '貼圖在整塊地形上重複幾次',
-    }) as HTMLInputElement;
-    tile.onchange = () => {
-      const v = Number(tile.value);
-      if (!(v > 0)) {
-        tile.value = String(layer.tile);
-        return;
-      }
-      pushUndo();
-      layer.tile = v;
-      view.setLayerTile(i, v);
+    const info = el('button', { class: 'i', title: '調整這一層' }, 'i') as HTMLButtonElement;
+    info.onclick = (e) => {
+      e.stopPropagation();
+      detailLayer = detailLayer === i ? -1 : i;
+      addMenuOpen = false;
+      renderLayers();
     };
-    const row = el('div', { class: `layer${i === paintLayer ? ' selected' : ''}` }, radio, name, color, del);
-    row.append(el('div', { class: 'sub' }, tex, '重複', tile));
-    box.append(row);
+    tile.append(del, info);
+    grid.append(tile);
   });
-  $<HTMLButtonElement>('addLayerBtn').disabled = file.layers.length >= MAX_TERRAIN_LAYERS;
+  if (file.layers.length < MAX_TERRAIN_LAYERS) {
+    const add = el('div', { class: 'surf add', title: '新增一層地表' }, '＋');
+    add.onclick = () => {
+      addMenuOpen = !addMenuOpen;
+      detailLayer = -1;
+      renderLayers();
+    };
+    grid.append(add);
+  }
+  box.append(grid);
+  if (addMenuOpen) box.append(addMenu());
+  if (detailLayer >= 0 && detailLayer < file.layers.length) $('layerDetail').append(layerDetail(detailLayer));
 }
 
-function addLayer(): void {
+/** 新增的選單：程式產生的地表、只用顏色 */
+function addMenu(): HTMLElement {
+  const menu = el('div', { class: 'surf-menu' });
+  for (const kind of SURFACE_KINDS) {
+    const b = el(
+      'button',
+      { title: `新增「${SURFACES[kind].label}」` },
+      layerThumb({ surface: kind, color: surfaceAverage(kind).hex }),
+      SURFACES[kind].label,
+    );
+    b.onclick = () => addLayer(kind);
+    menu.append(b);
+  }
+  const plain = el(
+    'button',
+    { title: '只用顏色（或之後選專案的圖片）' },
+    layerThumb({ color: '#808080' }),
+    '純色／圖片',
+  );
+  plain.onclick = () => addLayer();
+  menu.append(plain);
+  return menu;
+}
+
+/** 一層的設定（ⓘ）：名稱、地表或圖片、種子、顏色、重複、交界 */
+function layerDetail(i: number): HTMLElement {
+  const layer = file!.layers[i];
+  const box = el('div', { class: 'surf-detail' });
+  const name = el('input', { class: 'surf-name', value: layer.name, title: '名稱' }) as HTMLInputElement;
+  name.onchange = () => {
+    pushUndo();
+    layer.name = name.value.trim() || `第 ${i + 1} 層`;
+    renderTools();
+    renderLayers();
+    renderRules();
+  };
+  const source = el('select', { title: '程式產生的地表，或專案 public 裡的圖' }) as HTMLSelectElement;
+  for (const kind of SURFACE_KINDS)
+    source.append(el('option', { value: `surface:${kind}` }, `地表：${SURFACES[kind].label}`));
+  source.append(el('option', { value: '' }, '只用顏色（雜訊）'));
+  const options = layer.texture && !textures.includes(layer.texture) ? [...textures, layer.texture] : textures;
+  for (const t of options) source.append(el('option', { value: `texture:${t}` }, `圖片：${t}`));
+  source.value = layer.surface ? `surface:${layer.surface}` : layer.texture ? `texture:${layer.texture}` : '';
+  source.onchange = () => {
+    pushUndo();
+    const [k, v] = source.value.split(/:(.*)/);
+    delete layer.surface;
+    delete layer.texture;
+    if (k === 'surface') {
+      layer.surface = v as SurfaceKind;
+      layer.tile = SURFACES[layer.surface].tile;
+      layer.color = surfaceAverage(layer.surface).hex;
+    } else if (k === 'texture') layer.texture = v;
+    view.rebuild();
+    renderAll();
+  };
+  const row = (label: string, ...children: (Node | string)[]) =>
+    el('div', { class: 'row' }, el('label', {}, label), el('div', { class: 'pair' }, ...children));
+  const seed = el('input', {
+    type: 'number',
+    min: '0',
+    step: '1',
+    value: String(layer.surfaceSeed ?? 1),
+    title: '換一個數字就是另一張地表貼圖',
+  }) as HTMLInputElement;
+  const setSeed = (v: number) => {
+    pushUndo();
+    layer.surfaceSeed = Math.max(0, Math.floor(v));
+    view.rebuild();
+    renderLayers();
+  };
+  seed.onchange = () => setSeed(Number(seed.value) || 0);
+  const dice = el('button', { title: '隨機換一張' }, '🎲') as HTMLButtonElement;
+  dice.onclick = () => setSeed(Math.floor(Math.random() * 10000));
+  seed.disabled = dice.disabled = !layer.surface;
+  let before: Snapshot | null = null;
+  const color = colorWheel({
+    value: layer.color,
+    title: layer.surface ? '地表的顏色（貼圖的明暗細節保留）' : '顏色（乘上貼圖）',
+    onInput: (hex) => {
+      before ??= snapshot();
+      layer.color = hex;
+      view.setLayerColor(i, hex);
+    },
+    onChange: (hex) => {
+      before ??= snapshot();
+      layer.color = hex;
+      view.setLayerColor(i, hex);
+      pushUndo(before);
+      before = null;
+      // 只換縮圖（重畫整個面板會關掉色盤）
+      $('layers').querySelectorAll('.surf')[i]?.querySelector('canvas')?.replaceWith(layerThumb(layer));
+      renderTools();
+    },
+  });
+  const reset = el('button', { title: '恢復地表原本的顏色' }, '↺') as HTMLButtonElement;
+  reset.disabled = !layer.surface;
+  reset.onclick = () => {
+    if (!layer.surface) return;
+    pushUndo();
+    layer.color = surfaceAverage(layer.surface, layer.surfaceSeed ?? 1).hex;
+    view.setLayerColor(i, layer.color);
+    renderLayers();
+    renderTools();
+  };
+  const tile = el('input', {
+    type: 'number',
+    min: '0.1',
+    step: '1',
+    value: String(layer.tile),
+    title: '貼圖在整塊地形上重複幾次',
+  }) as HTMLInputElement;
+  tile.onchange = () => {
+    const v = Number(tile.value);
+    if (!(v > 0)) return renderLayers();
+    pushUndo();
+    layer.tile = v;
+    view.setLayerTile(i, v);
+  };
+  const blend = el('input', {
+    type: 'range',
+    min: '0',
+    max: '1',
+    step: '0.05',
+    value: String(layer.heightBlend ?? DEFAULT_HEIGHT_BLEND),
+    title: '交界依表面的高低交錯的程度（0：平平地淡入淡出）',
+  }) as HTMLInputElement;
+  const blendVal = el('span', { class: 'val' }, (layer.heightBlend ?? DEFAULT_HEIGHT_BLEND).toFixed(2));
+  blend.oninput = () => (blendVal.textContent = Number(blend.value).toFixed(2));
+  blend.onchange = () => {
+    pushUndo();
+    layer.heightBlend = Number(blend.value);
+    view.rebuild();
+  };
+  box.append(
+    row('名稱', name),
+    row('來源', source),
+    row('種子', seed, dice),
+    row('顏色', color, reset),
+    row('重複', tile),
+    row('交界', blend, blendVal),
+  );
+  return box;
+}
+
+function addLayer(surface?: SurfaceKind): void {
   if (!file || !data || file.layers.length >= MAX_TERRAIN_LAYERS) return;
   pushUndo();
   const i = file.layers.length;
-  file.layers.push({ name: LAYER_NAMES[i] ?? `第 ${i + 1} 層`, color: LAYER_COLORS[i] ?? '#888888', tile: 20 });
+  file.layers.push(
+    surface
+      ? { name: SURFACES[surface].label, color: surfaceAverage(surface).hex, tile: SURFACES[surface].tile, surface }
+      : { name: LAYER_NAMES[i] ?? `第 ${i + 1} 層`, color: LAYER_COLORS[i] ?? '#888888', tile: 20 },
+  );
   // 第 5 層起：權重放在第二張貼圖混合（和第一張一樣大，一開始全部是 0）
   if (file.layers.length > 4 && !data.splat2)
     data.splat2 = new ChannelMap(data.splat.width, data.splat.height, file.size[0], file.size[1]);
+  addMenuOpen = false;
   view.rebuild();
   renderAll();
+  selectLayer(i);
 }
 
 function removeLayer(i: number): void {
@@ -1285,7 +1522,7 @@ $<HTMLInputElement>('importFile').onchange = (e) => {
 };
 $('noiseBtn').onclick = () => regenerate(false);
 $('flatBtn').onclick = () => regenerate(true);
-$('addLayerBtn').onclick = addLayer;
+$('addLayerBtn').onclick = () => addLayer();
 $('addFoliageBtn').onclick = addFoliage;
 $<HTMLInputElement>('waterOn').onchange = () => {
   if (!file || !data) return;

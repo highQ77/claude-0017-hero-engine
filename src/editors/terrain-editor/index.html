@@ -27,6 +27,27 @@
       .layer.fol .count { font: 11px var(--mono); color: var(--accent-hi); margin-left: auto; white-space: nowrap; }
       .layer.fol .btns { margin-top: 6px; }
       .layer.fol .btns select { flex: 1; min-width: 0; }
+      .surf-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+      .surf { position: relative; aspect-ratio: 1; border-radius: 10px; overflow: hidden; border: 2px solid transparent; cursor: pointer; background: var(--panel2); padding: 0; }
+      .surf canvas { width: 100%; height: 100%; display: block; }
+      .surf .nm { position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 5px; font-size: 11px; color: #fff; background: linear-gradient(transparent, rgba(0, 0, 0, 0.6)); text-align: left; }
+      .surf .x, .surf .i { position: absolute; right: 3px; width: 20px; height: 20px; padding: 0; border-radius: 6px; font-size: 11px; background: rgba(0, 0, 0, 0.45); color: #fff; border: 0; display: grid; place-items: center; }
+      .surf .x { top: 3px; }
+      .surf .i { top: 26px; }
+      .surf.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-a40); }
+      .surf.add { display: grid; place-items: center; font-size: 26px; color: var(--text2); border: 1px dashed var(--line-hi); }
+      .surf-menu { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin-top: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel2); }
+      .surf-menu button { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 3px; height: auto; font-size: 10.5px; }
+      .surf-menu canvas { width: 100%; aspect-ratio: 1; border-radius: 6px; }
+      .surf-detail { margin-top: 8px; padding: 10px; border: 1px solid var(--accent); border-radius: 10px; background: var(--panel2); }
+      .surf-detail .row { grid-template-columns: 64px minmax(0, 1fr); }
+      .surf-detail .row:last-child { margin-bottom: 0; }
+      .surf-detail .pair > * { min-width: 0; }
+      .surf-detail select, .surf-detail .surf-name { width: 100%; min-width: 0; }
+      .surf-detail input[type=number] { flex: 1; width: 0; min-width: 0; }
+      .surf-detail input[type=range] { flex: 1; width: 0; min-width: 0; }
+      .surf-detail button { flex: 0 0 auto; }
+      .surf-detail .val { font: 11px var(--mono); color: var(--text2); min-width: 34px; text-align: right; }
       .lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; }
       .lib-card { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px; height: auto; border-radius: 10px; font-size: 11.5px; }
       .lib-card canvas { width: 100%; aspect-ratio: 1; border-radius: 7px; display: block; }
@@ -135,10 +156,11 @@
           <p class="hint">產生起伏：最高起伏、山丘大小（公尺）、種子。</p>
         </section>
         <section class="sec">
-          <h2 class="panel-title">貼圖層</h2>
+          <h2 class="panel-title">地表</h2>
           <div id="layers"></div>
-          <div class="btns"><button id="addLayerBtn" title="加一層貼圖（最多 8 層）">＋ 層</button></div>
-          <p class="hint">點一層選取要畫的層（貼圖模式）；貼圖可以省略，只用顏色。有貼圖時顏色會乘上去（白色是原本的顏色）。</p>
+          <button id="addLayerBtn" hidden></button>
+          <div id="layerDetail"></div>
+          <p class="hint">點一格選取要畫的地表（貼圖模式）；ⓘ 調整、✕ 刪除、＋ 新增（最多 8 層）。地表貼圖是程式產生的（草地、泥土、碎石…，換種子就是另一張），也可以用專案的圖片。「交界」越大，交界越依表面的高低交錯（石頭從草縫裡露出），0 是平平地淡入淡出。</p>
         </section>
         <section class="sec">
           <h2 class="panel-title">物件庫</h2>

@@ -105,7 +105,7 @@ engine.start();
 
 <h2>檔案</h2>
 <ul>
-  <li><code>名稱.terrain.json</code>：大小（公尺）、高度範圍、貼圖層（名稱、顏色、貼圖、重複次數）、自動上色的規則、植被種類。</li>
+  <li><code>名稱.terrain.json</code>：大小（公尺）、高度範圍、貼圖層（名稱、顏色、貼圖或程式產生的地表 <code>surface</code>／<code>surfaceSeed</code>、重複次數、依高度混合的強度 <code>heightBlend</code>）、自動上色的規則、植被種類。</li>
   <li><code>名稱.height.png</code>：16 位元灰階的高度圖（0 和 65535 對應 JSON 裡的高度範圍）。World Machine、Gaea 這類軟體匯出的高度圖（PNG 或 r16）可以在地形編輯器匯入；程式裡讀 r16 用 <code>decodeR16</code>。</li>
   <li><code>名稱.splat.png</code>：貼圖混合，RGBA 各是一層的比例（只有一層貼圖時沒有這個檔）。</li>
   <li><code>名稱.foliage.png</code>：植被密度，RGBA 各是一種植被（沒有植被時沒有這個檔）。</li>

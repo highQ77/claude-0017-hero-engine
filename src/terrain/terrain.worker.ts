@@ -13,6 +13,7 @@ import { scatterFoliage } from './foliageScatter';
 import { Heightmap } from './heightmap';
 import { terrainMeshArrays, type TerrainMeshArrays } from './meshArrays';
 import { decodePng } from './png';
+import { type SurfacePixelsKind, surfacePixels } from './surfaces';
 import { channelMapFromPng, heightmapFromPng } from './terrainData';
 import type { TerrainFile, TerrainFoliageDef } from './terrainFile';
 
@@ -57,7 +58,8 @@ export type TerrainRequest =
       types: { def: TerrainFoliageDef; channel: number }[];
       /** 區塊的大小（公尺） */
       chunk: number;
-    };
+    }
+  | { type: 'surface'; id: number; kind: SurfacePixelsKind; seed: number; size: number };
 
 /** 回給主執行緒的訊息 */
 export type TerrainResponse =
@@ -72,6 +74,7 @@ export type TerrainResponse =
       mesh: TerrainMeshArrays;
     }
   | { type: 'foliage'; id: number; types: [string, Float32Array][][] }
+  | { type: 'surface'; id: number; pixels: Uint8Array }
   | { type: 'error'; id: number; message: string };
 
 interface WorkerScope {
@@ -154,6 +157,9 @@ scope.addEventListener('message', async (e) => {
         },
         transfer,
       );
+    } else if (msg.type === 'surface') {
+      const pixels = surfacePixels(msg.kind, msg.seed, msg.size);
+      scope.postMessage({ type: 'surface', id: msg.id, pixels }, [pixels.buffer]);
     } else if (msg.type === 'foliage') {
       const h = msg.heights;
       const heights = new Heightmap(h.cols, h.rows, h.sizeX, h.sizeZ, h.data);

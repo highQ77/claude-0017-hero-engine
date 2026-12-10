@@ -27,6 +27,7 @@
  * - editor 只給地形編輯器用
  */
 import { FOLIAGE_SHAPE_KINDS, type FoliageShapeKind, type FoliageShapeParams } from './foliageShapes';
+import { SURFACE_KINDS, type SurfaceKind } from './surfaces';
 
 /** 檔案的 format 欄位 */
 export const TERRAIN_FILE_FORMAT = 'hero-terrain';
@@ -47,6 +48,12 @@ export interface TerrainLayerDef {
   texture?: string;
   /** 貼圖在整塊地形上重複幾次 */
   tile: number;
+  /** 程式產生的地表貼圖（草地、泥土、碎石…；有 texture 時用 texture） */
+  surface?: SurfaceKind;
+  /** 地表貼圖的種子（換一個就是另一張） */
+  surfaceSeed?: number;
+  /** 依表面的高度混合的強度（0～1，預設 0.6）：越大交界越自然（石頭從草縫裡露出），0 是平平地淡入淡出 */
+  heightBlend?: number;
 }
 
 /** 自動上色的一條規則：符合高度、坡度範圍的地方畫上這一層（後面的規則蓋過前面的） */
@@ -157,6 +164,20 @@ function parseLayer(i: number, raw: unknown): TerrainLayerDef {
   const tile = raw.tile ?? 10;
   if (!isNum(tile) || tile <= 0) throw new Error(`${where}的 tile 要是大於 0 的數字`);
   const out: TerrainLayerDef = { name, color: color.toLowerCase(), tile };
+  if (raw.surface !== undefined) {
+    if (!SURFACE_KINDS.includes(raw.surface as SurfaceKind))
+      throw new Error(`${where}的 surface 要是 ${SURFACE_KINDS.join('、')} 其中之一`);
+    out.surface = raw.surface as SurfaceKind;
+  }
+  if (raw.surfaceSeed !== undefined) {
+    if (!isNum(raw.surfaceSeed) || raw.surfaceSeed < 0) throw new Error(`${where}的 surfaceSeed 要是 0 以上的數字`);
+    out.surfaceSeed = Math.floor(raw.surfaceSeed);
+  }
+  if (raw.heightBlend !== undefined) {
+    if (!isNum(raw.heightBlend) || raw.heightBlend < 0 || raw.heightBlend > 1)
+      throw new Error(`${where}的 heightBlend 要是 0～1`);
+    out.heightBlend = raw.heightBlend;
+  }
   if (raw.texture !== undefined && raw.texture !== '') {
     if (typeof raw.texture !== 'string') throw new Error(`${where}的 texture 要是貼圖的網址`);
     out.texture = raw.texture;

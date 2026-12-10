@@ -53,6 +53,7 @@ import {
 import { type TerrainData, loadTerrain } from './terrainData';
 import { setPrebuiltMesh, takePrebuiltMesh } from './meshArrays';
 import { scatterFoliageInWorker, terrainWorkerAvailable } from './terrainWorker';
+import { surfaceTexture } from './surfaceTexture';
 import { normalizeTerrainUrl, type TerrainFoliageDef } from './terrainFile';
 
 const log = createLogger('terrain');
@@ -484,7 +485,10 @@ export class TerrainController {
     this.disposeView(tr);
     tr.data = data;
     const t = this.world.get(e, Terrain)!;
-    const textures = data.file.layers.map((l) => (l.texture ? this.texture(l.texture, tr) : null));
+    // 貼圖：專案的圖片，或程式產生的地表貼圖；只用顏色的層用灰階雜訊（不是平平的一塊顏色）。地表貼圖共用，不在這裡釋放
+    const textures = data.file.layers.map((l) =>
+      l.texture ? this.texture(l.texture, tr) : surfaceTexture(l.surface ?? 'plain', l.surfaceSeed ?? 1),
+    );
     const splat = createSplatTexture(data.splat);
     const heights = createHeightTexture(data.heights);
     const splat2 = data.file.layers.length > 4 && data.splat2 ? createSplatTexture(data.splat2) : null;

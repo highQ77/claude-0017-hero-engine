@@ -9,6 +9,7 @@
  * 編輯器畫貼圖時只更新貼圖混合（updateSplatTexture）。
  */
 import * as THREE from 'three';
+import { surfaceAverage } from './surfaces';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
 import { tsl } from '../render/tsl';
 import type { ChannelMap } from './brushes';
@@ -284,6 +285,9 @@ export function updateTerrainHeights(
   copier.copyTextureToTexture(patch, tex, _region, _pos);
 }
 
+/** 依高度混合的預設強度（0：一般的淡入淡出，越大交界越依表面的高度） */
+export const DEFAULT_HEIGHT_BLEND = 0.6;
+
 /**
  * 地形網格的材質節點：位置的高度、法線都從高度貼圖讀（和 Heightmap.normalAt 一樣的算法）
  * @param tex 高度貼圖
@@ -496,8 +500,15 @@ export function createTerrainMaterial(
   }
   const colors: THREE.Color[] = [];
   const tiles: { value: number }[] = [];
-  let sum = vec3(0, 0, 0);
-  let total = float(0);
+  const hm = heights.heightmap;
+  const { mix, mx_noise_float, luminance, clamp } = tsl;
+  // 大範圍的色差（幾十公尺一塊亮暗）：遠看不會一格一格重複
+  const world = uv().mul(vec2(hm.sizeX, hm.sizeZ));
+  const macro = mx_noise_float(world.mul(0.025)).mul(0.5).add(0.5);
+  const detail = mx_noise_float(world.mul(0.11)).mul(0.5).add(0.5);
+  // 每一層：顏色、表面的高度（地表貼圖的 A；圖片用亮度）、依高度混合的強度
+  const layerColors: unknown[] = [];
+  const values: ReturnType<typeof float>[] = [];
   layers.slice(0, weights.length).forEach((layer, i) => {
     const color = new THREE.Color(layer.color);
     colors.push(color);
@@ -505,12 +516,42 @@ export function createTerrainMaterial(
     const tu = uniform(layer.tile);
     tiles.push(tu);
     const tex = textures[i];
-    const c = tex ? texture(tex, uv().mul(tu)).rgb.mul(cu) : cu;
-    sum = sum.add(c.mul(weights[i]));
-    total = total.add(weights[i]);
+    let c: ReturnType<typeof vec3>;
+    let hgt: ReturnType<typeof float>;
+    if (tex) {
+      const tuv = uv().mul(tu);
+      // 兩個尺度取樣、依雜訊混合：重複的花紋被打散
+      const near = texture(tex, tuv);
+      const far = texture(tex, tuv.mul(0.31).add(vec2(0.37, 0.71)));
+      const sample = mix(near, far, detail.mul(0.6));
+      // 地表：貼圖 × 顏色 ÷ 平均（顏色就是整體的顏色，明暗細節保留）；圖片、只用顏色：貼圖 × 顏色
+      const avg = layer.surface && !layer.texture ? surfaceAverage(layer.surface, layer.surfaceSeed ?? 1).linear : null;
+      c = (avg ? sample.rgb.mul(cu).div(vec3(...avg.map((v) => Math.max(v, 1e-3)))) : sample.rgb.mul(cu)) as ReturnType<
+        typeof vec3
+      >;
+      // 程式產生的貼圖（地表、只用顏色的雜訊）A 是高度；專案的圖片用亮度
+      hgt = (layer.texture ? luminance(sample.rgb) : sample.a) as ReturnType<typeof float>;
+    } else {
+      c = cu as unknown as ReturnType<typeof vec3>;
+      hgt = float(0.5);
+    }
+    layerColors.push(c);
+    // 依高度混合：權重加上表面的高度 × 強度，高的先冒出來（石頭從草縫裡露出）
+    values.push(weights[i].add(hgt.mul(layer.heightBlend ?? DEFAULT_HEIGHT_BLEND)) as ReturnType<typeof float>);
   });
+  let top = values[0];
+  for (const v of values.slice(1)) top = max(top, v);
+  const edge = top.sub(0.18);
+  let sum = vec3(0, 0, 0);
+  let total = float(0);
+  values.forEach((v, i) => {
+    const b = max(v.sub(edge), float(0));
+    sum = sum.add((layerColors[i] as ReturnType<typeof vec3>).mul(b));
+    total = total.add(b);
+  });
+  const blended = sum.div(max(total, float(1e-4))).mul(clamp(macro.mul(0.24).add(0.88), 0.7, 1.2));
   const material = new MeshStandardNodeMaterial({ roughness: 0.95, metalness: 0 });
-  material.colorNode = sum.div(max(total, float(1e-4)));
+  material.colorNode = blended;
   const heightNode = heights.node ?? heightTextureNode(heights.texture);
   const hn = heightNodes(heightNode, heights.heightmap);
   material.positionNode = hn.position;
