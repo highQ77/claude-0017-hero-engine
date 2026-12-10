@@ -93,6 +93,8 @@ engine.start();
 <h2>用程式產生、修改地形</h2>
 <p>不用檔案也可以：<code>createTerrainData(file, 解析度)</code> 建立平地，<code>fillNoise</code> 產生起伏，<code>terrain.autoPaint</code> 依高度、坡度上色，再給 <code>Terrain.with({ data })</code>。遊戲中也可以改高度（爆炸的坑、挖地）：用 <code>applyHeightBrush</code>（升高、降低、平滑、整平、雜訊）改 <code>data.heights</code>，再呼叫 <code>terrainPlugin.controller.refresh(地形, 改到的範圍)</code>；改了植被密度呼叫 <code>refreshFoliage</code>。這些都是地形編輯器用的同一份程式，詳細用法見 API 參考的 terrain 模組。</p>
 
+<p>效能：地形的網格是平的，高度放在一張高度貼圖裡（直接用高度圖的資料），由著色器推高、算法線（陰影也一樣）。所以 <code>refresh(實體, 範圍)</code> 不用重算法線、更新網格，WebGPU 時只上傳改到的那一塊（WebGL2 整張上傳）；大地形、大筆刷時特別明顯。點選地面（<code>render.pick</code>）沿著射線在高度圖上找交點，和看到的一樣。載入時解碼圖片、換成高度圖在 Web Worker 裡做，植被整個重建時每一棵的位置也在 Worker 裡算。</p>
+
 <h2>檔案</h2>
 <ul>
   <li><code>名稱.terrain.json</code>：大小（公尺）、高度範圍、貼圖層（名稱、顏色、貼圖、重複次數）、自動上色的規則、植被種類。</li>

@@ -25,7 +25,14 @@ import {
   stringifyTerrainFile,
   terrain,
 } from '../src/terrain';
-import { createTerrainGeometry, updateTerrainGeometry } from '../src/terrain/mesh';
+import {
+  createHeightTexture,
+  createTerrainGeometry,
+  intersectTerrain,
+  terrainRaycast,
+  updateTerrainHeights,
+} from '../src/terrain/mesh';
+import { terrainMeshArrays } from '../src/terrain/meshArrays';
 import { fitHeightRange } from '../src/terrain/terrainData';
 import { terrainFileChanged } from '../src/terrain/Terrain';
 import type { TerrainFile } from '../src/terrain/terrainFile';
@@ -102,29 +109,94 @@ describe('高度圖', () => {
     // 不在格點上：跟網格的三角形一樣（每格兩個三角形，對角線 (c,r)–(c+1,r+1)）
     hm.data.fill(0);
     hm.data[1 * 11 + 1] = 10; // (c1, r1)
-    const g = createTerrainGeometry(hm);
+    // 著色器推高的網格（頂點的高度是格點的高度）：用 CPU 算一份同樣的三角形來比
+    const arrays = terrainMeshArrays(hm);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(arrays.position, 3));
+    g.setIndex(new THREE.BufferAttribute(arrays.index, 1));
     const ray = new THREE.Raycaster(new THREE.Vector3(-42, 50, -22), new THREE.Vector3(0, -1, 0));
     const hit = ray.intersectObject(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })))[0];
     expect(hit.point.y).toBeCloseTo(hm.sample(-42, -22), 5);
     expect(hm.resample(21, 11).sample(-40, -15)).toBeCloseTo(10, 5); // (c1, r1) 在 x -40、z -15
   });
 
-  test('網格：頂點、法線朝上、局部更新', () => {
+  test('網格：平的（高度在貼圖裡）、三角形朝上；外框用高度範圍', () => {
     const hm = new Heightmap(5, 5, 4, 4);
+    hm.data[12] = 3;
     const g = createTerrainGeometry(hm);
     expect(g.getAttribute('position').count).toBe(25);
     expect(g.getIndex()!.count).toBe(16 * 6);
+    expect(g.getAttribute('position').getY(12)).toBe(0);
     // 第一個三角形從上面看是逆時針（面法線朝上）
     const p = g.getAttribute('position');
     const idx = g.getIndex()!;
     const v = [0, 1, 2].map((k) => new THREE.Vector3().fromBufferAttribute(p, idx.getX(k)));
     const face = new THREE.Vector3().subVectors(v[1], v[0]).cross(new THREE.Vector3().subVectors(v[2], v[0]));
     expect(face.y).toBeGreaterThan(0);
-    hm.data[12] = 3;
-    updateTerrainGeometry(g, hm, { c0: 2, r0: 2, c1: 2, r1: 2 });
-    expect(g.getAttribute('position').getY(12)).toBe(3);
-    expect(g.getAttribute('normal').getX(13)).toBeGreaterThan(0); // 旁邊的法線也更新（山在左邊，朝 +x）
     expect(g.boundingBox!.max.y).toBe(3);
+  });
+
+  test('高度貼圖：直接用高度圖的資料；筆刷只上傳改到的那一塊（有繪製器時）', () => {
+    const hm = new Heightmap(65, 65, 64, 64);
+    const g = createTerrainGeometry(hm);
+    const tex = createHeightTexture(hm);
+    expect(tex.image.data).toBe(hm.data);
+    expect([tex.image.width, tex.image.height]).toEqual([65, 65]);
+    const copies: { src: THREE.DataTexture; region: THREE.Box2; pos: THREE.Vector2 }[] = [];
+    const copier = {
+      copyTextureToTexture: (src: THREE.Texture, _dst: THREE.Texture, region?: THREE.Box2, pos?: THREE.Vector2) =>
+        copies.push({ src: src as THREE.DataTexture, region: region!.clone(), pos: pos!.clone() }),
+    };
+    tex.version = 1; // 已經上傳過
+    for (let r = 10; r <= 12; r++) for (let c = 20; c <= 23; c++) hm.data[r * 65 + c] = r + c / 100;
+    const before = tex.version;
+    updateTerrainHeights(g, tex, hm, { c0: 20, r0: 10, c1: 23, r1: 12 }, copier);
+    expect(tex.version).toBe(before); // 不整張上傳
+    expect(copies).toHaveLength(1);
+    expect([copies[0].pos.x, copies[0].pos.y]).toEqual([20, 10]);
+    expect([copies[0].region.max.x, copies[0].region.max.y]).toEqual([4, 3]);
+    const pd = copies[0].src.image.data as Float32Array;
+    const stride = copies[0].src.image.width;
+    expect(pd[0]).toBeCloseTo(10.2, 5);
+    expect(pd[2 * stride + 3]).toBeCloseTo(12.23, 5);
+    expect(g.boundingBox!.max.y).toBeCloseTo(12.23, 5);
+    // 沒有繪製器、範圍很大：整張上傳
+    updateTerrainHeights(g, tex, hm, { c0: 20, r0: 10, c1: 23, r1: 12 }, null);
+    expect(tex.version).toBe(before + 1);
+    updateTerrainHeights(g, tex, hm, undefined, copier);
+    expect(tex.version).toBe(before + 2);
+    expect(copies).toHaveLength(1);
+  });
+
+  test('射線：在高度圖上找交點（網格是平的）；實體移動、旋轉也對', () => {
+    const hm = new Heightmap(33, 33, 32, 32);
+    for (let r = 0; r < 33; r++) for (let c = 0; c < 33; c++) hm.data[r * 33 + c] = Math.sin(c / 4) * 3 + r / 8;
+    const hit = intersectTerrain(hm, {
+      origin: new THREE.Vector3(3, 50, -5),
+      direction: new THREE.Vector3(0, -1, 0),
+    })!;
+    expect(hit.point.y).toBeCloseTo(hm.sample(3, -5), 3);
+    expect(hit.distance).toBeCloseTo(50 - hm.sample(3, -5), 3);
+    // 從下面、外框外面：打不到
+    expect(
+      intersectTerrain(hm, { origin: new THREE.Vector3(0, -50, 0), direction: new THREE.Vector3(0, -1, 0) }),
+    ).toBeNull();
+    expect(
+      intersectTerrain(hm, { origin: new THREE.Vector3(100, 50, 0), direction: new THREE.Vector3(0, -1, 0) }),
+    ).toBeNull();
+    // 網格的射線檢測（render.pick 用的）：網格移到 (100, 0, 0)、繞 y 轉 90 度
+    const mesh = new THREE.Mesh(createTerrainGeometry(hm), new THREE.MeshBasicMaterial());
+    mesh.raycast = terrainRaycast(mesh, () => hm);
+    mesh.position.set(100, 0, 0);
+    mesh.rotation.y = Math.PI / 2;
+    mesh.updateMatrixWorld();
+    const ray = new THREE.Raycaster(new THREE.Vector3(105, 50, 2), new THREE.Vector3(0, -1, 0));
+    const h = ray.intersectObject(mesh)[0];
+    const local = mesh.worldToLocal(h.point.clone());
+    expect(h.point.y).toBeCloseTo(hm.sample(local.x, local.z), 3);
+    expect(local.x).toBeCloseTo(-2, 3); // 世界 (105, 2) → 區域 (-2, 5)
+    expect(local.z).toBeCloseTo(5, 3);
+    expect(h.face!.normal.y).toBeGreaterThan(0);
   });
 });
 

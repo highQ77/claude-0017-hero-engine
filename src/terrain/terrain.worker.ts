@@ -1,5 +1,5 @@
 /**
- * 地形的 Web Worker：載入時解碼 PNG（還原過濾、轉 16 位元）、換成高度圖與通道圖、算網格的頂點與法線；
+ * 地形的 Web Worker：載入時解碼 PNG（還原過濾、轉 16 位元）、換成高度圖與通道圖、算網格的頂點（x、z、UV、索引）；
  * 植被整個重建時算每一棵的矩陣。主執行緒（遊戲的每一幀）不用等這些迴圈。
  *
  * 訊息（terrainWorker.ts 送來 → 這裡回；id 對應是哪一次）：
@@ -108,13 +108,7 @@ scope.addEventListener('message', async (e) => {
       const splat = s ? channelMapFromPng(s, msg.file) : null;
       const foliage = f ? channelMapFromPng(f, msg.file) : null;
       const mesh = terrainMeshArrays(heights);
-      const transfer: Transferable[] = [
-        heights.data.buffer,
-        mesh.position.buffer,
-        mesh.normal.buffer,
-        mesh.uv.buffer,
-        mesh.index.buffer,
-      ];
+      const transfer: Transferable[] = [heights.data.buffer, mesh.position.buffer, mesh.uv.buffer, mesh.index.buffer];
       if (splat) transfer.push(splat.data.buffer);
       if (foliage) transfer.push(foliage.data.buffer);
       scope.postMessage(

@@ -153,8 +153,14 @@ describe('地形的 Worker', () => {
     expect(loaded.foliage!.data).toEqual(main.foliage!.data);
     const g = createTerrainGeometry(loaded.heights);
     const arrays = terrainMeshArrays(main.heights);
-    expect(g.getAttribute('position').array).toEqual(arrays.position);
-    expect(g.getAttribute('normal').array).toEqual(arrays.normal);
+    // 網格是平的（高度在貼圖裡）：x、z、UV、索引和主執行緒算的一樣
+    const pos = g.getAttribute('position').array as Float32Array;
+    for (let i = 0; i < pos.length; i += 3) {
+      expect(pos[i]).toBe(arrays.position[i]);
+      expect(pos[i + 1]).toBe(0);
+      expect(pos[i + 2]).toBe(arrays.position[i + 2]);
+    }
+    expect(g.getAttribute('uv').array).toEqual(arrays.uv);
     expect(g.index!.array).toEqual(arrays.index);
   });
 

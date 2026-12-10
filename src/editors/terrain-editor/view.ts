@@ -12,6 +12,7 @@ import { Camera, OrbitControl, RenderPlugin, SceneObject, spawn } from '../../re
 import { ScenePlugin, Transform } from '../../scene';
 import { lookAt } from '../../scene/Transform';
 import { type GridRect, Terrain, type TerrainData, TerrainPlugin } from '../../terrain';
+import { intersectTerrain } from '../../terrain/mesh';
 import { VIEWPORT_BG } from '../shared/viewport';
 
 /** 滑鼠在地形上的位置 */
@@ -219,42 +220,9 @@ export class TerrainView3D {
       -((clientY - rect.top) / rect.height) * 2 + 1,
     );
     this.ray.setFromCamera(ndc, cam);
-    const { origin: o, direction: d } = this.ray.ray;
-    const hm = data.heights;
-    const [lo, hi] = hm.range();
-    // 先算射線進出地形外框的範圍，只在裡面找
-    const box = new THREE.Box3(
-      new THREE.Vector3(-hm.sizeX / 2, lo - 0.01, -hm.sizeZ / 2),
-      new THREE.Vector3(hm.sizeX / 2, hi + 0.01, hm.sizeZ / 2),
-    );
-    const enter = this.ray.ray.intersectBox(box, new THREE.Vector3());
-    if (!enter) return null;
-    let t0 = enter.distanceTo(o);
-    const step = Math.min(hm.cellX, hm.cellZ) * 0.5;
-    const above = (t: number) => o.y + d.y * t - hm.sample(o.x + d.x * t, o.z + d.z * t);
-    if (above(t0) < 0) return null; // 從地面下面看
-    const far = t0 + Math.hypot(hm.sizeX, hm.sizeZ, hi - lo) + step;
-    for (let t1 = t0 + step; t1 <= far; t1 += step) {
-      const x = o.x + d.x * t1;
-      const z = o.z + d.z * t1;
-      if (!hm.contains(x, z) && t1 > t0 + step * 2 && (Math.abs(x) > hm.sizeX || Math.abs(z) > hm.sizeZ)) break;
-      if (above(t1) <= 0) {
-        // 二分法找交點
-        let a = t0;
-        let b = t1;
-        for (let i = 0; i < 12; i++) {
-          const m = (a + b) / 2;
-          if (above(m) > 0) a = m;
-          else b = m;
-        }
-        const x2 = o.x + d.x * b;
-        const z2 = o.z + d.z * b;
-        if (!hm.contains(x2, z2)) return null;
-        return { x: x2, z: z2, y: hm.sample(x2, z2) };
-      }
-      t0 = t1;
-    }
-    return null;
+    // 和地形網格的射線檢測同一個算法（mesh.ts 的 intersectTerrain）
+    const hit = intersectTerrain(data.heights, this.ray.ray);
+    return hit ? { x: hit.point.x, z: hit.point.z, y: hit.point.y } : null;
   }
 
   private updateRing(): void {

@@ -38,10 +38,13 @@ import {
 import type { GridRect } from './heightmap';
 import {
   createSplatTexture,
+  createHeightTexture,
   createTerrainGeometry,
   createTerrainMaterial,
+  type HeightCopier,
   type TerrainMaterial,
-  updateTerrainGeometry,
+  terrainRaycast,
+  updateTerrainHeights,
 } from './mesh';
 import { type TerrainData, loadTerrain } from './terrainData';
 import { setPrebuiltMesh, takePrebuiltMesh } from './meshArrays';
@@ -187,10 +190,16 @@ export class TerrainController {
     const view = this.tracked.get(e)?.view;
     if (!view) return;
     if (rect !== null) {
-      updateTerrainGeometry(view.mesh.geometry, view.data.heights, rect);
+      const hm = view.data.heights;
+      const tex = view.material.heights;
+      // 換了格點數（例如重新取樣）：著色器裡的格點數不一樣了，重建網格與材質
+      if (tex.image.width !== hm.cols || tex.image.height !== hm.rows) {
+        this.build(e, this.tracked.get(e)!, view.data);
+        return;
+      }
+      updateTerrainHeights(view.mesh.geometry, tex, hm, rect, this.copier());
       this.rebuildCollider(e);
       // 植被跟著地面的高度
-      const hm = view.data.heights;
       const tr = this.tracked.get(e)!;
       if (tr.foliage.length)
         this.rebuildFoliage(
@@ -238,6 +247,15 @@ export class TerrainController {
       for (const meshes of t.chunks.values()) n += meshes[0]?.count ?? 0;
       return n;
     });
+  }
+
+  /**
+   * 可以局部上傳高度貼圖的繪製器：只用 WebGPU（WebGL2 複製浮點數貼圖要看顯示卡支不支援，整張上傳比較保險）；
+   * 還沒初始化、WebGL2、測試時 null：整張上傳
+   */
+  private copier(): HeightCopier | null {
+    const render = this.world.getResource(RenderKey);
+    return render?.gpuApi === 'webgpu' ? (render.renderer as unknown as HeightCopier) : null;
   }
 
   /** 每幀呼叫：套用載入結果、偵測 src、data、陰影的變更 */
@@ -345,9 +363,15 @@ export class TerrainController {
     const t = this.world.get(e, Terrain)!;
     const textures = data.file.layers.map((l) => (l.texture ? this.texture(l.texture, tr) : null));
     const splat = createSplatTexture(data.splat);
-    const material = createTerrainMaterial(data.file.layers, splat, textures);
+    const heights = createHeightTexture(data.heights);
+    const material = createTerrainMaterial(data.file.layers, splat, textures, {
+      texture: heights,
+      heightmap: data.heights,
+    });
     const mesh = new THREE.Mesh(createTerrainGeometry(data.heights), material.material);
     mesh.name = 'terrain';
+    // 網格是平的（高度在貼圖裡）：射線改成在高度圖上找交點（render.pick 點得到地面）
+    mesh.raycast = terrainRaycast(mesh, () => (tr.view?.mesh === mesh ? tr.view.data.heights : null));
     mesh.castShadow = tr.castShadow = t.castShadow;
     mesh.receiveShadow = tr.receiveShadow = t.receiveShadow;
     const foliage = new THREE.Group();
@@ -635,6 +659,7 @@ export class TerrainController {
     this.disposeFoliage(tr);
     if (!tr.view) return;
     tr.view.mesh.geometry.dispose();
+    tr.view.material.heights.dispose();
     tr.view.material.material.dispose();
     tr.view.material.splat.dispose();
     for (const tex of tr.textures) tex.dispose();

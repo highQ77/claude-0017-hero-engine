@@ -1,13 +1,13 @@
 /**
  * 地形網格的頂點資料（只用數學，不用繪製：地形載入的 Web Worker 也用這個檔案）。
- * 每個格點一個頂點，每格兩個三角形（對角線和 Heightmap.sample 一致），法線用相鄰格點的高度差。
+ * 每個格點一個頂點，每格兩個三角形（對角線和 Heightmap.sample 一致）。
+ * 畫面上的網格是平的（高度、法線由著色器從高度貼圖讀，見 mesh.ts），這裡的 y 是格點的高度（測試、對照用）。
  */
 import type { Heightmap } from './heightmap';
 
 /** 地形網格的頂點資料 */
 export interface TerrainMeshArrays {
   position: Float32Array;
-  normal: Float32Array;
   uv: Float32Array;
   /** 頂點超過 65535 個時是 Uint32Array */
   index: Uint16Array | Uint32Array;
@@ -21,7 +21,6 @@ export function terrainMeshArrays(hm: Heightmap): TerrainMeshArrays {
   const { cols, rows } = hm;
   const n = cols * rows;
   const position = new Float32Array(n * 3);
-  const normal = new Float32Array(n * 3);
   const uv = new Float32Array(n * 2);
   for (let r = 0; r < rows; r++)
     for (let c = 0; c < cols; c++) {
@@ -29,7 +28,6 @@ export function terrainMeshArrays(hm: Heightmap): TerrainMeshArrays {
       position[i * 3] = hm.xOf(c);
       position[i * 3 + 1] = hm.data[i];
       position[i * 3 + 2] = hm.zOf(r);
-      hm.normalAt(c, r, normal, i * 3);
       uv[i * 2] = c / (cols - 1);
       uv[i * 2 + 1] = r / (rows - 1);
     }
@@ -50,7 +48,7 @@ export function terrainMeshArrays(hm: Heightmap): TerrainMeshArrays {
       index[k++] = e;
       index[k++] = b;
     }
-  return { position, normal, uv, index };
+  return { position, uv, index };
 }
 
 /** Worker 已經算好的頂點資料（地形載入時；建立網格時用掉） */
