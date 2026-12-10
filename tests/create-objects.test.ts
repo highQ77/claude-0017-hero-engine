@@ -169,3 +169,29 @@ describe('create.clip', () => {
     expect(arm.position.y).toBeCloseTo(1);
   });
 });
+
+describe('細節層級（LOD）', () => {
+  test('依距離換物件', () => {
+    const fine = create.mesh({ sphere: 1 }, '#fff');
+    const rough = create.mesh({ box: 1 }, '#fff');
+    const lod = create.lod(
+      [
+        [fine, 0],
+        [rough, 30],
+      ],
+      { position: [0, 0, 0], name: 'tree' },
+    );
+    expect(lod).toBeInstanceOf(THREE.LOD);
+    expect(lod.name).toBe('tree');
+    const cam = new THREE.PerspectiveCamera();
+    cam.position.set(0, 0, 10);
+    cam.updateMatrixWorld();
+    lod.updateMatrixWorld();
+    lod.update(cam);
+    expect([fine.visible, rough.visible]).toEqual([true, false]);
+    cam.position.set(0, 0, 50);
+    cam.updateMatrixWorld();
+    lod.update(cam);
+    expect([fine.visible, rough.visible]).toEqual([false, true]);
+  });
+});

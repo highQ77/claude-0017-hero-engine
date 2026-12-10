@@ -4,6 +4,8 @@
  */
 import { ChannelMap } from './brushes';
 import { Heightmap } from './heightmap';
+import { setPrebuiltMesh } from './meshArrays';
+import { decodeTerrainInWorker, terrainWorkerAvailable } from './terrainWorker';
 import { decodePng, encodePng, type PngImage } from './png';
 import {
   normalizeTerrainUrl,
@@ -178,16 +180,27 @@ export function createTerrainData(file: TerrainFile, resolution: number): Terrai
 /** 抓檔案的函式（測試可以換掉；預設用 fetch） */
 export type TerrainFetch = (url: string) => Promise<Response>;
 
+/** loadTerrain 的設定 */
+export interface LoadTerrainOptions {
+  /**
+   * 解碼圖片、換成高度圖、算網格頂點放在 Web Worker 裡做，預設 true（大地形載入時畫面不會卡）。
+   * 瀏覽器不支援、Worker 出錯時自動在主執行緒上做
+   */
+  worker?: boolean;
+}
+
 /**
  * 載入地形檔案與旁邊的圖：高度圖一定要有；貼圖超過一層時要有貼圖混合，有植被種類時要有植被密度
  * @param url 地形檔案的網址（例如 'terrain/island.terrain.json'）
  * @param fetchFn 抓檔案的函式（預設 fetch）
+ * @param options 要不要在 Worker 裡解碼
  * @example
  * const data = await loadTerrain('terrain/island.terrain.json');
  */
 export async function loadTerrain(
   url: string,
   fetchFn: TerrainFetch = (u) => fetch(u, { cache: 'no-store' }),
+  options: LoadTerrainOptions = {},
 ): Promise<TerrainData> {
   const key = normalizeTerrainUrl(url);
   // 相對網址：發佈到網站的任何路徑都找得到
@@ -205,23 +218,46 @@ export async function loadTerrain(
   } catch (e) {
     throw new Error(`${key}：${(e as Error).message}`);
   }
-  const png = async (kind: 'height' | 'splat' | 'foliage', needed: boolean) => {
+  const bytesOf = async (kind: 'height' | 'splat' | 'foliage', needed: boolean) => {
     if (!needed) return null;
     const u = terrainImageUrl(key, kind);
     const bytes = new Uint8Array(await (await get(u)).arrayBuffer());
     if (bytes[0] !== 137) throw new Error(`找不到 ${u}`);
-    try {
-      return await decodePng(bytes);
-    } catch (e) {
-      throw new Error(`${u}：${(e as Error).message}`);
-    }
+    return { u, bytes };
   };
   // 只有一層貼圖時不需要貼圖混合；沒有植被種類時不需要植被密度
-  const [h, s, f] = await Promise.all([
-    png('height', true),
-    png('splat', file.layers.length > 1),
-    png('foliage', file.foliage.length > 0),
+  const [hb, sb, fb] = await Promise.all([
+    bytesOf('height', true),
+    bytesOf('splat', file.layers.length > 1),
+    bytesOf('foliage', file.foliage.length > 0),
   ]);
+  // Worker：解碼、換算、算網格頂點都在那裡做（送複本過去，出錯時這裡還能自己做）
+  if (options.worker !== false) {
+    if (terrainWorkerAvailable()) {
+      try {
+        const copy = (b: { bytes: Uint8Array } | null) => (b ? (b.bytes.slice().buffer as ArrayBuffer) : undefined);
+        const r = await decodeTerrainInWorker(file, { height: copy(hb)!, splat: copy(sb), foliage: copy(fb) });
+        setPrebuiltMesh(r.heights, r.mesh);
+        let splat = r.splat;
+        if (!splat) {
+          splat = new ChannelMap(r.heights.cols, r.heights.rows, file.size[0], file.size[1]);
+          splat.fill(255, 0, 0, 0);
+        }
+        return { file, heights: r.heights, splat, foliage: r.foliage };
+      } catch (e) {
+        console.warn(`[terrain] ${key} 在 Worker 裡解碼失敗，改在主執行緒上：${(e as Error).message}`);
+      }
+    }
+  }
+  const png = async (b: { u: string; bytes: Uint8Array } | null) => {
+    if (!b) return null;
+    try {
+      return await decodePng(b.bytes);
+    } catch (e) {
+      throw new Error(`${b.u}：${(e as Error).message}`);
+    }
+  };
+  const [h, s, f] = await Promise.all([png(hb), png(sb), png(fb)]);
   const heights = heightmapFromPng(h!, file);
   let splat: ChannelMap;
   if (s) splat = channelMapFromPng(s, file);

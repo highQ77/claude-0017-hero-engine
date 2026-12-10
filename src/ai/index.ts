@@ -50,6 +50,7 @@ export type { SteeringAgentData, SteeringMode, PathFollowerData, PathStatus, Bra
 
 export type { SightOptions } from './perception';
 export { AIPlugin, NavGridKey, BRAIN_PRIORITY, PATH_PRIORITY, STEERING_PRIORITY } from './AIPlugin';
+export type { AIPluginOptions } from './AIPlugin';
 
 // ───────── 小工具函式（依用途分類）─────────
 

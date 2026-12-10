@@ -260,3 +260,46 @@ describe('示範模型（真正的 GLTFLoader）', () => {
     expect(gltf.animations[0].duration).toBe(4);
   });
 });
+
+describe('KTX2 壓縮貼圖', () => {
+  test('沒有 import KTX2：說明要另外 import；有 import 但沒有繪製器：說明要 RenderPlugin', async () => {
+    await expect(new AssetPlugin().assets.load('textures/wood.ktx2')).rejects.toThrow(/@engine\/assets\/ktx2/);
+    const { default: ktx2 } = await import('../src/assets/ktx2');
+    await expect(new AssetPlugin({ ktx2 }).assets.load('textures/wood.ktx2')).rejects.toThrow(/RenderPlugin/);
+  });
+
+  test('有繪製器：用它偵測 GPU 支援的壓縮格式，glTF 也接上 KTX2', async () => {
+    const { Ktx2Support } = await import('../src/assets/ktx2');
+    const features: string[] = [];
+    const renderer = {
+      isWebGPURenderer: true,
+      hasFeature: (f: string) => {
+        features.push(f);
+        return f === 'texture-compression-astc';
+      },
+    };
+    const ktx2 = new Ktx2Support();
+    ktx2.setRenderer(async () => renderer);
+    const loader = (await ktx2.get()) as unknown as { workerConfig: Record<string, boolean> };
+    expect(loader.workerConfig.astcSupported).toBe(true);
+    expect(loader.workerConfig.dxtSupported).toBe(false);
+    expect(features).toContain('texture-compression-bc');
+    expect(await ktx2.get()).toBe(loader); // 建立一次重複使用
+    ktx2.dispose();
+  });
+});
+
+describe('KTX2 的轉碼器只在 @engine/assets/ktx2', () => {
+  test('資源外掛、內建載入器不在執行時引用 KTX2Loader（沒用 KTX2 的遊戲打包結果裡沒有轉碼器）', () => {
+    const sources = import.meta.glob(['../src/assets/*.ts', '!../src/assets/ktx2.ts'], {
+      query: '?raw',
+      import: 'default',
+      eager: true,
+    }) as Record<string, string>;
+    expect(Object.keys(sources).length).toBeGreaterThan(5);
+    for (const [file, code] of Object.entries(sources)) {
+      const runtime = code.replace(/import\('three\/examples\/jsm\/loaders\/KTX2Loader\.js'\)\.KTX2Loader/g, '');
+      expect(runtime.includes('KTX2Loader.js'), file).toBe(false);
+    }
+  });
+});

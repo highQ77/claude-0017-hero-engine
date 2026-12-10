@@ -27,6 +27,7 @@ import { Hierarchy, Parent } from './Hierarchy';
 import { HierarchyKey, SceneCodecsKey } from './keys';
 import { Name } from './Name';
 import { looksLikeXml, sceneXmlToData } from './SceneXml';
+import { sceneXmlInWorker } from './sceneWorker';
 import type { Scene, SceneManager } from './SceneManager';
 import { Transform, type TransformData } from './Transform';
 import { createLogger } from '../core/Logger';
@@ -897,6 +898,16 @@ async function fetchSceneFile(url: string, label: string): Promise<SceneFileData
     text = await res.text();
   }
   try {
+    // 很大的 XML：在 Worker 裡解析（檢查內容還是在這裡）
+    if (looksLikeXml(text)) {
+      let data: Record<string, unknown> | null;
+      try {
+        data = await sceneXmlInWorker(text);
+      } catch (error) {
+        throw new Error(`場景檔不是正確的 XML：${(error as Error).message}`);
+      }
+      if (data) return parseSceneFile(data);
+    }
     return parseSceneFile(text);
   } catch (error) {
     throw new Error(`${label} ${url}：${(error as Error).message}`);

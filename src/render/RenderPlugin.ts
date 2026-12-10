@@ -27,7 +27,7 @@ import { createLogger } from '../core/Logger';
 import type { EcsPlugin, Entity, World } from '../ecs';
 import { AdaptiveResolution, type AdaptiveResolutionOptions } from './AdaptiveResolution';
 import { Binding } from './Binding';
-import { createCameraSpec, createMeshSpec, lightSpec, sceneObjectSpec } from './bindings';
+import { createCameraSpec, createMeshSpec, followShadowLights, lightSpec, sceneObjectSpec } from './bindings';
 import { RenderResources, createGeometry, isGeometryDesc } from './descriptors';
 import { MeshGeometryKey } from '../scene/keys';
 import { registerSceneCodecs, registerSceneSettings } from '../scene/SceneFile';
@@ -597,6 +597,16 @@ export interface RenderOptions {
 /** 控制攝影機的系統在 lateUpdate 的優先度（遊戲的 lateUpdate 系統預設 0，會先執行） */
 export const ORBIT_CONTROL_PRIORITY = 900;
 
+/** 陰影跟著攝影機（followShadows）用的暫存 */
+const _followCenter = new THREE.Vector3();
+const _followDir = new THREE.Vector3();
+const _followPos = new THREE.Vector3();
+const _followRight = new THREE.Vector3();
+const _followUp = new THREE.Vector3();
+const _followLight = new THREE.Vector3();
+const _followRot = new THREE.Quaternion();
+const _followMat = new THREE.Matrix4();
+
 /** 同步 three.js 物件的優先度（使用者的 render 階段系統預設 0，會先執行） */
 export const RENDER_SYNC_PRIORITY = 900;
 /** 實際繪製的優先度 */
@@ -1000,6 +1010,59 @@ export class RenderPlugin implements Plugin {
   }
 
   /**
+   * 陰影範圍跟著攝影機的平行光（Light.shadowFollow）：把燈光搬到攝影機前方（方向不變，照明一樣），
+   * 陰影的正交範圍就涵蓋攝影機附近。位置對齊陰影貼圖的像素，攝影機移動時陰影邊緣不會閃
+   */
+  private followShadows(camera: THREE.Camera): void {
+    if (!followShadowLights.size) return;
+    camera.getWorldPosition(_followCenter);
+    camera.getWorldDirection(_followDir);
+    for (const light of followShadowLights) {
+      if (!light.parent) continue;
+      const area = (light.userData.shadowArea as number) || 20;
+      // 範圍的中心在攝影機前方 1/4 個範圍
+      const center = _followPos.copy(_followCenter).addScaledVector(_followDir, area / 4);
+      light.updateMatrixWorld(true);
+      _followRot.setFromRotationMatrix(light.matrixWorld);
+      const right = _followRight.set(1, 0, 0).applyQuaternion(_followRot);
+      const up = _followUp.set(0, 1, 0).applyQuaternion(_followRot);
+      const dir = _followLight.set(0, 0, -1).applyQuaternion(_followRot);
+      // 對齊陰影貼圖的像素（燈光座標的 x、y）
+      const texel = area / Math.max(1, light.shadow.mapSize.x);
+      const cx = Math.round(center.dot(right) / texel) * texel;
+      const cy = Math.round(center.dot(up) / texel) * texel;
+      const cz = center.dot(dir);
+      center.copy(right).multiplyScalar(cx).addScaledVector(up, cy).addScaledVector(dir, cz);
+      // 燈光放在中心「往光源方向」一個範圍遠（擋光的東西在範圍內才有影子）
+      const world = center.addScaledVector(dir, -area);
+      const parentInv = _followMat.copy(light.parent.matrixWorld).invert();
+      const local = world.applyMatrix4(parentInv);
+      light.matrix.setPosition(local);
+      light.matrixWorldNeedsUpdate = true;
+      light.updateMatrixWorld(true);
+      const cam = light.shadow.camera;
+      cam.near = 0.1;
+      cam.far = area * 2.5;
+      cam.updateProjectionMatrix();
+    }
+  }
+
+  /**
+   * 預先編譯場景裡所有材質的著色器與繪製管線（WebGPU 第一次畫到某個材質時要編譯，畫面會卡一下）。
+   * 在載入畫面的最後呼叫（場景、模型都載入之後），進遊戲後就不會在第一次看到某個東西時卡頓。
+   * 繪製器還沒初始化完時先等它；沒有攝影機時用一台暫時的攝影機
+   */
+  async precompile(): Promise<void> {
+    await this.ready;
+    const r = this._renderer as { compileAsync?: (s: THREE.Object3D, c: THREE.Camera) => Promise<unknown> } | null;
+    if (!r?.compileAsync) return;
+    // 實體的網格、Transform 還沒同步到 three.js 的物件（還沒畫過第一幀）：先同步一次
+    if (this.world) this.sync();
+    const camera = this.activeCameraObject ?? new THREE.PerspectiveCamera();
+    await r.compileAsync(this.scene, camera);
+  }
+
+  /**
    * @param engine 引擎
    */
   install(engine: Engine): void {
@@ -1232,6 +1295,7 @@ export class RenderPlugin implements Plugin {
     this.holes.sizeValue.set(this.width, this.height);
     this.glass.sizeValue.set(this.width, this.height);
     const camera = this.activeCameraObject;
+    if (camera) this.followShadows(camera);
     if (this.debug.object.parent !== this.scene) this.scene.add(this.debug.object);
     this.debug._beforeDraw();
     // 接管繪製的外掛（後製）自己疊介面：介面先畫好，後製最後輸出時一起寫到畫布（不用再多一個全螢幕緩衝區與合成）。

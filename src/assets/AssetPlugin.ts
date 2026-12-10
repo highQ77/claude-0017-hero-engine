@@ -1,7 +1,7 @@
 import type { Engine, Plugin } from '../core/Engine';
 import type { EcsPlugin, World } from '../ecs';
 import { AssetManager, type AssetManagerOptions } from './AssetManager';
-import { registerDefaultLoaders, type DefaultLoaderOptions } from './loaders';
+import { type Ktx2Provider, registerDefaultLoaders, type DefaultLoaderOptions } from './loaders';
 import { ModelController } from './Model';
 import { AssetsKey } from './keys';
 import { registerSceneCodecs } from '../scene/SceneFile';
@@ -12,6 +12,11 @@ export { AssetsKey } from './keys';
 export interface AssetPluginOptions extends AssetManagerOptions, DefaultLoaderOptions {
   /** 不註冊內建載入器（全部自己提供） */
   noDefaultLoaders?: boolean;
+  /**
+   * KTX2 壓縮貼圖：import ktx2 from '@engine/assets/ktx2' 後傳進來（new AssetPlugin({ ktx2 })）。
+   * 沒給時不支援 .ktx2（打包結果裡沒有 Basis 轉碼器）
+   */
+  ktx2?: () => Ktx2Provider;
 }
 
 /** 套用模型載入結果的優先度（update 階段最前面） */
@@ -31,13 +36,16 @@ export class AssetPlugin implements Plugin {
   private world: World | null = null;
   /** 取消登記場景檔存讀規則 */
   private offCodecs: () => void = () => {};
+  /** KTX2 壓縮貼圖（要用繪製器偵測 GPU 支援的格式；沒有設定 ktx2 時 null） */
+  private readonly ktx2: Ktx2Provider | null;
 
   /**
    * @param options 網址前綴（baseUrl）、Draco 解碼器路徑、是否不註冊預設的載入器
    */
   constructor(options: AssetPluginOptions = {}) {
     this.assets = new AssetManager(options);
-    if (!options.noDefaultLoaders) registerDefaultLoaders(this.assets, options);
+    this.ktx2 = options.ktx2?.() ?? null;
+    if (!options.noDefaultLoaders) registerDefaultLoaders(this.assets, options, this.ktx2);
   }
 
   /**
@@ -46,6 +54,13 @@ export class AssetPlugin implements Plugin {
   install(engine: Engine): void {
     const ecs = engine.getPlugin<EcsPlugin>('ecs')!;
     this.ecs = ecs;
+    // KTX2：等繪製器初始化完成（RenderPlugin 可能比這個外掛晚安裝，用到時才找）
+    this.ktx2?.setRenderer(async () => {
+      const render = engine.getPlugin<Plugin & { ready: Promise<void>; renderer: unknown }>('render');
+      if (!render) return null;
+      await render.ready;
+      return render.renderer;
+    });
     this.world = ecs.world;
     ecs.world.setResource(AssetsKey, this.assets);
     this.offCodecs = registerSceneCodecs(ecs.world, assetCodecs);
@@ -61,6 +76,7 @@ export class AssetPlugin implements Plugin {
     this.models = null;
     if (this.world?.getResource(AssetsKey) === this.assets) this.world.removeResource(AssetsKey);
     this.assets.disposeAll();
+    this.ktx2?.dispose();
     this.ecs = this.world = null;
   }
 }

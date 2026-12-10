@@ -167,6 +167,12 @@ export const SCHEMAS: readonly ComponentSchema[] = [
         min: 1,
         when: (v) => v.kind === 'directional' && v.castShadow === true,
       },
+      {
+        key: 'shadowFollow',
+        label: '陰影跟著攝影機',
+        kind: 'bool',
+        when: (v) => v.kind === 'directional' && v.castShadow === true,
+      },
     ],
   },
   {

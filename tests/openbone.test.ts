@@ -239,3 +239,55 @@ describe('UIOpenBone', () => {
     ui.destroy();
   });
 });
+
+describe('GPU 蒙皮', () => {
+  /** 和頂點著色器一樣的算法：4 根骨頭的變換套到骨頭空間座標，依權重加起來 */
+  function skinned(sk: OBoneSkeleton, slot: Parameters<OBoneSkeleton['skinOf']>[0]): number[] {
+    const s = sk.skinOf(slot)!;
+    const out: number[] = [];
+    for (let i = 0; i < s.uvs.length / 2; i++) {
+      let x = 0;
+      let y = 0;
+      for (let k = 0; k < 4; k++) {
+        const w = s.weights[i * 4 + k];
+        if (!w) continue;
+        const b = sk.bones[s.bones[i * 4 + k]];
+        x += (b.a * s.x[i * 4 + k] + b.b * s.y[i * 4 + k] + b.worldX) * w;
+        y += (b.c * s.x[i * 4 + k] + b.d * s.y[i * 4 + k] + b.worldY) * w;
+      }
+      out.push(x, y);
+    }
+    return out;
+  }
+
+  test('骨頭空間座標＋權重算出的位置和 CPU 的 geometry() 一樣（區域附件、有權重的網格；動畫中）', () => {
+    const doc = decodeOBone(bytes);
+    const sk = new OBoneSkeleton(doc);
+    const walk = doc.animations.find((a) => a.name === 'walk')!;
+    for (const t of [0, 0.21, 0.66]) {
+      sk.reset();
+      sk.applyAnimation(walk, t);
+      sk.update();
+      let checked = 0;
+      for (const slot of sk.slots) {
+        const g = sk.geometry(slot);
+        if (!g) continue;
+        const p = skinned(sk, slot);
+        expect(p.length).toBe(g.positions.length);
+        for (let i = 0; i < p.length; i++) expect(p[i]).toBeCloseTo(g.positions[i], 3);
+        checked++;
+      }
+      expect(checked).toBeGreaterThan(5);
+    }
+    // 披風（有權重的網格）也有比到
+    expect(sk.skinOf(sk.findSlot('drape')!)!.attachment.type).toBe('mesh');
+  });
+
+  test('蒙皮資料不隨姿勢變：同一個附件重複使用', () => {
+    const sk = new OBoneSkeleton(decodeOBone(bytes));
+    const slot = sk.findSlot('drape')!;
+    const a = sk.skinOf(slot);
+    sk.update();
+    expect(sk.skinOf(slot)).toBe(a);
+  });
+});

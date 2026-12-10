@@ -23,8 +23,9 @@ import {
   type OBoneBlend,
   OBoneDrawList,
   OBoneRenderer,
+  VERTEX,
 } from './gpu';
-import { OBoneSkeleton, parseColor } from './skeleton';
+import { OBoneSkeleton, type OBoneSlot, type SlotSkin, parseColor } from './skeleton';
 import { OBoneStateMachine, OBoneTrack, type OBoneFiredEvent, type OBoneInputValue } from './stateMachine';
 import type { OBoneBlob, OBoneDocument } from './types';
 
@@ -128,6 +129,11 @@ export class OBonePlayer {
   private lastHeight = 1;
   private vertices = new Float32Array(4096);
   private indices = new Uint32Array(4096);
+  /** 上一次建立頂點時的「繪製順序＋附件＋混合模式」：沒變就只更新骨頭、插槽顏色（GPU 蒙皮） */
+  private structure: unknown[] = [];
+  /** 骨頭變換、插槽顏色（每幀給 GPU） */
+  private boneData = new Float32Array(0);
+  private slotData = new Float32Array(0);
   private disposed = false;
 
   private constructor(doc: OBoneDocument, renderer: OBoneRenderer, options: OBonePlayerOptions) {
@@ -462,9 +468,23 @@ export class OBonePlayer {
   buildFrame(pixelsPerUnit: number): void {
     if (this.disposed) return;
     const sk = this.skeleton;
+    this.updateSkin();
+    // 顯示骨頭、點擊範圍（開發用）：每幀在 CPU 上組三角形；平常用 GPU 蒙皮，頂點只在附件、繪製順序改變時重建
+    const overlays = this.showBones || (this.showHitAreas && !!this.stateMachine);
+    if (!overlays && !this.structureChanged()) {
+      this.drawList.setSkin(this.boneData, this.slotData);
+      return;
+    }
     const batches: OBoneBatch[] = [];
     let vf = 0; // 已用的 float 數
     let ic = 0; // 已用的索引數
+    const slotIndex = new Map(sk.slots.map((s, i) => [s, i + 1] as const));
+    const batch = (texture: number, blend: OBoneBlend, count: number) => {
+      const last = batches[batches.length - 1];
+      if (last && last.texture === texture && last.blend === blend) last.count += count;
+      else batches.push({ texture, blend, start: ic, count });
+    };
+    /** 世界座標的東西（背景、骨頭、點擊範圍）：骨頭 0（單位變換）、插槽 0（白色） */
     const push = (
       texture: number,
       blend: OBoneBlend,
@@ -478,24 +498,46 @@ export class OBonePlayer {
       this.grow(vf + n * FLOATS_PER_VERTEX, ic + triangles.length);
       const base = vf / FLOATS_PER_VERTEX;
       const v = this.vertices;
+      v.fill(0, vf, vf + n * FLOATS_PER_VERTEX);
       for (let i = 0; i < n; i++) {
         const o = vf + i * FLOATS_PER_VERTEX;
-        v[o] = positions[i * 2];
-        v[o + 1] = positions[i * 2 + 1];
-        v[o + 2] = 0;
-        v[o + 3] = uvs && img ? img.u0 + uvs[i * 2] * img.du : 0.5;
-        v[o + 4] = uvs && img ? img.v0 + uvs[i * 2 + 1] * img.dv : 0.5;
-        v[o + 5] = color[0];
-        v[o + 6] = color[1];
-        v[o + 7] = color[2];
-        v[o + 8] = color[3];
+        v[o + VERTEX.x] = positions[i * 2];
+        v[o + VERTEX.y] = positions[i * 2 + 1];
+        v[o + VERTEX.weights] = 1;
+        v[o + VERTEX.uv] = uvs && img ? img.u0 + uvs[i * 2] * img.du : 0.5;
+        v[o + VERTEX.uv + 1] = uvs && img ? img.v0 + uvs[i * 2 + 1] * img.dv : 0.5;
+        v.set(color.slice(0, 4), o + VERTEX.color);
       }
       for (let i = 0; i < triangles.length; i++) this.indices[ic + i] = base + triangles[i];
-      const last = batches[batches.length - 1];
-      if (last && last.texture === texture && last.blend === blend) last.count += triangles.length;
-      else batches.push({ texture, blend, start: ic, count: triangles.length });
+      batch(texture, blend, triangles.length);
       vf += n * FLOATS_PER_VERTEX;
       ic += triangles.length;
+    };
+    /** 附件：骨頭空間的座標，GPU 依骨頭的變換算出位置 */
+    const pushSkin = (slot: OBoneSlot, skin: SlotSkin, img: ImageRef, blend: OBoneBlend): void => {
+      const n = skin.uvs.length / 2;
+      this.grow(vf + n * FLOATS_PER_VERTEX, ic + skin.triangles.length);
+      const base = vf / FLOATS_PER_VERTEX;
+      const v = this.vertices;
+      const s = slotIndex.get(slot) ?? 0;
+      for (let i = 0; i < n; i++) {
+        const o = vf + i * FLOATS_PER_VERTEX;
+        for (let k = 0; k < 4; k++) {
+          // 骨頭 0 是單位變換：骨架的骨頭從 1 開始
+          v[o + VERTEX.bones + k] = skin.weights[i * 4 + k] > 0 ? skin.bones[i * 4 + k] + 1 : 0;
+          v[o + VERTEX.x + k] = skin.x[i * 4 + k];
+          v[o + VERTEX.y + k] = skin.y[i * 4 + k];
+          v[o + VERTEX.weights + k] = skin.weights[i * 4 + k];
+        }
+        v[o + VERTEX.uv] = img.u0 + skin.uvs[i * 2] * img.du;
+        v[o + VERTEX.uv + 1] = img.v0 + skin.uvs[i * 2 + 1] * img.dv;
+        v.set(skin.color, o + VERTEX.color);
+        v[o + VERTEX.slot] = s;
+      }
+      for (let i = 0; i < skin.triangles.length; i++) this.indices[ic + i] = base + skin.triangles[i];
+      batch(img.texture, blend, skin.triangles.length);
+      vf += n * FLOATS_PER_VERTEX;
+      ic += skin.triangles.length;
     };
 
     // 舞台背景（不清除畫布：疊在畫面上時也一樣）
@@ -510,14 +552,15 @@ export class OBonePlayer {
     }
 
     for (const slot of sk.slots) {
-      const g = sk.geometry(slot);
-      if (!g || g.color[3] <= 0) continue;
-      const img = this.images.get(g.attachment.image);
+      const skin = sk.skinOf(slot);
+      if (!skin) continue;
+      const img = this.images.get(skin.attachment.image);
       if (!img) continue;
       const blend = (BLENDS as readonly string[]).includes(slot.data.blend ?? '')
         ? (slot.data.blend as OBoneBlend)
         : 'normal';
-      push(img.texture, blend, g.positions, g.uvs, img, g.triangles, g.color);
+      // 透明的插槽也放進去（顏色是 0，畫了沒有效果）：之後變不透明時不用重建頂點
+      pushSkin(slot, skin, img, blend);
     }
 
     // 世界的 1 單位是幾個畫布像素（骨頭、點擊範圍的線寬用）
@@ -566,6 +609,39 @@ export class OBonePlayer {
     }
 
     this.drawList.update(this.vertices.subarray(0, vf), this.indices.subarray(0, ic), batches);
+    this.drawList.setSkin(this.boneData, this.slotData);
+    // 顯示骨頭、點擊範圍時下一幀一定重建
+    this.structure = overlays ? [] : this.currentStructure();
+  }
+
+  /** 這一幀的骨頭變換、插槽顏色（給 GPU） */
+  private updateSkin(): void {
+    const sk = this.skeleton;
+    if (this.boneData.length !== sk.bones.length * 6) this.boneData = new Float32Array(sk.bones.length * 6);
+    sk.bones.forEach((b, i) => {
+      this.boneData.set([b.a, b.b, b.c, b.d, b.worldX, b.worldY], i * 6);
+    });
+    const slots = sk.slots;
+    if (this.slotData.length !== slots.length * 4) this.slotData = new Float32Array(slots.length * 4);
+    slots.forEach((s, i) => {
+      this.slotData.set(s.color, i * 4);
+    });
+  }
+
+  /** 繪製順序、附件、混合模式、圖片（決定頂點緩衝的東西） */
+  private currentStructure(): unknown[] {
+    const out: unknown[] = [this.background];
+    for (const slot of this.skeleton.slots) {
+      const skin = this.skeleton.skinOf(slot);
+      out.push(slot, skin, skin && this.images.get(skin.attachment.image), slot.data.blend);
+    }
+    return out;
+  }
+
+  private structureChanged(): boolean {
+    const now = this.currentStructure();
+    const prev = this.structure;
+    return now.length !== prev.length || now.some((v, i) => v !== prev[i]);
   }
 
   /** 停止並釋放 GPU 資源 */

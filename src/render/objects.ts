@@ -219,3 +219,17 @@ export function createEdges(
   if (!(geometry instanceof THREE.BufferGeometry)) source.dispose();
   return place(new THREE.LineSegments(edges, lineMaterial(options, false)), options);
 }
+
+/**
+ * 細節層級（LOD）：依和攝影機的距離換不同細緻程度的物件（近的用精細的模型，遠的用簡單的），每幀自動切換。
+ * 遠處的東西用很少的三角形，場景很大時能省很多繪製時間
+ * @param levels [物件, 從多遠開始用（公尺）]，距離由近到遠（第一個通常是 0）
+ * @param options 名稱、位置、旋轉、縮放
+ * @example
+ * const tree = create.lod([[create.mesh({ sphere: [1, 32, 16] }, '#3f9b45'), 0], [create.mesh({ sphere: [1, 8, 4] }, '#3f9b45'), 30]]);
+ */
+export function createLod(levels: readonly [THREE.Object3D, number][], options: ObjectOptions = {}): THREE.LOD {
+  const lod = new THREE.LOD();
+  for (const [object, distance] of levels) lod.addLevel(object, distance);
+  return place(lod, options);
+}

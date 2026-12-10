@@ -11,6 +11,7 @@ export { loadParticleEffect, parseParticleEffect, spawnParticleEffect, stringify
 export type { ParticleEffect, ParticleEffectEmitter, SpawnParticleEffectOptions } from './effectFile';
 
 export { ParticlePlugin, ParticlesKey, PARTICLE_PRIORITY } from './ParticlePlugin';
+export type { ParticlePluginOptions } from './ParticlePlugin';
 
 // ───────── 小工具函式（依用途分類）─────────
 

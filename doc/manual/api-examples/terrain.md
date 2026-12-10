@@ -164,6 +164,19 @@ const data = await loadTerrain('terrain/hills.terrain.json');
 console.log(data.file.layers.map((l) => l.name), '，最高', data.heights.range()[1].toFixed(1), '公尺');
 ```
 
+## LoadTerrainOptions
+`loadTerrain` 的設定。`worker`（預設 true）：解碼 PNG、換成高度圖、算網格頂點在 Web Worker 裡做，大地形載入時畫面不會卡；瀏覽器不支援或出錯時自動在主執行緒上做。植被整個重建（載入、改了植被種類）時每一棵的位置也在 Worker 裡算，畫筆刷時只重算那一小塊、馬上看得到。
+
+```ts
+const options: LoadTerrainOptions = { worker: false }; // 一律在主執行緒上（偵錯、比較用）
+const t0 = performance.now();
+const data = await loadTerrain('terrain/hills.terrain.json', undefined, options);
+console.log(`主執行緒上載入：${(performance.now() - t0).toFixed(1)} 毫秒，${data.heights.cols}×${data.heights.rows} 個格點`);
+const t1 = performance.now();
+await loadTerrain('terrain/hills.terrain.json');
+console.log(`Worker 裡載入：${(performance.now() - t1).toFixed(1)} 毫秒（這段時間主執行緒可以繼續跑遊戲）`);
+```
+
 ## TerrainFile
 地形檔案的內容：大小、高度範圍、貼圖層、自動上色規則、植被種類。
 

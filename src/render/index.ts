@@ -8,7 +8,7 @@ import {
   type TextureOptions,
   type WrapName,
 } from './descriptors';
-import { createEdges, createGroup, createLines, createMesh, createPoints } from './objects';
+import { createEdges, createGroup, createLines, createLod, createMesh, createPoints } from './objects';
 import { BufferAttribute, type TypedArray } from 'three';
 export { MeshRenderer, Camera, Light, SceneObject } from './components';
 export type { MeshRendererData, CameraData, CameraKind, LightData, LightKind, SceneObjectData } from './components';
@@ -129,6 +129,8 @@ export const create = {
   lines: createLines,
   /** 幾何的邊框線（線框立體）：create.edges({ icosahedron: 1 }, { color: '#0ff', blending: 'additive' }) */
   edges: createEdges,
+  /** 細節層級：依距離換精細、簡單的物件：create.lod([[精細, 0], [簡單, 30]]) */
+  lod: createLod,
   /**
    * 幾何的頂點資料（自訂著色器用）：create.attribute(new Float32Array(n * 2), 2)，
    * 再用 geometry.setAttribute('aWeight', …) 加到幾何上；itemSize 是每個頂點幾個數字

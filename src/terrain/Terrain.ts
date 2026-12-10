@@ -44,6 +44,8 @@ import {
   updateTerrainGeometry,
 } from './mesh';
 import { type TerrainData, loadTerrain } from './terrainData';
+import { setPrebuiltMesh, takePrebuiltMesh } from './meshArrays';
+import { scatterFoliageInWorker, terrainWorkerAvailable } from './terrainWorker';
 import { normalizeTerrainUrl, type TerrainFoliageDef } from './terrainFile';
 
 const log = createLogger('terrain');
@@ -109,6 +111,8 @@ interface Tracked {
   autoCollider: boolean;
   /** 每種植被 */
   foliage: FoliageType[];
+  /** 植被重建的次數（Worker 的結果回來時用來判斷是不是舊的） */
+  foliageVersion: number;
 }
 
 interface FoliageType {
@@ -141,7 +145,11 @@ function load(url: string): Promise<TerrainData> {
 
 /** 複製地形資料（同一個檔案用在好幾個實體時，各自可以改高度） */
 function cloneData(d: TerrainData): TerrainData {
-  return { file: d.file, heights: d.heights.clone(), splat: d.splat.clone(), foliage: d.foliage?.clone() ?? null };
+  const heights = d.heights.clone();
+  // Worker 載入時算好的網格頂點：第一個用的實體拿去（之後的自己算）
+  const mesh = takePrebuiltMesh(d.heights);
+  if (mesh) setPrebuiltMesh(heights, mesh);
+  return { file: d.file, heights, splat: d.splat.clone(), foliage: d.foliage?.clone() ?? null };
 }
 
 /** Terrain 的載入與建立（TerrainPlugin 安裝） */
@@ -291,6 +299,7 @@ export class TerrainController {
       receiveShadow: t.receiveShadow,
       autoCollider: false,
       foliage: [],
+      foliageVersion: 0,
     };
     this.tracked.set(e, tr);
     t.error = null;
@@ -398,6 +407,35 @@ export class TerrainController {
     const view = tr.view;
     const density = view?.data.foliage;
     if (!view || !density) return;
+    const version = ++tr.foliageVersion;
+    // 整個重建（載入、改了植被種類）：每一棵的位置在 Worker 裡算；改一小塊（筆刷）在這裡算，馬上看得到
+    if (!rect && terrainWorkerAvailable()) {
+      const types = tr.foliage
+        .map((type, channel) => ({ type, channel }))
+        .filter(({ type }) => (!only || type === only) && type.parts?.length);
+      if (!types.length) return;
+      scatterFoliageInWorker(
+        view.data.heights,
+        density,
+        types.map(({ type, channel }) => ({ def: type.def, channel })),
+        FOLIAGE_CHUNK,
+      ).then(
+        (result) =>
+          this.results.push(() => {
+            if (this.tracked.get(e) !== tr || tr.view !== view) return;
+            // 等的時候又改過（例如畫了植被）：用現在的資料重算一次
+            if (tr.foliageVersion !== version) return this.rebuildFoliage(e, tr, undefined, only);
+            types.forEach(({ type }, i) => this.applyFoliage(e, tr, type, new Map(result[i])));
+            this.cullFoliage(tr);
+          }),
+        () =>
+          this.results.push(() => {
+            if (this.tracked.get(e) === tr && tr.view === view && tr.foliageVersion === version)
+              this.rebuildFoliage(e, tr, undefined, only);
+          }),
+      );
+      return;
+    }
     const hm = view.data.heights;
     const hx = hm.sizeX / 2;
     const hz = hm.sizeZ / 2;
@@ -438,6 +476,34 @@ export class TerrainController {
       if (type.def.collider) this.rebuildFoliageColliders(e, type);
     });
     this.cullFoliage(tr);
+  }
+
+  /** 換上 Worker 算好的一種植被（每一塊區塊的矩陣） */
+  private applyFoliage(e: Entity, tr: Tracked, type: FoliageType, chunks: Map<string, Float32Array>): void {
+    const view = tr.view;
+    if (!view || !type.parts?.length || !tr.foliage.includes(type)) return;
+    for (const meshes of type.chunks.values())
+      for (const m of meshes) {
+        m.removeFromParent();
+        m.dispose();
+      }
+    type.chunks.clear();
+    const hm = view.data.heights;
+    const hx = hm.sizeX / 2;
+    const hz = hm.sizeZ / 2;
+    const shadow = type.def.castShadow ?? type.def.shape !== 'grass';
+    for (const [key, matrices] of chunks) {
+      const [ci, cj] = key.split(',').map(Number);
+      const meshes = createFoliageMeshes(type.parts, matrices, shadow);
+      const x0 = -hx + ci * FOLIAGE_CHUNK;
+      const z0 = -hz + cj * FOLIAGE_CHUNK;
+      for (const m of meshes) {
+        m.userData.chunkCenter = [x0 + FOLIAGE_CHUNK / 2, z0 + FOLIAGE_CHUNK / 2];
+        view.foliage.add(m);
+      }
+      if (meshes.length) type.chunks.set(key, meshes);
+    }
+    if (type.def.collider) this.rebuildFoliageColliders(e, type);
   }
 
   private readonly _cam = new THREE.Vector3();

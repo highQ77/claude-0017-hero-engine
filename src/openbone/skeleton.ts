@@ -305,6 +305,25 @@ function sampleColor(keys: OBoneKey[], t: number): [number, number, number, numb
 }
 
 /** 解出的世界頂點（給繪製用） */
+/**
+ * 附件在 GPU 上蒙皮用的資料（不隨姿勢變；OBonePlayer 只在附件、繪製順序改變時重建頂點）：
+ * 每個頂點最多 4 根骨頭（超過時取權重最大的 4 根、重新正規化），每根是骨頭的編號（bones 的索引）、
+ * 骨頭空間的座標與權重。
+ */
+export interface SlotSkin {
+  attachment: OBoneRegionAttachment | OBoneMeshAttachment;
+  /** 每個頂點 4 根骨頭的編號（bones 的索引） */
+  bones: Float32Array;
+  /** 每個頂點 4 根骨頭的骨頭空間 X、Y、權重 */
+  x: Float32Array;
+  y: Float32Array;
+  weights: Float32Array;
+  uvs: ArrayLike<number>;
+  triangles: ArrayLike<number>;
+  /** 附件自己的顏色（不含插槽的顏色：插槽的顏色每幀另外傳給 GPU） */
+  color: [number, number, number, number];
+}
+
 export interface SlotGeometry {
   slot: OBoneSlot;
   attachment: OBoneRegionAttachment | OBoneMeshAttachment;
@@ -329,6 +348,10 @@ export class OBoneSkeleton {
   /** 插槽（繪製順序） */
   readonly slots: OBoneSlot[] = [];
   private readonly boneById = new Map<string, OBoneBone>();
+  /** 骨頭 → bones 的索引（GPU 蒙皮用） */
+  private readonly boneIndex = new Map<OBoneBone, number>();
+  /** 附件 → 蒙皮資料（附件的資料不變，算一次就好） */
+  private readonly skins = new WeakMap<object, SlotSkin>();
   private readonly boneByName = new Map<string, OBoneBone>();
   private readonly slotById = new Map<string, OBoneSlot>();
   private readonly ik: IkConstraint[] = [];
@@ -615,6 +638,92 @@ export class OBoneSkeleton {
       return { slot, attachment: m, positions, uvs: m.uvs, triangles: m.triangles, color };
     }
     return null;
+  }
+
+  /**
+   * 骨頭在 bones 裡的索引（GPU 蒙皮用；不是這副骨架的骨頭時 -1）
+   * @param bone 骨頭
+   */
+  indexOfBone(bone: OBoneBone): number {
+    if (this.boneIndex.size !== this.bones.length) {
+      this.boneIndex.clear();
+      this.bones.forEach((b, i) => this.boneIndex.set(b, i));
+    }
+    return this.boneIndex.get(bone) ?? -1;
+  }
+
+  /**
+   * 一個插槽目前附件在 GPU 上蒙皮用的資料（沒有可畫的附件時是 null）
+   * @param slot 插槽
+   */
+  skinOf(slot: OBoneSlot): SlotSkin | null {
+    const att = this.attachment(slot);
+    if (!att || (att.type !== 'region' && att.type !== 'mesh')) return null;
+    let skin = this.skins.get(att);
+    // 單一骨頭的附件跟著插槽的骨頭：同一個附件放在不同骨頭的插槽時要重算
+    if (skin && skin.bones[0] !== this.indexOfBone(slot.bone) && !(att as OBoneMeshAttachment).weights?.length)
+      skin = undefined;
+    if (skin) return skin;
+    const color = parseColor((att as { color?: string }).color);
+    const one = (n: number, at: (i: number) => [number, number]) => {
+      const bones = new Float32Array(n * 4);
+      const x = new Float32Array(n * 4);
+      const y = new Float32Array(n * 4);
+      const weights = new Float32Array(n * 4);
+      const b = this.indexOfBone(slot.bone);
+      for (let i = 0; i < n; i++) {
+        const [px, py] = at(i);
+        bones[i * 4] = b;
+        x[i * 4] = px;
+        y[i * 4] = py;
+        weights[i * 4] = 1;
+      }
+      return { bones, x, y, weights };
+    };
+    if (att.type === 'region') {
+      const r = att as OBoneRegionAttachment;
+      const cos = Math.cos((r.rotation ?? 0) * DEG);
+      const sin = Math.sin((r.rotation ?? 0) * DEG);
+      const hw = (r.width * (r.scaleX ?? 1)) / 2;
+      const hh = (r.height * (r.scaleY ?? 1)) / 2;
+      const corners = [-hw, -hh, hw, -hh, hw, hh, -hw, hh];
+      const data = one(4, (i) => {
+        const lx = corners[i * 2];
+        const ly = corners[i * 2 + 1];
+        return [r.x + lx * cos - ly * sin, r.y + lx * sin + ly * cos];
+      });
+      skin = { attachment: r, ...data, uvs: QUAD_UVS, triangles: QUAD_TRIS, color };
+    } else {
+      const m = att as OBoneMeshAttachment;
+      const n = m.uvs.length / 2;
+      if (m.weights?.length) {
+        const bones = new Float32Array(n * 4);
+        const x = new Float32Array(n * 4);
+        const y = new Float32Array(n * 4);
+        const weights = new Float32Array(n * 4);
+        for (let i = 0; i < n; i++) {
+          // 最多 4 根：取權重最大的，重新正規化
+          const ws = (m.weights[i] ?? [])
+            .map((w) => ({ w, b: this.boneById.get(w.bone) }))
+            .filter((v): v is { w: (typeof m.weights)[number][number]; b: OBoneBone } => !!v.b)
+            .sort((a, c) => c.w.weight - a.w.weight)
+            .slice(0, 4);
+          const sum = ws.reduce((t, v) => t + v.w.weight, 0) || 1;
+          ws.forEach((v, k) => {
+            bones[i * 4 + k] = this.indexOfBone(v.b);
+            x[i * 4 + k] = v.w.x;
+            y[i * 4 + k] = v.w.y;
+            weights[i * 4 + k] = v.w.weight / sum;
+          });
+        }
+        skin = { attachment: m, bones, x, y, weights, uvs: m.uvs, triangles: m.triangles, color };
+      } else {
+        const data = one(n, (i) => [m.vertices[i * 2], m.vertices[i * 2 + 1]]);
+        skin = { attachment: m, ...data, uvs: m.uvs, triangles: m.triangles, color };
+      }
+    }
+    this.skins.set(att, skin);
+    return skin;
   }
 
   /**

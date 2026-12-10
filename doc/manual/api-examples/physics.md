@@ -203,12 +203,12 @@ engine.start();
 ```
 
 ## PhysicsOptions
-`PhysicsPlugin.create(options)` 的設定：重力、畫面插值、除錯線框。執行中也可以改 `physics.gravity`。用 lil-gui 調整重力。
+`PhysicsPlugin.create(options)` 的設定：重力、畫面插值、除錯線框、`worker`（模擬放在 Web Worker，剛體很多時用；畫面上的物理晚一幀，`physics.inWorker` 看實際有沒有用）。執行中也可以改 `physics.gravity`。用 lil-gui 調整重力。
 
 ```ts
 import GUI from 'lil-gui';
 
-const options: PhysicsOptions = { gravity: { x: 0, y: -9.81, z: 0 }, interpolate: true, debug: false };
+const options: PhysicsOptions = { gravity: { x: 0, y: -9.81, z: 0 }, interpolate: true, debug: false, worker: false };
 console.log('建立時的設定：', options);
 spawn.camera(world, { position: [0, 3, 7], target: [0, 1, 0] });
 spawn.defaultLights(world);

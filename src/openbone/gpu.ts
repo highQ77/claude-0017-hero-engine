@@ -8,6 +8,10 @@
  * - 顏色照 three.js 的色彩管理：貼圖、頂點顏色是 sRGB，著色器裡轉成線性，輸出時再轉回 sRGB
  *   （畫在自己的畫布、引擎的疊加圖層、3D 場景的背景都一樣準確）；著色器輸出預乘 alpha 的顏色
  * - 依「貼圖 + 混合模式」分批：一個網格、每批一個群組（材質），維持插槽的繪製順序
+ * - GPU 蒙皮：頂點存的是骨頭空間的座標（最多 4 根骨頭與權重），骨頭的變換（每幀）放在一張小貼圖，
+ *   頂點著色器算出世界座標；插槽的顏色（每幀）也放在一張小貼圖。姿勢改變時只上傳這兩張貼圖，
+ *   頂點緩衝只在附件、繪製順序改變時重建（OBonePlayer.buildFrame）。骨頭 0 是單位變換：
+ *   直接用世界座標的東西（背景、顯示骨頭、點擊範圍）放在骨頭 0、插槽 0（白色）
  */
 import {
   type Blending,
@@ -20,19 +24,23 @@ import {
   CustomBlending,
   DoubleSide,
   DstColorFactor,
+  DataTexture,
   DynamicDrawUsage,
+  FloatType,
   InterleavedBuffer,
   InterleavedBufferAttribute,
   LinearFilter,
   LinearMipmapLinearFilter,
   Mesh,
   MeshBasicNodeMaterial,
+  NearestFilter,
   NoColorSpace,
   NoToneMapping,
   OneFactor,
   OneMinusSrcAlphaFactor,
   OneMinusSrcColorFactor,
   OrthographicCamera,
+  RGBAFormat,
   SRGBColorSpace,
   Scene,
   Texture,
@@ -71,8 +79,13 @@ export interface OBoneView {
   offsetY: number;
 }
 
-/** 頂點：位置 3（z 是 0）+ UV 2 + 顏色 4（未預乘）= 9 個 float */
-export const FLOATS_PER_VERTEX = 9;
+/**
+ * 頂點：骨頭編號 4 + 骨頭空間 X 4 + 骨頭空間 Y 4 + 權重 4 + UV 2 + 顏色 4（未預乘；乘上插槽的顏色）+ 插槽編號 1 = 23 個 float。
+ * 骨頭編號、插槽編號是骨頭、插槽貼圖的位置（0 是單位變換、白色）
+ */
+export const FLOATS_PER_VERTEX = 23;
+/** 每個 float 在頂點裡的位置 */
+export const VERTEX = { bones: 0, x: 4, y: 8, weights: 12, uv: 16, color: 18, slot: 22 } as const;
 
 /** 共用畫布的最大邊長（實體像素） */
 const MAX_SHARED_SIZE = 4096;
@@ -212,6 +225,10 @@ export class OBoneDrawList {
   private readonly materialList: MeshBasicNodeMaterial[] = [];
   private readonly clearColor = new Color();
   private disposed = false;
+  /** 骨頭的變換：每根骨頭 2 個像素 [a, b, c, d]、[worldX, worldY, 0, 0]（第 0 根是單位變換） */
+  private boneTexture: DataTexture;
+  /** 插槽的顏色（第 0 個是白色） */
+  private slotTexture: DataTexture;
 
   constructor() {
     const px = typeof document !== 'undefined' ? document.createElement('canvas') : new OffscreenCanvas(1, 1);
@@ -227,6 +244,55 @@ export class OBoneDrawList {
     this._mesh = new Mesh(this.geometry, this.materialList);
     this._mesh.frustumCulled = false;
     this.scene.add(this._mesh);
+    this.boneTexture = dataTexture(64);
+    this.slotTexture = dataTexture(64);
+    this.setSkin(new Float32Array(0), new Float32Array(0));
+  }
+
+  /**
+   * 這一幀的骨頭變換與插槽顏色（GPU 蒙皮；只上傳這兩張小貼圖）
+   * @param bones 每根骨頭 6 個數字 [a, b, c, d, worldX, worldY]（skeleton.bones 的順序）
+   * @param slots 每個插槽 4 個數字（RGBA，0～1；skeleton.slots 的設定順序）
+   */
+  setSkin(bones: Float32Array, slots: Float32Array): void {
+    const nb = bones.length / 6 + 1;
+    const ns = slots.length / 4 + 1;
+    // 容量不夠：換大的貼圖（材質用到貼圖，要重建）
+    if (nb * 2 > this.boneTexture.image.width || ns > this.slotTexture.image.width) {
+      const grow = (need: number, cap: number) => {
+        let n = cap;
+        while (n < need) n *= 2;
+        return n;
+      };
+      if (nb * 2 > this.boneTexture.image.width) {
+        this.boneTexture.dispose();
+        this.boneTexture = dataTexture(grow(nb * 2, this.boneTexture.image.width));
+      }
+      if (ns > this.slotTexture.image.width) {
+        this.slotTexture.dispose();
+        this.slotTexture = dataTexture(grow(ns, this.slotTexture.image.width));
+      }
+      for (const m of this.materials.values()) m.dispose();
+      this.materials.clear();
+    }
+    const b = this.boneTexture.image.data as Float32Array;
+    b.set([1, 0, 0, 1, 0, 0, 0, 0], 0);
+    for (let i = 0; i < nb - 1; i++) {
+      const o = (i + 1) * 8;
+      b[o] = bones[i * 6];
+      b[o + 1] = bones[i * 6 + 1];
+      b[o + 2] = bones[i * 6 + 2];
+      b[o + 3] = bones[i * 6 + 3];
+      b[o + 4] = bones[i * 6 + 4];
+      b[o + 5] = bones[i * 6 + 5];
+      b[o + 6] = 0;
+      b[o + 7] = 0;
+    }
+    this.boneTexture.needsUpdate = true;
+    const c = this.slotTexture.image.data as Float32Array;
+    c.set([1, 1, 1, 1], 0);
+    c.set(slots, 4);
+    this.slotTexture.needsUpdate = true;
   }
 
   /**
@@ -256,11 +322,28 @@ export class OBoneDrawList {
     let m = this.materials.get(key);
     if (m) return m;
     // 頂點顏色是 sRGB 值：轉成線性再乘上貼圖（貼圖讀取時已經轉成線性）
-    const { attribute, sRGBTransferEOTF, texture: textureNode, vec4 } = tsl;
-    const color = attribute('obColor', 'vec4');
+    const { attribute, sRGBTransferEOTF, texture: textureNode, textureLoad, ivec2, int, vec2, vec3, vec4 } = tsl;
+    // 蒙皮：4 根骨頭的變換套到各自的骨頭空間座標，依權重加起來
+    const bones = attribute('obBones', 'vec4');
+    const bx = attribute('obX', 'vec4');
+    const by = attribute('obY', 'vec4');
+    const bw = attribute('obW', 'vec4');
+    const boneTex = this.boneTexture;
+    let pos = vec2(0, 0);
+    for (const k of ['x', 'y', 'z', 'w'] as const) {
+      const i = int(bones[k]).mul(2);
+      const m = textureLoad(boneTex, ivec2(i, int(0)));
+      const t = textureLoad(boneTex, ivec2(i.add(1), int(0)));
+      const p = vec2(m.x.mul(bx[k]).add(m.y.mul(by[k])).add(t.x), m.z.mul(bx[k]).add(m.w.mul(by[k])).add(t.y));
+      pos = pos.add(p.mul(bw[k]));
+    }
+    m = new MeshBasicNodeMaterial({ transparent: true, depthTest: false, depthWrite: false, side: DoubleSide });
+    m.positionNode = vec3(pos, 0);
+    // 顏色：附件的顏色 × 插槽這一幀的顏色
+    const slotColor = textureLoad(this.slotTexture, ivec2(int(attribute('obSlot', 'float')), int(0)));
+    const color = attribute('obColor', 'vec4').mul(slotColor);
     const rgba = textureNode(this.textures[texture] ?? this.white).mul(vec4(sRGBTransferEOTF(color.rgb), color.a));
     // 兩面都畫：網格、翻轉（scaleX 為負）的附件的三角形方向不一定
-    m = new MeshBasicNodeMaterial({ transparent: true, depthTest: false, depthWrite: false, side: DoubleSide });
     m.toneMapped = false;
     // 輸出預乘 alpha 的顏色（貼圖本身是一般的 alpha）
     m.colorNode = vec4(rgba.rgb.mul(rgba.a), rgba.a);
@@ -290,9 +373,15 @@ export class OBoneDrawList {
     const floats = Math.ceil(grow(vertexFloats, vCap) / FLOATS_PER_VERTEX) * FLOATS_PER_VERTEX;
     const buffer = new InterleavedBuffer(new Float32Array(floats), FLOATS_PER_VERTEX);
     buffer.setUsage(DynamicDrawUsage);
-    geometry.setAttribute('position', new InterleavedBufferAttribute(buffer, 3, 0));
-    geometry.setAttribute('uv', new InterleavedBufferAttribute(buffer, 2, 3));
-    geometry.setAttribute('obColor', new InterleavedBufferAttribute(buffer, 4, 5));
+    // position 只是給 three.js 算頂點數用（實際的位置由著色器蒙皮算出）
+    geometry.setAttribute('position', new InterleavedBufferAttribute(buffer, 3, VERTEX.x));
+    geometry.setAttribute('obBones', new InterleavedBufferAttribute(buffer, 4, VERTEX.bones));
+    geometry.setAttribute('obX', new InterleavedBufferAttribute(buffer, 4, VERTEX.x));
+    geometry.setAttribute('obY', new InterleavedBufferAttribute(buffer, 4, VERTEX.y));
+    geometry.setAttribute('obW', new InterleavedBufferAttribute(buffer, 4, VERTEX.weights));
+    geometry.setAttribute('uv', new InterleavedBufferAttribute(buffer, 2, VERTEX.uv));
+    geometry.setAttribute('obColor', new InterleavedBufferAttribute(buffer, 4, VERTEX.color));
+    geometry.setAttribute('obSlot', new InterleavedBufferAttribute(buffer, 1, VERTEX.slot));
     const index = new BufferAttribute(new Uint32Array(grow(indexCount, iCap)), 1);
     index.setUsage(DynamicDrawUsage);
     geometry.setIndex(index);
@@ -376,8 +465,21 @@ export class OBoneDrawList {
     this.disposed = true;
     for (const t of this.textures) t.dispose();
     this.white.dispose();
+    this.boneTexture.dispose();
+    this.slotTexture.dispose();
     for (const m of this.materials.values()) m.dispose();
     this.geometry.dispose();
     this._mesh.removeFromParent();
   }
+}
+
+/** 一列 RGBA 浮點數的貼圖（骨頭、插槽的資料；不內插） */
+function dataTexture(width: number): DataTexture {
+  const t = new DataTexture(new Float32Array(width * 4), width, 1, RGBAFormat, FloatType);
+  t.minFilter = NearestFilter;
+  t.magFilter = NearestFilter;
+  t.colorSpace = NoColorSpace;
+  t.generateMipmaps = false;
+  t.needsUpdate = true;
+  return t;
 }

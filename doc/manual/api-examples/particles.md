@@ -22,6 +22,18 @@ console.log('外掛：', particlePlugin.name, '，依賴：', particlePlugin.dep
 console.log('控制器：', particlePlugin.controller === world.requireResource(ParticlesKey));
 ```
 
+## ParticlePluginOptions
+粒子外掛的設定。`gpu`（預設 true）：瀏覽器支援 WebGPU 時，粒子的移動、變老在 GPU 上算（compute 著色器），CPU 只負責發射，粒子很多也不佔遊戲的每一幀；WebGL2 一律在 CPU 上。`usesGpu(實體)` 看某個發射器用的是哪一種。
+
+```ts
+const options: ParticlePluginOptions = { gpu: true }; // new ParticlePlugin(options)；false：一律在 CPU 上算
+spawn.camera(world, { position: [0, 2, 6], target: [0, 1, 0] });
+const rain = world.spawn(Transform.at(0, 4, 0), ParticleEmitter.with({ ...ParticlePresets.sparks(), rate: 2000, maxParticles: 4000, shape: 'box', halfExtents: { x: 3, y: 0, z: 3 } }));
+await render.ready;
+engine.timers.after(0.5, () => console.log('設定：', options, '，圖形介面：', render.gpuApi, '，用 GPU 模擬：', particlePlugin.controller.usesGpu(rain)));
+engine.start();
+```
+
 ## create
 自訂粒子繪製時用：粒子幾何、粒子材質、預設的圓形貼圖。
 

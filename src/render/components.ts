@@ -101,6 +101,11 @@ export interface LightData {
   shadowMapSize: number;
   /** 平行光陰影涵蓋的範圍（世界單位，正方形邊長） */
   shadowArea: number;
+  /**
+   * 平行光的陰影範圍跟著攝影機移動（預設 false：固定在燈光的位置）。大場景用：shadowArea 設小一點（例如 40），
+   * 陰影只算攝影機附近，比較清楚、也比較省；照明的方向不受影響
+   */
+  shadowFollow: boolean;
 }
 
 /** 燈光元件（通常用 spawn.light 建立） */
@@ -116,6 +121,7 @@ export const Light = defineComponent<LightData>('Light', () => ({
   castShadow: false,
   shadowMapSize: 1024,
   shadowArea: 20,
+  shadowFollow: false,
 }));
 
 /**

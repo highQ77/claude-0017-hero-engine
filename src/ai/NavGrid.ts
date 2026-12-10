@@ -3,6 +3,8 @@ import type { Entity, World } from '../ecs';
 import type { Physics, Vec3 } from '../physics/Physics';
 import { RigidBody } from '../physics/components';
 import { HierarchyKey } from '../scene';
+import { searchGrid } from './navSearch';
+import { searchInWorker } from './navWorker';
 
 /** 導航網格的設定（範圍、格子大小） */
 export interface NavGridOptions {
@@ -48,48 +50,6 @@ export interface PathOptions {
   smooth?: boolean;
 }
 
-/** 二元堆積（A* 的開放清單） */
-class MinHeap {
-  private items: number[] = [];
-  constructor(private readonly score: Float32Array) {}
-  get size(): number {
-    return this.items.length;
-  }
-  push(i: number): void {
-    const a = this.items;
-    a.push(i);
-    let k = a.length - 1;
-    while (k > 0) {
-      const p = (k - 1) >> 1;
-      if (this.score[a[p]] <= this.score[a[k]]) break;
-      [a[p], a[k]] = [a[k], a[p]];
-      k = p;
-    }
-  }
-  pop(): number {
-    const a = this.items;
-    const top = a[0];
-    const last = a.pop()!;
-    if (a.length > 0) {
-      a[0] = last;
-      let k = 0;
-      for (;;) {
-        const l = k * 2 + 1,
-          r = l + 1;
-        let m = k;
-        if (l < a.length && this.score[a[l]] < this.score[a[m]]) m = l;
-        if (r < a.length && this.score[a[r]] < this.score[a[m]]) m = r;
-        if (m === k) break;
-        [a[m], a[k]] = [a[k], a[m]];
-        k = m;
-      }
-    }
-    return top;
-  }
-}
-
-const SQRT2 = Math.SQRT2;
-
 /**
  * 導航網格（格子版）：把地面切成格子，標記哪些格子可以走，用 A* 找路。
  * 可以手動標記，也可以用 bakeFromPhysics 從物理碰撞體自動產生。
@@ -111,6 +71,7 @@ export class NavGrid {
   readonly cost: Float32Array;
   /** 地面高度（bakeFromHeights 設定）：有的話路徑點的 y 是那裡的地面高度，沒有時用 y */
   ground: ((x: number, z: number) => number) | null = null;
+  private _version = 0;
 
   /**
    * @param options 範圍（min、max）、格子大小、地面高度
@@ -170,6 +131,7 @@ export class NavGrid {
   setWalkable(col: number, row: number, walkable: boolean): void {
     if (col < 0 || row < 0 || col >= this.cols || row >= this.rows) return;
     this.walkable[row * this.cols + col] = walkable ? 1 : 0;
+    this._version++;
   }
 
   /**
@@ -232,6 +194,7 @@ export class NavGrid {
         this.walkable[r * this.cols + c] = blocked ? 0 : 1;
       }
     }
+    this._version++;
   }
 
   /**
@@ -261,6 +224,7 @@ export class NavGrid {
       }
     }
     this.ground = heightAt;
+    this._version++;
   }
 
   // ───────── 尋路 ─────────
@@ -273,74 +237,43 @@ export class NavGrid {
    * @param options 是否走斜線、是否平滑路線
    */
   findPath(start: Vec3, goal: Vec3, options: PathOptions = {}): THREE.Vector3[] | null {
-    const diagonal = options.diagonal ?? true;
     const s = this.nearestWalkable(start);
     const g = this.nearestWalkable(goal);
     if (s === null || g === null) return null;
-    const n = this.cols * this.rows;
-    const startIndex = s.row * this.cols + s.col;
-    const goalIndex = g.row * this.cols + g.col;
+    const cells = searchGrid(this, s.row * this.cols + s.col, g.row * this.cols + g.col, options.diagonal ?? true);
+    return cells && this.buildPath(cells, start, goal, options.smooth ?? true);
+  }
 
-    const gScore = new Float32Array(n).fill(Infinity);
-    const fScore = new Float32Array(n).fill(Infinity);
-    const cameFrom = new Int32Array(n).fill(-1);
-    const closed = new Uint8Array(n);
-    const heuristic = (i: number) => {
-      const dx = Math.abs((i % this.cols) - g.col);
-      const dz = Math.abs(Math.floor(i / this.cols) - g.row);
-      // 八方向距離（octile）
-      return diagonal ? Math.max(dx, dz) + (SQRT2 - 1) * Math.min(dx, dz) : dx + dz;
-    };
-    gScore[startIndex] = 0;
-    fScore[startIndex] = heuristic(startIndex);
-    const open = new MinHeap(fScore);
-    open.push(startIndex);
+  /**
+   * 和 findPath 一樣，但 A* 在 Web Worker 裡算（格子很大、很多角色同時找路時不卡畫面）。
+   * 不能用 Worker（瀏覽器不支援、出錯）時在這裡算。直接改了 walkable、cost 陣列之後要呼叫 changed()
+   * @param start 起點（世界座標）
+   * @param goal 終點（世界座標）
+   * @param options 是否走斜線、是否平滑路線
+   */
+  async findPathAsync(start: Vec3, goal: Vec3, options: PathOptions = {}): Promise<THREE.Vector3[] | null> {
+    const s = this.nearestWalkable(start);
+    const g = this.nearestWalkable(goal);
+    if (s === null || g === null) return null;
+    const from = { x: start.x, y: start.y, z: start.z };
+    const to = { x: goal.x, y: goal.y, z: goal.z };
+    const cells = await searchInWorker(
+      this,
+      s.row * this.cols + s.col,
+      g.row * this.cols + g.col,
+      options.diagonal ?? true,
+    );
+    return cells && this.buildPath(cells, from, to, options.smooth ?? true);
+  }
 
-    const dirs = diagonal
-      ? [
-          [1, 0],
-          [-1, 0],
-          [0, 1],
-          [0, -1],
-          [1, 1],
-          [1, -1],
-          [-1, 1],
-          [-1, -1],
-        ]
-      : [
-          [1, 0],
-          [-1, 0],
-          [0, 1],
-          [0, -1],
-        ];
+  /** 格子的版本（每次改了可走、成本就加一；Worker 用它判斷要不要重新送格子） */
+  get version(): number {
+    return this._version;
+  }
 
-    while (open.size > 0) {
-      const current = open.pop();
-      if (current === goalIndex) return this.buildPath(cameFrom, current, start, goal, options.smooth ?? true);
-      if (closed[current]) continue;
-      closed[current] = 1;
-      const cc = current % this.cols;
-      const cr = Math.floor(current / this.cols);
-      for (const [dc, dr] of dirs) {
-        const nc = cc + dc,
-          nr = cr + dr;
-        if (nc < 0 || nr < 0 || nc >= this.cols || nr >= this.rows) continue;
-        const ni = nr * this.cols + nc;
-        if (!this.walkable[ni] || closed[ni]) continue;
-        // 斜走時不能切過障礙物的角
-        if (dc !== 0 && dr !== 0 && (!this.walkable[cr * this.cols + nc] || !this.walkable[nr * this.cols + cc]))
-          continue;
-        const step = (dc !== 0 && dr !== 0 ? SQRT2 : 1) * this.cost[ni];
-        const tentative = gScore[current] + step;
-        if (tentative < gScore[ni]) {
-          cameFrom[ni] = current;
-          gScore[ni] = tentative;
-          fScore[ni] = tentative + heuristic(ni);
-          open.push(ni);
-        }
-      }
-    }
-    return null;
+  /** 直接改了 walkable、cost 陣列之後呼叫（findPathAsync 才會用新的格子） */
+  changed(): void {
+    this._version++;
   }
 
   /**
@@ -416,10 +349,7 @@ export class NavGrid {
     return null;
   }
 
-  private buildPath(cameFrom: Int32Array, end: number, start: Vec3, goal: Vec3, smooth: boolean): THREE.Vector3[] {
-    const cells: number[] = [];
-    for (let i = end; i !== -1; i = cameFrom[i]) cells.push(i);
-    cells.reverse();
+  private buildPath(cells: readonly number[], start: Vec3, goal: Vec3, smooth: boolean): THREE.Vector3[] {
     const points = cells.map((i) => this.cellCenter(i % this.cols, Math.floor(i / this.cols)));
     // 首尾換成實際的起點、終點（若可走）
     if (this.isWalkable(start)) points[0] = new THREE.Vector3(start.x, this.groundY(start.x, start.z), start.z);

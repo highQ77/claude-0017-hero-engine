@@ -22,55 +22,13 @@
 import { define } from '../ecs';
 import type { PluginContext } from '../plugins/PluginManager';
 import { define as pluginApi } from '../plugins';
+import { loadOpenCV, type OpenCV } from './opencv/load';
 
-/** opencv.js 的 cv 物件（型別來自 @techstark/opencv-js） */
-export type OpenCV = typeof import('@techstark/opencv-js');
+export { loadOpenCV } from './opencv/load';
+export type { OpenCV } from './opencv/load';
 
 /** 取得 cv：world.getResource(OpenCVKey)（安裝 opencv 套件後才有） */
 export const OpenCVKey = define.resource<OpenCV>('OpenCV');
-
-/** 載入中或已經載入的 cv（全部共用一份） */
-let loading: Promise<OpenCV> | null = null;
-
-/**
- * 載入 opencv.js，等 WebAssembly 初始化完成後傳回 cv。第一次呼叫才下載，之後傳回同一個 cv。
- * 載入失敗（例如網路斷線）時丟出錯誤，下次呼叫會重新載入。
- * @returns cv 物件
- */
-export function loadOpenCV(): Promise<OpenCV> {
-  loading ??= importOpenCV().catch((err: unknown) => {
-    loading = null;
-    throw err;
-  });
-  return loading;
-}
-
-async function importOpenCV(): Promise<OpenCV> {
-  // 經過 ./opencv/cv.ts 載入（見那個檔案的說明）；動態 import：發布時分成獨立的檔案
-  const { box } = await import('./opencv/cv');
-  const cv = box.cv as Record<string, unknown>;
-  await waitRuntime(cv);
-  return cv as unknown as OpenCV;
-}
-
-/**
- * 等 WebAssembly 初始化完成。
- * cv 本身有 then（emscripten 的模組），直接 await 會一直解析自己而卡住，所以把 then 拿掉，改用 onRuntimeInitialized。
- */
-function waitRuntime(cv: Record<string, unknown>): Promise<void> {
-  if (typeof cv.Mat === 'function') {
-    delete cv.then;
-    return Promise.resolve();
-  }
-  return new Promise((resolve) => {
-    const prev = cv.onRuntimeInitialized as (() => void) | undefined;
-    cv.onRuntimeInitialized = () => {
-      prev?.();
-      delete cv.then;
-      resolve();
-    };
-  });
-}
 
 /** 套件：安裝時載入 opencv.js，cv 放在資源 OpenCVKey */
 export default pluginApi.plugin({

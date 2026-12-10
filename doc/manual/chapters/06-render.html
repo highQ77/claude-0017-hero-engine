@@ -24,6 +24,13 @@ export const render = use(new RenderPlugin({
   <li>遊戲裡 <code>import … from 'three'</code> 拿到的是 <code>three/webgpu</code>（打包設定已經對應好），WebGL 的繪製器不會被打包進來。</li>
 </ul>
 
+<p>預先編譯著色器：WebGPU 第一次畫到某個材質時要編譯著色器與繪製管線，畫面會卡一下（例如第一次放某個特效、第一次轉頭看到某個模型）。在載入畫面的最後（場景、模型都載入之後）呼叫 <code>await render.precompile()</code>，把場景裡所有材質先編譯好，進遊戲後就不會卡。</p>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="載入畫面最後預先編譯">
+await scenes.load('scenes/level1.xml');
+await render.precompile(); // 場景裡所有材質先編譯好
+loadingScreen.hide();
+</script>
+
 <h2>元件</h2>
 <table>
   <thead><tr><th>元件</th><th>常用欄位</th></tr></thead>
@@ -88,6 +95,10 @@ setTimeout(() => console.log('共用的資源：', render.resources.stats), 300)
 <div class="note">
   <p>描述建立後不要直接改裡面的值（例如 <code>desc.standard.color = …</code>）；要換外觀時指定一個新的描述：<code>world.require(e, hero.MeshRenderer).material = '#ff0000'</code>。需要實際的 three.js 物件時用 <code>render.getObject(實體)</code>。自訂著色器、載入的模型、貼圖等，照樣直接給 three.js 物件。</p>
 </div>
+
+<h2>壓縮貼圖（KTX2）</h2>
+<p>PNG、JPG 在 GPU 上是解壓縮後的原始像素（2048×2048 的貼圖約 16 MB 顯示記憶體）；KTX2（Basis Universal）在 GPU 上維持壓縮，顯示記憶體約少 4～8 倍、上傳也比較快，手機上差最多。要用時另外 import、交給資源外掛：<code>import ktx2 from '@engine/assets/ktx2'</code>，<code>new AssetPlugin({ ktx2 })</code>；之後 <code>assets.load('textures/wood.ktx2')</code> 載入貼圖，glTF 模型裡的 KTX2 貼圖（<code>KHR_texture_basisu</code>）也會自動解開。轉碼器（three.js 附的 <code>basis_transcoder</code>，約 600 KB）只有 import 了 <code>@engine/assets/ktx2</code> 的遊戲才會跟著發布（沒用到的遊戲打包結果裡沒有它），第一次用到時才下載；載入時依 GPU 支援的格式（ASTC、BC、ETC2…）轉成最適合的一種，要有 <code>RenderPlugin</code>。</p>
+<p>製作 KTX2：模型用 <code>npx @gltf-transform/cli etc1s 模型.glb 輸出.glb</code>（一般貼圖）或 <code>uastc</code>（法線貼圖、要求畫質時）；單張貼圖用 KTX-Software 的 <code>toktx --t2 --encode etc1s 輸出.ktx2 圖片.png</code>。材質描述（<code>{ standard: { map: '…' } }</code>）、<code>create.texture</code> 的網址還是只認一般的圖片檔，要用 KTX2 時先用 <code>assets.load</code> 載入，再把貼圖物件交給材質。</p>
 
 <h2>攝影機繞轉控制</h2>
 <p>在攝影機上加 <code>OrbitControl</code>，就能用滑鼠或手指繞著目標點轉動、縮放、平移（像模型檢視器）：</p>
@@ -271,6 +282,17 @@ engine.on('update', () => {
 
 engine.start();
 </script>
+<p>大場景的陰影：平行光的陰影只涵蓋 <code>shadowArea</code>（公尺，正方形邊長）的範圍。場景很大時不要把範圍設成整個場景（陰影會很模糊、也比較耗效能），改成 <code>shadowFollow: true</code>：陰影範圍跟著攝影機移動（燈光的照射方向不變），範圍設小一點（例如 40）就夠清楚。</p>
+<p>細節層級（LOD）：遠處的東西用簡單的模型，近的才用精細的，場景很大時能省很多繪製時間。<code>create.lod([[精細的物件, 0], [簡單的物件, 30]])</code> 依和攝影機的距離每幀自動切換（距離由近到遠），交給 <code>SceneObject</code> 放進場景。</p>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="陰影跟著攝影機、細節層級">
+spawn.light(world, { kind: 'directional', castShadow: true, shadowArea: 40, shadowFollow: true, position: [30, 50, 20], target: [0, 0, 0] });
+const tree = create.lod([
+  [create.mesh({ cone: [1, 3, 32] }, '#3f9b45'), 0],  // 30 公尺內：細緻
+  [create.mesh({ cone: [1, 3, 6] }, '#3f9b45'), 30],  // 30 公尺外：6 邊的錐
+]);
+world.spawn(Transform.at(10, 1.5, -20), SceneObject.with({ object: tree }));
+</script>
+
 
 <h2>取得 three.js 物件</h2>
 <p>需要特別的 three.js 功能時，可以從實體取回對應的物件：</p>

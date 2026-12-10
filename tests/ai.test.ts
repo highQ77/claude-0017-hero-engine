@@ -403,3 +403,56 @@ describe('大腦與感知', () => {
     expect(sense.canSee(world, guard, target, { fov: 90, occlusion: false })).toBe(true);
   });
 });
+
+describe('AI 的效能', () => {
+  test('分離用格子找鄰居：很多角色擠在一起（跨過格子的邊界）也會散開', async () => {
+    const { world, run } = await setupAI();
+    const ids = [];
+    // 跨過格子的邊界（座標有正有負）
+    for (let i = 0; i < 60; i++) {
+      const e = world.spawn(Transform, SteeringAgent.with({ separation: 2, separationRadius: 1.2 }));
+      world.get(e, Transform)!.position.set(((i % 8) - 4) * 0.3, 0, (Math.floor(i / 8) - 4) * 0.3);
+      ids.push(e);
+    }
+    run(0.1);
+    const positions = ids.map((e) => world.get(e, Transform)!.position.clone());
+    run(2);
+    let minDist = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < ids.length; i++)
+      for (let j = i + 1; j < ids.length; j++) {
+        const a = world.get(ids[i], Transform)!.position;
+        const b = world.get(ids[j], Transform)!.position;
+        minDist = Math.min(minDist, a.distanceTo(b));
+      }
+    expect(minDist).toBeGreaterThan(0.5);
+    // 有往外推（不是只有邊緣的角色在動）
+    const moved = ids.filter((e, i) => world.get(e, Transform)!.position.distanceTo(positions[i]) > 0.05).length;
+    expect(moved).toBeGreaterThan(50);
+  });
+
+  test('同樣 tickRate 的大腦錯開思考：不會全部擠在同一幀', async () => {
+    const { world, run } = await setupAI();
+    const perFrame: number[] = [];
+    let n = 0;
+    for (let i = 0; i < 30; i++)
+      world.spawn(
+        Brain.with({
+          tree: new BehaviorTree(
+            BT.action(() => {
+              n++;
+              return 'running';
+            }),
+          ),
+          tickRate: 5,
+        }),
+      );
+    for (let f = 0; f < 30; f++) {
+      const before = n;
+      run(1 / 30);
+      perFrame.push(n - before);
+    }
+    // 一秒 5 次 × 30 個 = 150 次，平均分散在 30 幀：每幀不會超過一半
+    expect(n).toBe(150);
+    expect(Math.max(...perFrame)).toBeLessThan(15);
+  });
+});

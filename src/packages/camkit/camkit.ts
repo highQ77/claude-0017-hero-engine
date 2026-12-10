@@ -2,7 +2,7 @@
  * CamKit 本體：狀態機（idle → starting → learning → waiting → calibrating → tracking）、依 rate 處理、
  * 姿勢／手勢／按鈕的事件、提示。影像處理交給 vision.ts，判斷規則交給各個純函式模組。
  */
-import { CamButtonImpl } from './buttons';
+import { CamButtonImpl, type PxShape } from './buttons';
 import type { CV, Mat } from './cv';
 import { DEFAULT_THRESHOLDS } from './defaults';
 import { ClapDetector } from './clap';
@@ -63,7 +63,8 @@ import type {
   DebugCanvas,
 } from './types';
 import { anchorPosition, type PxBody, UpperBody } from './upperBody';
-import { Vision } from './vision';
+import { SyncVision, type VisionBackend, VisionWorkerHost } from './visionBackend';
+import type { VisionFrame } from './vision';
 import { drawDebug } from './debug';
 
 /** 外部裝置的按鍵（Input.registerDevice 用的 ButtonSet） */
@@ -202,7 +203,15 @@ export class CamKitImpl implements CamKit {
    * 送去 Worker 偵測、還在等結果的那一格（model 模式、真的影像）：結果回來後才分析這一格
    * （this.frame 這段時間不換，分析用的畫面和關鍵點是同一格）
    */
-  private awaiting: { source: FrameSource; W: number; H: number; now: number; at: number } | null = null;
+  private awaiting: {
+    /** pose：等身體模型；vision：等 Worker 裡的影像處理（classic） */
+    kind: 'pose' | 'vision';
+    source: FrameSource;
+    W: number;
+    H: number;
+    now: number;
+    at: number;
+  } | null = null;
   /** 手部模型最近一次的結果（Worker 的結果可能晚一格） */
   private lastHands: HandDetection[] = [];
   /** 手部模型這一格的新結果（沒有新結果時 null；HandPresence 用） */
@@ -228,7 +237,9 @@ export class CamKitImpl implements CamKit {
   /** 範例影片的人像遮罩（model 模式）：只畫人的 480×360、灰階、縮小後 */
   private sampleMats: { person: Mat; gray: Mat; small: Mat } | null = null;
   private readonly emptyMask: { data: Uint8Array | null } = { data: null };
-  private vision: Vision | null = null;
+  private vision: VisionBackend | null = null;
+  /** classic 模式的影像處理 Worker（真的影像、visionWorker 不是 false、瀏覽器支援時；移除套件時才關） */
+  private visionHost: VisionWorkerHost | null = null;
   private frame: Mat | null = null;
   private W = 0;
   private H = 0;
@@ -395,6 +406,12 @@ export class CamKitImpl implements CamKit {
     );
   }
 
+  /** 這次執行有沒有要用影像處理的 Worker（失敗過就不再試） */
+  private visionWorkerOff = false;
+  private get wantVisionWorker(): boolean {
+    return this.options.visionWorker !== false && !this.visionWorkerOff && typeof Worker !== 'undefined';
+  }
+
   private get isModel(): boolean {
     return this.detectorKind === 'model';
   }
@@ -431,7 +448,7 @@ export class CamKitImpl implements CamKit {
 
   /** 最大區塊的遮罩（處理解析度；偵錯畫面用）；沒有時 null */
   get silhouette(): Uint8Array | null {
-    return this.vision?.hasBodyMask ? this.vision.bodyCopy : null;
+    return this.vision?.bodyMask ?? null;
   }
 
   // ───────── 控制 ─────────
@@ -503,6 +520,21 @@ export class CamKitImpl implements CamKit {
         return;
       }
       this.loadingHands = false;
+      if (gen !== this.generation) {
+        source.stop();
+        return;
+      }
+    }
+    // classic、真的影像：影像處理放進 Worker（第一次要在 Worker 裡載入 opencv.js）
+    if (!this.isModel && !source.isSample && !this.visionHost && this.wantVisionWorker) {
+      try {
+        const host = await VisionWorkerHost.start();
+        if (this.disposed) host.close();
+        else this.visionHost = host;
+      } catch (err) {
+        this.visionWorkerOff = true;
+        console.warn(`[camkit] 影像處理不能在 Worker 裡執行，改在主執行緒上：${(err as Error)?.message ?? err}`);
+      }
       if (gen !== this.generation) {
         source.stop();
         return;
@@ -718,13 +750,26 @@ export class CamKitImpl implements CamKit {
     if (!size.width || !size.height) return;
     const W = Math.max(32, Math.round(this.options.processWidth ?? 480));
     const H = Math.max(24, Math.round((W * size.height) / size.width));
+    // Worker 出錯：改回主執行緒（重新學背景）
+    if (this.vision?.failed) {
+      console.warn(`[camkit] 影像處理的 Worker 出錯，改在主執行緒上處理：${this.visionHost?.error ?? ''}`);
+      this.visionHost?.close();
+      this.visionHost = null;
+      this.visionWorkerOff = true;
+      this.disposeVision();
+    }
     if (!this.vision || W !== this.W || H !== this.H) {
       // 第一次、或畫面大小改變：重新配置，重新學背景
       this.disposeVision();
       this.W = W;
       this.H = H;
       // model 模式不學背景（剪影是人像遮罩）
-      this.vision = new Vision(this.cv, W, H, this.isModel ? 0 : (this.options.learnTime ?? LEARN_TIME));
+      const learnTime = this.isModel ? 0 : (this.options.learnTime ?? LEARN_TIME);
+      // classic、真的影像：在 Worker 裡處理；model 模式（剪影是人像遮罩，很快）、範例影片在主執行緒上
+      this.vision =
+        this.visionHost && !this.isModel && !source.isSample
+          ? this.visionHost.open(W, H, learnTime)
+          : new SyncVision(this.cv, W, H, learnTime);
       this.frame = new this.cv.Mat(H, W, this.cv.CV_8UC4);
       if (this.status !== 'learning' && !this.isModel) {
         this.resetTracking();
@@ -749,7 +794,21 @@ export class CamKitImpl implements CamKit {
     // model 模式、真的影像：送去偵測，結果回來（Worker 裡要等推論；主執行緒上當下就有）才分析這一格
     if (this.isModel && !source.isSample && this.model) {
       if (!this.model.send(rgba, W, H, this.engineTime * 1000)) return;
-      this.awaiting = { source, W, H, now, at: this.engineTime };
+      this.awaiting = { kind: 'pose', source, W, H, now, at: this.engineTime };
+      this.finishFrame();
+      return;
+    }
+    // classic、影像處理在 Worker 裡：送去處理（按鈕的範圍一起送），結果回來才分析這一格
+    if (this.vision!.inWorker) {
+      const sent = this.vision!.send(
+        this.frame!,
+        this.thresholds,
+        true,
+        { compensate: this.options.compensateBrightness !== false, frameTime: this.frameDt(now) },
+        this.buttonShapes(W, H),
+      );
+      if (!sent) return;
+      this.awaiting = { kind: 'vision', source, W, H, now, at: this.engineTime };
       this.finishFrame();
       return;
     }
@@ -791,8 +850,14 @@ export class CamKitImpl implements CamKit {
   private finishFrame(): boolean {
     const a = this.awaiting;
     if (!a) return true;
-    const d = this.model?.take();
-    if (!d) {
+    // 影像處理的 Worker 出錯：不用等，放掉這一格（下一格改在主執行緒上處理）
+    if (a.kind === 'vision' && this.vision?.failed) {
+      this.awaiting = null;
+      return true;
+    }
+    const d = a.kind === 'pose' ? this.model?.take() : null;
+    const v = a.kind === 'vision' ? this.vision?.take() : null;
+    if (!d && !v) {
       // 太久沒回來（Worker 掉了）：放掉這一格，下一格重送
       if (this.engineTime - a.at > AWAIT_LIMIT) this.awaiting = null;
       return !this.awaiting;
@@ -802,7 +867,7 @@ export class CamKitImpl implements CamKit {
     if (this._handsOnly && this.handModel && !a.source.clip) return true;
     // 等的時候換了來源、大小或釋放了畫面：這一格不算
     if (a.source !== this.source || a.W !== this.W || a.H !== this.H || !this.frame || !this.vision) return true;
-    this.analyzeFrame(a.source, a.W, a.H, a.now, d);
+    this.analyzeFrame(a.source, a.W, a.H, a.now, d ?? null, v ?? undefined);
     return true;
   }
 
@@ -810,6 +875,7 @@ export class CamKitImpl implements CamKit {
    * 分析一格（this.frame 是這一格的畫面）
    * @param now 這一格的時間（秒）
    * @param detection model 模式的關鍵點與人像遮罩；classic 時 null
+   * @param processed Worker 已經處理好的這一格（classic）；沒有時在這裡處理
    */
   private analyzeFrame(
     source: FrameSource,
@@ -817,13 +883,10 @@ export class CamKitImpl implements CamKit {
     H: number,
     now: number,
     detection: { landmarks: PoseLandmarks | null; mask: Uint8Array | null } | null,
+    processed?: VisionFrame,
   ): void {
     this._time = now;
-    // 這一格代表的時間：和上一格的間隔（電腦忙、少處理幾格時比較長）；暫停後的第一格最多算 MAX_FRAME_TIME
-    const dt =
-      this.prevFrameTime >= 0 && now > this.prevFrameTime
-        ? Math.min(MAX_FRAME_TIME, now - this.prevFrameTime)
-        : 1 / Math.max(1, this.rate);
+    const dt = this.frameDt(now);
     this.prevFrameTime = now;
     if (this.lastProcess >= 0 && this.engineTime > this.lastProcess) {
       const inst = 1 / (this.engineTime - this.lastProcess);
@@ -840,11 +903,17 @@ export class CamKitImpl implements CamKit {
       silhouette = detection.mask ?? this.blankMask(W * H);
     }
     this.pxPose = pose;
-    const v = this.vision!.process(this.frame!, th, !this.isModel, {
-      compensate: this.options.compensateBrightness !== false,
-      frameTime: dt,
-      silhouette,
-    });
+    let v = processed;
+    if (!v) {
+      this.vision!.send(
+        this.frame!,
+        th,
+        !this.isModel,
+        { compensate: this.options.compensateBrightness !== false, frameTime: dt, silhouette },
+        [],
+      );
+      v = this.vision!.take()!;
+    }
     this.gain = v.gain;
     if (v.learning) {
       this.setStatus('learning');
@@ -1004,6 +1073,24 @@ export class CamKitImpl implements CamKit {
   }
 
   // ───────── 內部 ─────────
+
+  /** 這一格代表的時間：和上一格的間隔（電腦忙、少處理幾格時比較長）；暫停後的第一格最多算 MAX_FRAME_TIME */
+  private frameDt(now: number): number {
+    return this.prevFrameTime >= 0 && now > this.prevFrameTime
+      ? Math.min(MAX_FRAME_TIME, now - this.prevFrameTime)
+      : 1 / Math.max(1, this.rate);
+  }
+
+  /** 要量剪影、變化的按鈕（停留、捏不用量）：Worker 處理那一格時一起量 */
+  private buttonShapes(W: number, H: number): [string, PxShape][] {
+    const out: [string, PxShape][] = [];
+    for (const b of this.buttonMap.values()) {
+      if (b.trigger === 'dwell' || b.trigger === 'pinch') continue;
+      const shape = b.shape(W, H);
+      if (shape) out.push([b.id, shape]);
+    }
+    return out;
+  }
 
   /** 一次性的動作：事件與 'Cam:<動作>' */
   private gesture(g: MotionGesture, W: number, H: number, hand?: 'left' | 'right'): void {
@@ -1276,7 +1363,8 @@ export class CamKitImpl implements CamKit {
       const shape = measuring && vision ? b.shape(this.W, this.H) : null;
       let input = null;
       if (shape && vision) {
-        const m = b.trigger === 'dwell' || b.trigger === 'pinch' ? { overlap: 0, change: 0 } : vision.measure(shape);
+        const m =
+          b.trigger === 'dwell' || b.trigger === 'pinch' ? { overlap: 0, change: 0 } : vision.measure(b.id, shape);
         const h = this.hand;
         // 停留：游標、左手、右手，任何一隻舉起來的手在按鈕裡就算（畫面左邊的按鈕也按得到）
         let inside = false;
@@ -1447,6 +1535,8 @@ export class CamKitImpl implements CamKit {
     this.model = null;
     this.handModel?.close();
     this.handModel = null;
+    this.visionHost?.close();
+    this.visionHost = null;
     this.disposed = true;
   }
 }

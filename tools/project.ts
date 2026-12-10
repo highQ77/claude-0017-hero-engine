@@ -95,6 +95,7 @@ export function defineProject(projectDir: string): UserConfig {
       buildSettingsPlugin(root),
       packedFilesPlugin(),
       skipBundledDracoPlugin(),
+      assetCachePlugin(),
       engineEditorPlugin(),
       docServerPlugin(),
       projectSwitchPlugin(root),
@@ -108,6 +109,9 @@ export function defineProject(projectDir: string): UserConfig {
       // 只編譯遊戲頁面；編輯器（src/editors）是開發工具，不會發佈
       rollupOptions: { input: { main: join(root, 'index.html') } },
     },
+    // Web Worker 打包成 ES 模組（new Worker(url, { type: 'module' })）：Worker 裡也能動態 import
+    // （例如 camkit 的影像處理 Worker 用到時才載入 opencv.js）
+    worker: { format: 'es' },
     // 引擎與編輯器用到的套件啟動時就先打包（tools/engine-deps.ts）：入口頁、編輯器打開時不會再發現新套件
     optimizeDeps: { include: ENGINE_DEPS, esbuildOptions: { target: 'es2022' } },
   };
@@ -128,6 +132,60 @@ function skipBundledDracoPlugin(): Plugin {
       if (!/three\/examples\/jsm\/loaders\/DRACOLoader\.js$/.test(id.split('?')[0])) return null;
       const out = code.replace(DRACO_URL, "''");
       return out === code ? null : { code: out, map: null };
+    },
+  };
+}
+
+/**
+ * 發佈的網頁版加上 Service Worker（sw.js）：assets/ 裡的檔案（打包時檔名帶雜湊，內容不會變）第一次下載後存在
+ * 瀏覽器的快取，之後直接用快取：WebAssembly（物理、opencv.js、MediaPipe）、模型、貼圖第二次打開時不用再下載。
+ * index.html 等沒有雜湊的檔案照常從網路讀（更新遊戲後玩家拿得到新版）。
+ * 只在 http(s) 的網站註冊；App（Tauri，檔案本來就在本機）不註冊。
+ */
+const ASSET_CACHE_SW = `/* Hero Engine：快取 assets/（檔名有雜湊，內容不會變） */
+const CACHE = 'hero-assets-v1';
+const MAX = 300;
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', (e) => {
+  const req = e.request;
+  const url = new URL(req.url);
+  if (req.method !== 'GET' || url.origin !== self.location.origin || !//assets//.test(url.pathname)) return;
+  e.respondWith(
+    caches.open(CACHE).then(async (cache) => {
+      const hit = await cache.match(req);
+      if (hit) return hit;
+      const res = await fetch(req);
+      if (res.ok && res.type === 'basic') {
+        await cache.put(req, res.clone());
+        // 太多時刪掉最舊的（更新遊戲後舊版的檔案不會一直累積）
+        const keys = await cache.keys();
+        for (const k of keys.slice(0, Math.max(0, keys.length - MAX))) await cache.delete(k);
+      }
+      return res;
+    }),
+  );
+});
+`;
+
+function assetCachePlugin(): Plugin {
+  return {
+    name: 'asset-cache-sw',
+    apply: 'build',
+    generateBundle() {
+      this.emitFile({ type: 'asset', fileName: 'sw.js', source: ASSET_CACHE_SW });
+    },
+    transformIndexHtml: {
+      order: 'post',
+      handler: () => [
+        {
+          tag: 'script',
+          injectTo: 'body',
+          children:
+            "if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol)&&!('__TAURI_INTERNALS__' in window))" +
+            "addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));",
+        },
+      ],
     },
   };
 }

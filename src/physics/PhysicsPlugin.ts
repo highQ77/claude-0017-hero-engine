@@ -3,6 +3,7 @@ import type { Engine, Plugin } from '../core/Engine';
 import type { EcsPlugin, World } from '../ecs';
 import type { RenderPlugin } from '../render/RenderPlugin';
 import { Physics, type RapierModule, type Vec3 } from './Physics';
+import type { PhysicsRequest, PhysicsResponse } from './physics.worker';
 import { PhysicsKey } from './keys';
 import { registerSceneCodecs } from '../scene/SceneFile';
 import { physicsCodecs } from './sceneCodecs';
@@ -21,6 +22,13 @@ export interface PhysicsOptions {
   interpolate?: boolean;
   /** 顯示碰撞形狀的線框（需要 RenderPlugin） */
   debug?: boolean;
+  /**
+   * 模擬（world.step）放在 Web Worker，預設 false。剛體很多時主執行緒不用等物理；
+   * 代價是畫面上的物理晚一幀，碰撞事件也晚一幀才收到。射線、範圍查詢、讀速度照常同步（用主執行緒上的查詢用世界）。
+   * 直接操作 Rapier 物件（physics.world、bodyOf、關節）不會影響 Worker 裡的模擬。
+   * 瀏覽器不支援或 Worker 出錯時自動在主執行緒上模擬
+   */
+  worker?: boolean;
 }
 
 let rapierReady: Promise<RapierModule> | null = null;
@@ -35,6 +43,42 @@ export function initRapier(): Promise<RapierModule> {
     await rapier.init();
     return rapier;
   }));
+}
+
+/** 啟動物理的 Worker、載入 Rapier；失敗時 null（在主執行緒上模擬） */
+async function startPhysicsWorker(gravity?: Vec3): Promise<Worker | null> {
+  let worker: Worker | null = null;
+  try {
+    const w = (worker = new Worker(new URL('./physics.worker.ts', import.meta.url), { type: 'module' }));
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        w.removeEventListener('message', onMessage);
+        w.removeEventListener('error', onError);
+      };
+      const onMessage = (e: MessageEvent<PhysicsResponse>) => {
+        if (e.data.type === 'ready') {
+          cleanup();
+          resolve();
+        } else if (e.data.type === 'error') {
+          cleanup();
+          reject(new Error(e.data.message));
+        }
+      };
+      const onError = (e: ErrorEvent) => {
+        e.preventDefault();
+        cleanup();
+        reject(new Error(e.message || 'Worker 無法啟動'));
+      };
+      w.addEventListener('message', onMessage);
+      w.addEventListener('error', onError);
+      w.postMessage({ type: 'init', gravity: gravity ?? { x: 0, y: -9.81, z: 0 } } satisfies PhysicsRequest);
+    });
+    return w;
+  } catch (err) {
+    worker?.terminate();
+    console.warn(`[physics] 物理不能在 Worker 裡模擬，改在主執行緒上：${(err as Error)?.message ?? err}`);
+    return null;
+  }
 }
 
 /**
@@ -59,15 +103,20 @@ export class PhysicsPlugin implements Plugin {
   private constructor(
     private readonly rapier: RapierModule,
     private readonly options: PhysicsOptions,
+    private readonly simWorker: Worker | null = null,
   ) {
     this._debug = options.debug ?? false;
   }
 
   /**
-   * @param options 重力、是否平滑插值、是否顯示碰撞體（debug）
+   * @param options 重力、是否平滑插值、是否顯示碰撞體（debug）、是否在 Worker 裡模擬
    */
   static async create(options: PhysicsOptions = {}): Promise<PhysicsPlugin> {
-    return new PhysicsPlugin(await initRapier(), options);
+    const [rapier, worker] = await Promise.all([
+      initRapier(),
+      options.worker && typeof Worker !== 'undefined' ? startPhysicsWorker(options.gravity) : null,
+    ]);
+    return new PhysicsPlugin(rapier, options, worker);
   }
 
   /** 物理世界（也可以用 world.requireResource(PhysicsKey) 取得） */
@@ -94,7 +143,10 @@ export class PhysicsPlugin implements Plugin {
     this.ecs = ecs;
     this.world = ecs.world;
     this.engine = engine;
-    const physics = (this._physics = new Physics(this.rapier, ecs.world, this.options));
+    const physics = (this._physics = new Physics(this.rapier, ecs.world, {
+      ...this.options,
+      worker: this.simWorker ?? undefined,
+    }));
     ecs.world.setResource(PhysicsKey, physics);
     this.offCodecs = registerSceneCodecs(ecs.world, physicsCodecs);
 

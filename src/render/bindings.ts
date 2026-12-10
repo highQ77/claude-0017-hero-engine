@@ -178,6 +178,9 @@ interface LightCache {
   shadowKey?: string;
 }
 
+/** 陰影範圍跟著攝影機的平行光（RenderPlugin 每次繪製前搬動） */
+export const followShadowLights = new Set<THREE.DirectionalLight>();
+
 export const lightSpec: BindingSpec<LightData, AnyLight> = {
   type: Light,
   create: createLight,
@@ -210,6 +213,12 @@ export const lightSpec: BindingSpec<LightData, AnyLight> = {
       light instanceof THREE.SpotLight
     ) {
       light.castShadow = d.castShadow;
+      if (light instanceof THREE.DirectionalLight) {
+        if (d.castShadow && d.shadowFollow) {
+          followShadowLights.add(light);
+          light.userData.shadowArea = d.shadowArea;
+        } else followShadowLights.delete(light);
+      }
       const shadowKey = `${d.shadowMapSize},${d.shadowArea}`;
       if (d.castShadow && cache.shadowKey !== shadowKey) {
         cache.shadowKey = shadowKey;
@@ -228,6 +237,7 @@ export const lightSpec: BindingSpec<LightData, AnyLight> = {
     }
   },
   dispose(light) {
+    if (light instanceof THREE.DirectionalLight) followShadowLights.delete(light);
     light.dispose();
   },
 };

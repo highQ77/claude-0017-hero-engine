@@ -19,6 +19,7 @@ world.spawn(Transform, ParticleEmitter.with({
 play.burst(world.require(e, ParticleEmitter), 50);
 </script>
 <p>常用欄位：<code>rate</code>（每秒幾顆）、<code>lifetime</code>、<code>speed</code>、<code>size</code>／<code>sizeEnd</code>、<code>color</code>／<code>colorEnd</code>、<code>direction</code>、<code>spread</code>（擴散角度）、<code>shape</code>（point／sphere／box／circle）、<code>acceleration</code>（例如重力）、<code>maxParticles</code>。範圍型的欄位可以寫 <code>[最小, 最大]</code>。</p>
+<p>效能：瀏覽器支援 WebGPU 時，粒子的移動、變老在 GPU 上算（compute 著色器），CPU 每幀只處理新發射的粒子，上萬顆粒子也不佔遊戲的每一幀；不支援 WebGPU（改用 WebGL2）時在 CPU 上算，效果一樣。<code>new ParticlePlugin({ gpu: false })</code> 一律在 CPU 上算。移除的發射器會留著給之後同樣上限（<code>maxParticles</code>）的發射器用，常常產生的特效（爆炸、命中）不會每次重新建立。</p>
 <p>多個發射器組成的特效（例如爆炸 = 閃光 + 火球 + 火花 + 煙）可以用<a href="#/p-editor">粒子編輯器</a>邊看邊調，存成 <code>public/particles/名稱.particle.json</code>，遊戲用 <code>loadParticleEffect</code> 載入、<code>spawnParticleEffect</code> 產生。</p>
 
 <h2>音效</h2>

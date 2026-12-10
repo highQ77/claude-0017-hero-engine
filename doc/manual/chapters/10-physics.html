@@ -12,6 +12,8 @@ export const physicsPlugin = use(await PhysicsPlugin.create({
 }));
 export const physics = physicsPlugin.physics;
 </script>
+<p>效能設定（Rapier 本來就有、引擎都接好了）：靜止的剛體會自動「睡著」不再計算（<code>canSleep</code>，預設開；被碰到、施力時醒來），高速的小東西才開連續碰撞偵測（<code>ccd</code>），碰撞形狀能用方塊、球、膠囊就不用網格（<code>trimesh</code>），物理用固定步長（<code>fixedDelta</code>，預設 1/60 秒）、畫面在兩步之間插值（<code>interpolate</code>）。</p>
+<p>剛體很多（上百個以上）時可以把模擬放到 Web Worker：<code>PhysicsPlugin.create({ worker: true })</code>。<code>world.step</code> 在 Worker 裡算，主執行緒只送出建立、移除、設定、施力，收回姿態、速度與碰撞事件，遊戲的每一幀不用等物理。射線、範圍查詢、讀速度照常同步（主執行緒上有一份只用來查詢的物理世界，每一步跟著 Worker 的結果更新）。代價是畫面上的物理與碰撞事件晚一幀；直接操作 Rapier 物件（<code>physics.world</code>、<code>bodyOf</code>、關節）不會影響 Worker 裡的模擬，要用關節時請留在主執行緒。瀏覽器不支援、Worker 出錯時自動改在主執行緒上模擬（<code>physics.inWorker</code> 是 false）。</p>
 
 <h2>剛體與碰撞體</h2>
 <table>

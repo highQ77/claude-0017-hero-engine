@@ -23,12 +23,15 @@ PROJECT=my-game npx vite preview --outDir dist/my-game/web   # 在本機預覽�
 </script>
 <p>開發伺服器開著時，也可以在入口頁 <code>/portal</code> 按專案右邊的方塊圖示打包：選網頁版、macOS App、Windows App、Android App、iOS App（macOS App 與 iOS App 只有開發伺服器在 macOS 上時才有），效果和 <code>node hero build</code> 一樣（同樣先檢查再打包），但不會切換目前的專案。同一時間只能打包一個專案；打包中的專案不能刪除。選單最上面的「建置與發布設定…」打開下面的建置設定編輯器。</p>
 
+<h2>第二次打開更快：快取</h2>
+<p>網頁版打包時會加上 <code>sw.js</code>（Service Worker）：<code>assets/</code> 裡的檔案（物理引擎、opencv.js、MediaPipe 的 WebAssembly 與模型、貼圖、程式）打包時檔名帶著內容的雜湊，內容不會變，第一次下載後存在瀏覽器的快取，之後打開遊戲直接從快取讀，不用再下載。<code>index.html</code> 和 <code>public/</code> 裡檔名不變的檔案照常從網路讀，所以更新遊戲後玩家拿得到新版（新版的 <code>assets/</code> 檔名不同，會重新下載）；快取最多留 300 個檔案，舊版的會被刪掉。只有放在 http(s) 網站上才會註冊（在本機用 <code>file://</code> 打開、macOS／Windows／Android／iOS App 不需要）。</p>
+
 <h2>OpenCV 與 MediaPipe 的檔案</h2>
 <p>打包只收進遊戲實際 import 到的程式與檔案。引擎本體（<code>@engine</code>）不會引用 <code>@engine/packages/</code> 裡的套件，所以 opencv.js 與 MediaPipe 只在遊戲自己 import 了用到它們的套件時才會出現在 <code>dist/</code>；沒有用到的專案，打包結果裡完全沒有它們的程式、WASM 或模型檔，大小也不受影響。</p>
 <table>
   <tr><th>遊戲 import 的套件</th><th>打包結果多出來的檔案</th><th>玩家什麼時候下載</th></tr>
   <tr><td>都沒有</td><td>沒有</td><td>—</td></tr>
-  <tr><td><code>@engine/packages/opencv</code></td><td>opencv.js（<code>assets/cv-*.js</code>，約 10 MB）</td><td>安裝套件時（<code>plugins.install(opencv)</code>）才下載，遊戲一開始不用等</td></tr>
+  <tr><td><code>@engine/packages/opencv</code></td><td>opencv.js（<code>assets/opencv-*.js</code>，約 10 MB）</td><td>安裝套件時（<code>plugins.install(opencv)</code>）才下載，遊戲一開始不用等</td></tr>
   <tr><td><code>@engine/packages/camkit</code>（只用 classic）</td><td>opencv.js（約 10 MB）</td><td>安裝 camkit 時</td></tr>
   <tr><td>再加上 <code>@engine/packages/camkit/model</code>（<code>models: camkitModel</code>）</td><td>再加上 MediaPipe：WASM（<code>vision_wasm_internal-*.wasm</code>，約 15 MB，和它的載入程式）、姿勢模型（<code>pose_landmarker_lite-*.task</code>，約 5.8 MB）、手部模型（<code>hand_landmarker-*.task</code>，約 7.8 MB）、Worker 程式，合計約 29 MB</td><td>只有 <code>detector: 'model'</code>、<code>fingers: true</code> 或 <code>handCheck: true</code> 真的開攝影機時才下載；classic 模式、範例影片不會下載</td></tr>
 </table>

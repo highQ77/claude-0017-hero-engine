@@ -10,44 +10,15 @@ import { tsl } from '../render/tsl';
 import type { ChannelMap } from './brushes';
 import type { GridRect, Heightmap } from './heightmap';
 import type { TerrainLayerDef } from './terrainFile';
+import { takePrebuiltMesh, terrainMeshArrays } from './meshArrays';
 
 /**
  * 建立地形的網格幾何
  * @param hm 高度圖
  */
 export function createTerrainGeometry(hm: Heightmap): THREE.BufferGeometry {
-  const { cols, rows } = hm;
-  const n = cols * rows;
-  const position = new Float32Array(n * 3);
-  const normal = new Float32Array(n * 3);
-  const uv = new Float32Array(n * 2);
-  for (let r = 0; r < rows; r++)
-    for (let c = 0; c < cols; c++) {
-      const i = r * cols + c;
-      position[i * 3] = hm.xOf(c);
-      position[i * 3 + 1] = hm.data[i];
-      position[i * 3 + 2] = hm.zOf(r);
-      hm.normalAt(c, r, normal, i * 3);
-      uv[i * 2] = c / (cols - 1);
-      uv[i * 2 + 1] = r / (rows - 1);
-    }
-  const quads = (cols - 1) * (rows - 1);
-  const index = n > 65535 ? new Uint32Array(quads * 6) : new Uint16Array(quads * 6);
-  let k = 0;
-  for (let r = 0; r < rows - 1; r++)
-    for (let c = 0; c < cols - 1; c++) {
-      const a = r * cols + c;
-      const b = a + 1;
-      const d = a + cols;
-      const e = d + 1;
-      // 從上面看是逆時針（法線朝上）：(a, d, e)、(a, e, b)，對角線 a–e
-      index[k++] = a;
-      index[k++] = d;
-      index[k++] = e;
-      index[k++] = a;
-      index[k++] = e;
-      index[k++] = b;
-    }
+  // 載入時 Worker 已經算好的就直接用
+  const { position, normal, uv, index } = takePrebuiltMesh(hm) ?? terrainMeshArrays(hm);
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(position, 3));
   g.setAttribute('normal', new THREE.BufferAttribute(normal, 3));

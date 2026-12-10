@@ -345,6 +345,13 @@ export interface CamKitOptions {
    */
   modelWorker?: boolean;
   /**
+   * classic 模式的影像處理（背景相減、形態學、輪廓、膚色、按鈕量測）在 Web Worker 裡做，預設 true：
+   * 不佔遊戲的每一幀，每一格的結果晚一點（處理的時間）才出來；按鈕量的是送出那一格時的位置。
+   * Worker 第一次要另外載入一份 opencv.js（瀏覽器有快取）。範例影片、model 模式一律在主執行緒上；
+   * 瀏覽器不能用時自動改在主執行緒上。false 時一律在主執行緒上（偵錯、比較用）
+   */
+  visionWorker?: boolean;
+  /**
    * MediaPipe 模型：用 detector: 'model'（含之後 setDetector('model')）、fingers 或 handCheck 時要給
    * （import camkitModel from '@engine/packages/camkit/model'，傳 models: camkitModel）。
    * 沒給時打包結果裡沒有 MediaPipe 的檔案（約 29 MB）；要用模型卻沒給，cam.start() 時 status 變成 'error'。

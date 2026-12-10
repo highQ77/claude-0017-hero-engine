@@ -24,6 +24,7 @@ export type {
 export { scatterFoliage } from './foliage';
 export type { FoliageRect } from './foliage';
 export { loadTerrain, createTerrainData, heightmapToPng, channelMapToPng, decodeR16 } from './terrainData';
+export type { LoadTerrainOptions } from './terrainData';
 export type { TerrainData } from './terrainData';
 export { encodePng, decodePng } from './png';
 export type { PngImage } from './png';

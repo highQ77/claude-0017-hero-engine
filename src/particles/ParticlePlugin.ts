@@ -1,7 +1,7 @@
 import type { Engine, Plugin } from '../core/Engine';
 import type { EcsPlugin, World } from '../ecs';
 import type { RenderPlugin } from '../render/RenderPlugin';
-import { ParticleController } from './ParticleController';
+import { type ParticleComputeRenderer, ParticleController } from './ParticleController';
 import { ParticleFxController, particleFxCodec } from './ParticleFx';
 import { ParticlesKey } from './keys';
 import { registerSceneCodecs } from '../scene/SceneFile';
@@ -10,6 +10,15 @@ export { ParticlesKey } from './keys';
 
 /** 粒子模擬在 update 階段的優先度（補間是 100） */
 export const PARTICLE_PRIORITY = 200;
+
+/** 粒子外掛的設定 */
+export interface ParticlePluginOptions {
+  /**
+   * WebGPU 時粒子的移動、變老在 GPU 上算（compute 著色器），預設 true；CPU 只負責發射。
+   * WebGL2（不支援 WebGPU 的瀏覽器）一律在 CPU 上算。false 時一律在 CPU 上（偵錯、比較用）
+   */
+  gpu?: boolean;
+}
 
 /**
  * 粒子外掛。需先安裝 EcsPlugin、ScenePlugin 與 RenderPlugin。
@@ -25,6 +34,9 @@ export class ParticlePlugin implements Plugin {
   /** 取消登記場景檔存讀規則 */
   private offCodecs: () => void = () => {};
 
+  /** @param options GPU 模擬（預設開） */
+  constructor(private readonly options: ParticlePluginOptions = {}) {}
+
   /** 粒子的控制器（也可以用 world.requireResource(ParticlesKey) 取得） */
   get controller(): ParticleController {
     if (!this._controller) throw new Error('ParticlePlugin 尚未安裝');
@@ -39,7 +51,12 @@ export class ParticlePlugin implements Plugin {
     const render = engine.getPlugin<RenderPlugin>('render')!;
     this.ecs = ecs;
     this.world = ecs.world;
-    const controller = (this._controller = new ParticleController(ecs.world, render.scene));
+    // WebGPU 而且初始化完成：粒子在 GPU 上模擬（發射器建立時決定）
+    const gpu = (): ParticleComputeRenderer | null =>
+      this.options.gpu !== false && render.gpuApi === 'webgpu'
+        ? (render.renderer as unknown as ParticleComputeRenderer)
+        : null;
+    const controller = (this._controller = new ParticleController(ecs.world, render.scene, gpu));
     ecs.world.setResource(ParticlesKey, controller);
     this.offCodecs = registerSceneCodecs(ecs.world, [...particleCodecs, particleFxCodec as never]);
     const fx = (this.fx = new ParticleFxController(ecs.world));

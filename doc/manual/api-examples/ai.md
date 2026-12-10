@@ -28,6 +28,21 @@ follower.destination = { x: 6, y: 0.6, z: 5 };
 engine.start();
 ```
 
+
+## AIPluginOptions
+`new AIPlugin(options)` 的設定。`pathWorker: true`：PathFollower 找路（A*）在 Web Worker 裡算，導航網格很大、很多角色同時找路時主執行緒不用等；路徑晚一兩幀回來。程式自己找路也可以用 `grid.findPathAsync(起點, 終點)`（直接改了 `walkable`、`cost` 陣列後要呼叫 `grid.changed()`）。
+
+```ts
+const options: AIPluginOptions = { pathWorker: true }; // new AIPlugin(options)
+const grid = new NavGrid({ min: { x: -50, z: -50 }, max: { x: 50, z: 50 }, cellSize: 0.25 }); // 400×400 格
+for (let i = -40; i <= 40; i += 8) grid.setArea(i, -45, i + 1, i % 16 === 0 ? 40 : 50, false);
+const t0 = performance.now();
+const sync = grid.findPath({ x: -48, y: 0, z: 0 }, { x: 48, y: 0, z: 0 });
+console.log(`findPath：${(performance.now() - t0).toFixed(1)} 毫秒（這段時間畫面停住），${sync?.length} 個路徑點`);
+const t1 = performance.now();
+const path = await grid.findPathAsync({ x: -48, y: 0, z: 0 }, { x: 48, y: 0, z: 0 });
+console.log(`findPathAsync：${(performance.now() - t1).toFixed(1)} 毫秒（在 Worker 裡算，畫面照常），${path?.length} 個路徑點；設定：`, options);
+```
 ## BehaviorTree
 行為樹：用節點組合出 AI 的決策。這隻守衛看到玩家（紅球）就追、看不到就巡邏。每個實體要有自己的一棵樹，所以用函式建立。
 

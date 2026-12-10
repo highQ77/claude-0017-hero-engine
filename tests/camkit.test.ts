@@ -1639,9 +1639,12 @@ describe('提示', () => {
       const events: string[] = [];
       cam.on('relearn', (e) => events.push(e.reason));
       // 剪影突然佔畫面 80%（開燈）
-      const vision = (impl as unknown as { vision: { process: (...a: unknown[]) => { silArea: number } } }).vision;
-      const process = vision.process.bind(vision);
-      vision.process = (...a: unknown[]) => ({ ...process(...a), silArea: 0.8 });
+      const vision = (impl as unknown as { vision: { take: () => { silArea: number } | null } }).vision;
+      const take = vision.take.bind(vision);
+      vision.take = () => {
+        const v = take();
+        return v && { ...v, silArea: 0.8 };
+      };
       frames(30);
       expect(cam.lighting.changed).toBe(true);
       expect(cam.prompt).toBe(auto ? PROMPTS.lightAuto : PROMPTS.light);
