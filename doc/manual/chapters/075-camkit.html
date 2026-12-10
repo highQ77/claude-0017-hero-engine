@@ -18,6 +18,7 @@ await plugins.install(camkit, { source: 'camera' }); // 預設半身、鏡像
 const cam = world.getResource(CamKitKey)!;
 </script>
 <p>遊戲自己也要做影像處理（例如找輪廓、比對圖片）時，可以另外安裝 opencv 套件（<code>@engine/packages/opencv</code>，見 API 參考），用 <code>world.getResource(OpenCVKey)</code> 取得 opencv.js 的 <code>cv</code>。兩個套件共用同一份 opencv.js，只下載一次；安裝順序不限。CamKit 只用來做體感，它的 API 不需要也不會用到 <code>cv</code>。</p>
+<p>打包時，用了 camkit 的遊戲會帶上 opencv.js 與 MediaPipe 的檔案（合計約 39 MB，MediaPipe 只有用到時玩家才下載）；沒有用 camkit、opencv 套件的遊戲完全不會有這些檔案。見<a href="#/build">打包發佈</a>的「OpenCV 與 MediaPipe 的檔案」。</p>
 <p>沒有攝影機、或開發時不想一直坐到鏡頭前：<code>source: 'sample'</code> 用內建的範例影片（書房、空椅子、坐進來的玩家，33 秒一輪：學背景、坐好、舉左手、舉雙手、左右傾、低頭、張開雙臂、在左右上角揮手、滑動、手停在兩個按鈕上、碰泡泡、拍手三下、離開）。這一章的範例大多用它；點頭、搖頭、上下滑動、方向盤、手指這些新動作在第二支範例影片 <code>source: 'sampleGestures'</code>（40 秒：點頭、搖頭、往前靠、往後仰、往上滑、往下滑、指向左右、方向盤、斜劈、雙手交叉、拉弓、摸頭、摸肩膀、出拳、手形、在按鈕上捏兩下）。範例影片和攝影機一樣預設鏡像（像照鏡子：「舉左手」時畫面左邊的手舉起來）。影片裡的人會去按的虛擬按鈕（左上、右上的「揮手」，停留的「開始」「下一頁」，頭頂兩側的泡泡）會自動加上，<code>&lt;UICamView&gt;</code> 會畫出來，看得到停留的圓弧、揮動的能量條、觸發時閃一下；它們的 id 是 <code>sample:waveLeft</code>、<code>sample:start</code>…，和一般的按鈕一樣有 <code>button</code> 事件。自己放按鈕時安裝加上 <code>sampleButtons: false</code>。</p>
 <script type="text/plain" class="example" data-lang="ts" data-title="範例影片與偵錯畫面" data-height="400">
 import { engineApi, PluginManager } from '@engine/plugins';
