@@ -94,6 +94,11 @@ const FOCUS_TILE = 256;
 /** handFocus：每幾次送出改送一次整個畫面（範圍外的手、身體模型沒看到的手也有機會被找到） */
 const FOCUS_FULL_EVERY = 8;
 /**
+ * handsOnly 加 handFocus：每隻手要看的範圍是幾個臉寬見方（沒有手肘可以推方向，只用手掌的位置；
+ * 比 model 模式大一點：結果晚一格才回來，手揮得快時還在範圍裡）
+ */
+const HANDS_ONLY_FOCUS_FACES = 4.5;
+/**
  * model 模式：身體模型找不到人（手臂遮住臉：它要先看到臉才找得到人），但手部模型這麼多秒內還看得到手：
  * 人還在，不算離開，手的球跟著手部模型
  */
@@ -110,6 +115,8 @@ const SPAN_GLITCH_FRAMES = 5;
 /** 提示文字 */
 export const PROMPTS = {
   starting: '正在開啟攝影機…',
+  /** classic 模式、範例影片第一次載入影像處理程式庫（opencv.js） */
+  loadingCv: '正在載入影像處理程式庫…',
   /** detector: 'model' 第一次下載模型 */
   loadingModel: '正在載入身體偵測模型…',
   /** fingers: true 第一次下載手部模型 */
@@ -141,11 +148,14 @@ export function promptFor(s: {
   countdown?: number;
   /** 光線大變化時會自動重新學背景 */
   autoRelearn?: boolean;
+  /** 正在載入影像處理程式庫（opencv.js） */
+  loadingCv?: boolean;
   /** 正在下載身體偵測模型 */
   loadingModel?: boolean;
   /** 正在下載手部模型 */
   loadingHands?: boolean;
 }): string | null {
+  if (s.loadingCv && s.status === 'starting') return PROMPTS.loadingCv;
   if (s.loadingModel && s.status === 'starting') return PROMPTS.loadingModel;
   if (s.loadingHands && s.status === 'starting') return PROMPTS.loadingHands;
   if (s.lightChanged && s.status !== 'learning' && s.status !== 'idle' && s.status !== 'error')
@@ -197,6 +207,8 @@ export class CamKitImpl implements CamKit {
   /** 身體關鍵點模型（detector: 'model'、不是範例影片時才載入；載入一次之後一直用） */
   private model: PoseModel | null = null;
   private loadingModel = false;
+  /** 正在載入 opencv.js（start 時才載入的那一次） */
+  private loadingCv = false;
   /** 手部模型（fingers: true，或 detector: 'model' 加 handCheck: true；不是範例影片時才載入） */
   private handModel: HandModel | null = null;
   private loadingHands = false;
@@ -476,12 +488,16 @@ export class CamKitImpl implements CamKit {
     try {
       // classic 模式、範例影片要用 opencv.js：第一次用到時才載入
       if (!this.cv && (!this.isModel || this.specClip)) {
+        this.loadingCv = true;
+        this.updatePrompt();
         try {
           this.cv = await this.loadCv!();
         } catch (err) {
           throw new Error(
             `載入影像處理程式庫失敗（${err instanceof Error ? err.message : String(err)}），請檢查網路後重試`,
           );
+        } finally {
+          this.loadingCv = false;
         }
         if (gen !== this.generation) return;
       }
@@ -805,7 +821,7 @@ export class CamKitImpl implements CamKit {
     const rgba = this.frame!.data as Uint8Array;
     // handsOnly：只用手部模型找手（不跑身體模型、不分析這一格）
     if (this._handsOnly && this.handModel && !source.clip) {
-      this.processHandsOnly(rgba, W, H, now);
+      this.processHandsOnly(source, rgba, W, H, now);
       return;
     }
     // 手部模型（手指、確認手）：同一格送去（範例影片用腳本；沒有人時不偵測）。
@@ -840,9 +856,11 @@ export class CamKitImpl implements CamKit {
   }
 
   /**
-   * handsOnly 的一格：拿手部模型上一次的結果（在 Worker 裡算，晚一格）更新左右手，再送這一格（整個畫面，最多兩隻手）
+   * handsOnly 的一格：拿手部模型上一次的結果（在 Worker 裡算，晚一格）更新左右手，再送這一格（最多兩隻手）。
+   * handFocus 時兩隻手都追蹤到就只送每隻手附近（原始解析度切出來、放大：離鏡頭遠的小手、揮動時糊掉的手比較認得出來），
+   * 有一隻手不見時每兩次送一次整個畫面（很快找回來）
    */
-  private processHandsOnly(rgba: Uint8Array, W: number, H: number, now: number): void {
+  private processHandsOnly(source: FrameSource, rgba: Uint8Array, W: number, H: number, now: number): void {
     this._time = now;
     if (this.lastProcess >= 0 && this.engineTime > this.lastProcess) {
       const inst = 1 / (this.engineTime - this.lastProcess);
@@ -863,8 +881,14 @@ export class CamKitImpl implements CamKit {
     const cursor = [this.hands.left, this.hands.right].filter((h) => h.found).sort((a, b) => b.x - a.x)[0];
     this.hand = cursor ? { ...cursor } : { ...this.hand, found: false, active: false };
     this.pxHand = cursor ? { x: cursor.x * W, y: cursor.y * H, active: true, shoulder: null } : null;
-    const model = this.handModel!;
-    if (!model.busy && model.send(rgba, W, H, this.engineTime * 1000)) this.sentTiles = null;
+    // handFocus：下一次手部模型要看的範圍（追蹤到的手，以手掌為中心）
+    if (this.options.handFocus) {
+      const region = (h: { found: boolean; x: number; y: number }) =>
+        h.found ? { x: h.x, y: h.y, size: HANDS_ONLY_FOCUS_FACES * unit } : null;
+      this.focus = { left: region(r.left), right: region(r.right) };
+    }
+    const missing = !r.left.found || !r.right.found;
+    this.sendHands(source, rgba, W, H, missing ? 2 : FOCUS_FULL_EVERY);
   }
 
   /**
@@ -1209,13 +1233,14 @@ export class CamKitImpl implements CamKit {
   /**
    * 手部模型送一格：handFocus 時只送每隻手附近（從原始解析度的畫面切出來、放大），每 FOCUS_FULL_EVERY 次、
    * 或不知道手在哪裡時送整個畫面
+   * @param fullEvery 每幾次送一次整個畫面
    */
-  private sendHands(source: FrameSource, rgba: Uint8Array, W: number, H: number): void {
+  private sendHands(source: FrameSource, rgba: Uint8Array, W: number, H: number, fullEvery = FOCUS_FULL_EVERY): void {
     const model = this.handModel!;
     if (model.busy) return;
     const t = this.engineTime * 1000;
     const regions = [this.focus.left, this.focus.right];
-    const full = this.handSends++ % FOCUS_FULL_EVERY === 0;
+    const full = this.handSends++ % fullEvery === 0;
     if (this.options.handFocus && source.grabTiles && !full && (regions[0] || regions[1])) {
       const S = FOCUS_TILE;
       const buffer = (this.tileBuffer ??= new Uint8Array(S * S * 2 * 4));
@@ -1479,6 +1504,7 @@ export class CamKitImpl implements CamKit {
             lightChanged: this.lightChanged,
             countdown: this.countdown,
             autoRelearn: this.options.autoRelearn !== false,
+            loadingCv: this.loadingCv,
             loadingModel: this.loadingModel,
             loadingHands: this.loadingHands,
           });

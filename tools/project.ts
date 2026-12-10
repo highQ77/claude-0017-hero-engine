@@ -95,6 +95,7 @@ export function defineProject(projectDir: string): UserConfig {
       buildSettingsPlugin(root),
       packedFilesPlugin(),
       skipBundledDracoPlugin(),
+      rawOpenCvPlugin(),
       assetCachePlugin(),
       engineEditorPlugin(),
       docServerPlugin(),
@@ -132,6 +133,43 @@ function skipBundledDracoPlugin(): Plugin {
       if (!/three\/examples\/jsm\/loaders\/DRACOLoader\.js$/.test(id.split('?')[0])) return null;
       const out = code.replace(DRACO_URL, "''");
       return out === code ? null : { code: out, map: null };
+    },
+  };
+}
+
+/**
+ * 開發時 opencv.js 原樣送出（src/packages/opencv/load.ts 用 <script> 載入它，網址來自 ?url）：
+ * 不然 Vite 會把它當成 .js 模組轉換、加上約 15 MB 的內嵌 sourcemap（10 MB 變成 26 MB，載入更慢）。
+ * 有 ETag：沒變時瀏覽器用快取（304）。打包時本來就是原樣複製，不受影響
+ */
+function rawOpenCvPlugin(): Plugin {
+  const SUFFIX = '/node_modules/@techstark/opencv-js/dist/opencv.js';
+  const file = join(ENGINE_ROOT, SUFFIX);
+  return {
+    name: 'raw-opencv',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        const [path, query] = (req.url ?? '').split('?');
+        // 只有原本的檔案（<script> 的 src、Worker 的 fetch）；?url、?import 這些是 Vite 的模組，照常處理
+        if (query || !decodeURIComponent(path).endsWith(SUFFIX)) return next();
+        try {
+          const st = await fs.stat(file);
+          const etag = `W/"${st.size.toString(16)}-${st.mtimeMs.toString(16)}"`;
+          res.setHeader('Content-Type', 'text/javascript');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader('ETag', etag);
+          if (req.headers['if-none-match'] === etag) {
+            res.statusCode = 304;
+            res.end();
+            return;
+          }
+          res.setHeader('Content-Length', st.size);
+          res.end(await fs.readFile(file));
+        } catch {
+          next();
+        }
+      });
     },
   };
 }

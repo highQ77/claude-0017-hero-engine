@@ -464,6 +464,99 @@ describe('CamKit：手部模型只看手附近（handFocus）', () => {
     expect(grabbed.length).toBe(before);
     plugins.uninstall('camkit');
   }, 60_000);
+
+  test('handsOnly：兩隻手都追蹤到時只送手附近；有一隻手不見時每兩次送一次整個畫面', async () => {
+    const clock = fakeScheduler();
+    const ecs = new EcsPlugin();
+    const engine = new Engine({ scheduler: clock.scheduler, pauseOnHidden: false })
+      .use(ecs)
+      .use(new InputPlugin({ getGamepads: () => [] }));
+    const plugins = new PluginManager(engine, { api: { input } });
+    await plugins.install(camkit, { source: 'sample', detector: 'model', processWidth: W, handFocus: true });
+    const cam = ecs.world.getResource(CamKitKey)!;
+    const source = {
+      element: null,
+      isSample: false,
+      size: () => ({ width: W, height: H }),
+      grab: () => true,
+      grabTiles: () => true,
+      stop() {},
+    };
+    // 兩隻手：畫面上的位置（像素）；看得到哪幾隻
+    const at = { left: { x: 120, y: 120 }, right: { x: 360, y: 120 } };
+    let visible: ('left' | 'right')[] = ['left', 'right'];
+    const handAt = (x: number, y: number, label: 'Left' | 'Right', tile?: number): HandDetection => ({
+      label,
+      ...(tile === undefined ? {} : { tile }),
+      landmarks: Array.from({ length: 21 }, (_, i) => ({ x, y: i === 0 ? y + 20 : y, z: 0, v: 1 })),
+    });
+    const sends: (readonly boolean[] | undefined)[] = [];
+    let result: HandDetection[] | null = null;
+    const impl = cam as unknown as {
+      handModel: HandModel;
+      mirror: boolean;
+      lastFaceW: number;
+      focus: Record<'left' | 'right', { x: number; y: number; size: number } | null>;
+      processHandsOnly(source: unknown, rgba: Uint8Array, W: number, H: number, now: number): void;
+    };
+    // 鏡像：玩家的左手在畫面左邊，標籤是 'Right'
+    const label = { left: 'Right', right: 'Left' } as const;
+    impl.handModel = {
+      delegate: 'GPU',
+      inWorker: true,
+      busy: false,
+      send(_rgba, _w, _h, _t, tiles) {
+        sends.push(tiles);
+        if (!tiles) result = visible.map((side) => handAt(at[side].x, at[side].y, label[side]));
+        else {
+          // 分格：格子的中心是範圍的中心（手就在上次的位置）
+          const regions = [impl.focus.left, impl.focus.right];
+          result = [];
+          regions.forEach((r, i) => {
+            const side = i === 0 ? 'left' : 'right';
+            if (r && visible.includes(side)) result!.push(handAt(128, 128, label[side], i));
+          });
+        }
+        return true;
+      },
+      take() {
+        const r = result;
+        result = null;
+        return r;
+      },
+      close() {},
+    };
+    impl.mirror = true;
+    impl.lastFaceW = 40;
+    cam.handsOnly = true;
+    const rgba = new Uint8Array(W * H * 4);
+    let now = 0;
+    const step = (n: number) => {
+      for (let i = 0; i < n; i++) impl.processHandsOnly(source, rgba, W, H, (now += 0.05));
+    };
+
+    // 一開始不知道手在哪裡：整個畫面；兩隻手都追蹤到之後大多只送手附近（每 8 次一次整個畫面）
+    step(24);
+    expect(sends[0]).toBeUndefined();
+    expect(cam.hands.left.found && cam.hands.right.found).toBe(true);
+    const last16 = sends.slice(-16);
+    expect(last16.filter((t) => t === undefined).length).toBe(2);
+    expect(last16.filter((t) => t?.[0] && t[1]).length).toBe(14);
+    // 範圍：手掌的中心、4.5 個臉寬見方
+    expect(impl.focus.left!.size).toBe(4.5 * 40);
+    expect(Math.abs(impl.focus.left!.x - 120)).toBeLessThan(2);
+
+    // 右手不見了：每兩次送一次整個畫面
+    visible = ['left'];
+    step(40);
+    expect(cam.hands.right.found).toBe(false);
+    expect(sends.slice(-16).filter((t) => t === undefined).length).toBe(8);
+    // 右手回來：整個畫面那一次就找到
+    visible = ['left', 'right'];
+    step(6);
+    expect(cam.hands.right.found).toBe(true);
+    plugins.uninstall('camkit');
+  }, 60_000);
 });
 
 // ───────── mediapipe.ts 的 Worker 用戶端 ─────────
