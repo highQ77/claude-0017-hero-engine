@@ -8,7 +8,7 @@ import {
   type TextureOptions,
   type WrapName,
 } from './descriptors';
-import { createGroup, createMesh, createPoints } from './objects';
+import { createEdges, createGroup, createLines, createMesh, createPoints } from './objects';
 import { BufferAttribute, type TypedArray } from 'three';
 export { MeshRenderer, Camera, Light, SceneObject } from './components';
 export type { MeshRendererData, CameraData, CameraKind, LightData, LightKind, SceneObjectData } from './components';
@@ -51,7 +51,7 @@ export type {
   Vec3Like,
   WrapName,
 } from './descriptors';
-export type { MeshOptions, ObjectOptions, PointsOptions } from './objects';
+export type { LineObject, LinesOptions, MeshOptions, ObjectOptions, PointsOptions } from './objects';
 // 常用的 three.js 型別名稱（只當型別用，例如欄位宣告）：遊戲程式不用 import three
 export type {
   BufferGeometry,
@@ -125,6 +125,10 @@ export const create = {
   group: createGroup,
   /** 點雲：create.points([[x, y, z], …], { color: '#fff', size: 0.05 }) */
   points: createPoints,
+  /** 線條：create.lines([[0, 0, 0], [1, 1, 0]], { color: '#f0f' })；mode: 'strip' 連成一條、'loop' 接回起點 */
+  lines: createLines,
+  /** 幾何的邊框線（線框立體）：create.edges({ icosahedron: 1 }, { color: '#0ff', blending: 'additive' }) */
+  edges: createEdges,
   /**
    * 幾何的頂點資料（自訂著色器用）：create.attribute(new Float32Array(n * 2), 2)，
    * 再用 geometry.setAttribute('aWeight', …) 加到幾何上；itemSize 是每個頂點幾個數字

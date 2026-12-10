@@ -396,7 +396,7 @@ console.log('材質類別：', material.type);
 engine.start();
 ```
 
-`create.mesh`、`create.group`、`create.points`：自己組一個模型（不用 import three），交給 `SceneObject` 跟著實體移動。這裡組一棵樹和一片螢火蟲。
+`create.mesh`、`create.group`、`create.points`（還有線條 `create.lines`、線框 `create.edges`，見 `LinesOptions`）：自己組一個模型（不用 import three），交給 `SceneObject` 跟著實體移動。這裡組一棵樹和一片螢火蟲。
 
 ```ts
 spawn.camera(world, { position: [0, 2, 5], target: [0, 1, 0] });
@@ -1134,6 +1134,27 @@ gui.add(mat, 'opacity', 0, 1, 0.05).name('不透明度').onChange(() => (mat.tra
 engine.start();
 ```
 
+
+## LinesOptions
+`create.lines`、`create.edges` 的設定：怎麼連（`segments` 每兩點一段、`strip` 連成一條、`loop` 接回起點）、顏色、不透明度、疊加發亮（霓虹）、頂點會不會動。這裡用 `loop` 畫一圈圈六角形的霓虹隧道，用 `create.edges` 畫線框立體。
+
+```ts
+spawn.camera(world, { position: [0, 0, 6], target: [0, 0, 0] });
+const hexagon = Array.from({ length: 6 }, (_, i) => [Math.cos((i / 6) * Math.PI * 2) * 2, Math.sin((i / 6) * Math.PI * 2) * 2, 0] as [number, number, number]);
+const tunnel = create.group();
+for (let i = 0; i < 8; i++) {
+  const options: LinesOptions = { mode: 'loop', color: i % 2 ? '#38e1ff' : '#ff4fd8', blending: 'additive', opacity: 1 - i / 8, position: [0, 0, -i * 1.5] };
+  tunnel.add(create.lines(hexagon, options));
+}
+const gem = create.edges({ icosahedron: 0.8 }, { color: '#ffd65a', blending: 'additive' });
+tunnel.add(gem);
+world.spawn(Transform, SceneObject.with({ object: tunnel }));
+engine.on('update', (t) => {
+  tunnel.rotation.z = t.elapsed * 0.3;
+  gem.rotation.y = t.elapsed;
+});
+engine.start();
+```
 ## TextureImage
 `create.texture` 除了網址，也可以給畫布、圖片、ImageBitmap、影片。畫布重畫後設定 `needsUpdate = true`。這裡做一個每秒更新的計分板。
 
@@ -1189,6 +1210,23 @@ const pos = p.geometry.getAttribute('position');
 engine.on('update', (t) => {
   for (let i = 0; i < n; i++) pos.setY(i, Math.sin(pos.getX(i) * 2 + t.elapsed * 2) * 0.3 + Math.cos(pos.getZ(i) * 2 + t.elapsed) * 0.3);
   pos.needsUpdate = true;
+});
+engine.start();
+```
+
+## LineObject
+線條的型別（three.js 的 `Line`）：`create.lines`、`create.edges` 建立的就是它。`material.opacity` 可以每幀改（建立時有給 `opacity` 或 `blending: 'additive'` 才會半透明）；`dynamic: true` 建立的線可以直接改頂點位置做動畫。
+
+```ts
+spawn.camera(world, { position: [0, 0, 5], target: [0, 0, 0] });
+const n = 60;
+const wave: LineObject = create.lines(new Array<number>(n * 3).fill(0), { mode: 'strip', color: '#4cc9f0', dynamic: true, opacity: 1 });
+world.spawn(Transform, SceneObject.with({ object: wave }));
+const pos = wave.geometry.getAttribute('position');
+engine.on('update', (t) => {
+  for (let i = 0; i < n; i++) pos.setXYZ(i, (i / (n - 1)) * 4 - 2, Math.sin(i * 0.3 + t.elapsed * 3) * 0.6, 0);
+  pos.needsUpdate = true;
+  wave.material.opacity = 0.6 + Math.sin(t.elapsed * 2) * 0.4;
 });
 engine.start();
 ```

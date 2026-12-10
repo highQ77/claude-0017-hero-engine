@@ -44,6 +44,49 @@ describe('create.mesh／group／points', () => {
     expect((p2.material as THREE.PointsMaterial).size).toBe(0.2);
     expect((p2.material as THREE.PointsMaterial).blending).toBe(THREE.AdditiveBlending);
   });
+
+  test('線條：segments 每兩點一段、strip 連成一條、loop 補上第一點', () => {
+    const pts: [number, number, number][] = [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+    ];
+    const seg = create.lines([0, 0, 0, 1, 2, 3]);
+    expect(seg).toBeInstanceOf(THREE.LineSegments);
+    expect(seg.geometry.getAttribute('position').count).toBe(2);
+    const strip = create.lines(pts, { mode: 'strip', color: '#ff0000', position: [0, 2, 0] });
+    expect(strip).not.toBeInstanceOf(THREE.LineSegments);
+    expect(strip).toBeInstanceOf(THREE.Line);
+    expect(strip.material.color.getHexString()).toBe('ff0000');
+    expect(strip.position.y).toBe(2);
+    const loop = create.lines(pts, { mode: 'loop', colors: [1, 0, 0, 0, 1, 0, 0, 0, 1] });
+    const pos = loop.geometry.getAttribute('position');
+    expect(pos.count).toBe(4);
+    expect([pos.getX(3), pos.getY(3), pos.getZ(3)]).toEqual([0, 0, 0]);
+    expect(loop.geometry.getAttribute('color').count).toBe(4);
+    expect(loop.material.vertexColors).toBe(true);
+  });
+
+  test('線條：additive 半透明、不寫深度；有 opacity 才半透明；dynamic 不被裁掉', () => {
+    const glow = create.lines([0, 0, 0, 1, 0, 0], { blending: 'additive', opacity: 0, dynamic: true });
+    expect(glow.material.blending).toBe(THREE.AdditiveBlending);
+    expect(glow.material.transparent).toBe(true);
+    expect(glow.material.depthWrite).toBe(false);
+    expect(glow.material.opacity).toBe(0);
+    expect(glow.frustumCulled).toBe(false);
+    expect((glow.geometry.getAttribute('position') as THREE.BufferAttribute).usage).toBe(THREE.DynamicDrawUsage);
+    const plain = create.lines([0, 0, 0, 1, 0, 0]);
+    expect(plain.material.transparent).toBe(false);
+    expect(plain.material.depthWrite).toBe(true);
+  });
+
+  test('邊框線：正多面體的稜線（八面體 12 條）', () => {
+    const gem = create.edges({ octahedron: 1 }, { color: '#00ffff', blending: 'additive', scale: 2 });
+    expect(gem).toBeInstanceOf(THREE.LineSegments);
+    expect(gem.geometry.getAttribute('position').count).toBe(24);
+    expect(gem.scale.x).toBe(2);
+    expect(gem.material.blending).toBe(THREE.AdditiveBlending);
+  });
 });
 
 describe('描述的新種類', () => {

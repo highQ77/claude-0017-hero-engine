@@ -135,3 +135,87 @@ export function createPoints(
   });
   return place(new THREE.Points(g, m), options);
 }
+
+/** 線條的設定（create.lines、create.edges） */
+export interface LinesOptions extends ObjectOptions {
+  /**
+   * 怎麼連（create.lines）：'segments'（預設）每兩點畫一段；'strip' 依序連成一條；
+   * 'loop' 依序連起來再接回第一點（WebGPU 沒有 LineLoop，自動補上第一點）
+   */
+  mode?: 'segments' | 'strip' | 'loop';
+  /** 顏色（沒有 colors 時用） */
+  color?: THREE.ColorRepresentation;
+  /** 每個點的顏色 [r, g, b, …]（0~1；create.lines） */
+  colors?: readonly number[];
+  /** 不透明度（有設定時之後也可以改 line.material.opacity） */
+  opacity?: number;
+  /** 重疊方式：'additive' 重疊處變亮（霓虹、光束），不寫深度 */
+  blending?: 'normal' | 'additive';
+  /** 之後每一幀都會改頂點位置（動畫）：告訴 GPU 這份資料常常變 */
+  dynamic?: boolean;
+}
+
+/** create.lines、create.edges 建立的線條（three.js 的 Line；segments 模式是它的子類別 LineSegments） */
+export type LineObject = THREE.Line<THREE.BufferGeometry, THREE.LineBasicMaterial>;
+
+function lineMaterial(o: LinesOptions, vertexColors: boolean): THREE.LineBasicMaterial {
+  const additive = o.blending === 'additive';
+  return new THREE.LineBasicMaterial({
+    color: vertexColors ? 0xffffff : (o.color ?? 0xffffff),
+    vertexColors,
+    transparent: additive || o.opacity !== undefined,
+    opacity: o.opacity ?? 1,
+    blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+    depthWrite: !additive,
+  });
+}
+
+/**
+ * 建立線條：給一串位置（[x, y, z] 的陣列，或攤平的 [x, y, z, x, y, z, …]）。
+ * @param positions 位置：[x, y, z] 的陣列，或攤平的數字
+ * @param options 怎麼連（segments／strip／loop）、顏色、透明度、混合方式、會不會動、名稱、位置
+ * @example
+ * const hexagon = create.lines(Array.from({ length: 6 }, (_, i) => [Math.cos(i), Math.sin(i), 0]), { mode: 'loop', color: '#ff4fd8' });
+ */
+export function createLines(
+  positions: readonly Vec3Like[] | readonly number[],
+  options: LinesOptions = {},
+): LineObject {
+  const flat: number[] = [];
+  if (typeof positions[0] === 'number') flat.push(...(positions as readonly number[]));
+  else for (const p of positions as readonly Vec3Like[]) flat.push(...toVector3(p).toArray());
+  const mode = options.mode ?? 'segments';
+  const colors = options.colors ? [...options.colors] : null;
+  if (mode === 'loop' && flat.length >= 3) {
+    flat.push(flat[0], flat[1], flat[2]);
+    colors?.push(colors[0], colors[1], colors[2]);
+  }
+  const g = new THREE.BufferGeometry();
+  const pos = new THREE.Float32BufferAttribute(flat, 3);
+  if (options.dynamic) pos.setUsage(THREE.DynamicDrawUsage);
+  g.setAttribute('position', pos);
+  if (colors) g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  const m = lineMaterial(options, !!colors);
+  const line = mode === 'segments' ? new THREE.LineSegments(g, m) : new THREE.Line(g, m);
+  if (options.dynamic) line.frustumCulled = false; // 頂點會動：包圍球是舊的，不要被裁掉
+  return place(line, options);
+}
+
+/**
+ * 建立幾何的邊框線（線框立體）：只畫出相鄰面夾角超過 thresholdAngle 度的邊，正多面體就是它的稜線。
+ * @param geometry 幾何或幾何描述（{ icosahedron: 1 }、{ box: 1 }…）
+ * @param options 顏色、透明度、混合方式、名稱、位置（mode、colors、dynamic 不用）
+ * @param thresholdAngle 面的夾角超過幾度才畫邊（預設 1：平面上的三角形分隔線不畫）
+ * @example
+ * const gem = create.edges({ octahedron: 1 }, { color: '#38e1ff', blending: 'additive' });
+ */
+export function createEdges(
+  geometry: GeometryDesc | THREE.BufferGeometry,
+  options: LinesOptions = {},
+  thresholdAngle = 1,
+): LineObject {
+  const source = geometry instanceof THREE.BufferGeometry ? geometry : createGeometry(geometry);
+  const edges = new THREE.EdgesGeometry(source, thresholdAngle);
+  if (!(geometry instanceof THREE.BufferGeometry)) source.dispose();
+  return place(new THREE.LineSegments(edges, lineMaterial(options, false)), options);
+}
