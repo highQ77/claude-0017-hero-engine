@@ -813,4 +813,63 @@ describe('CamKit：handsOnly（只用手部模型找手）', () => {
     expect(poseSends).toBeGreaterThan(0);
     engine.stop();
   }, 60_000);
+  test('體感按鈕：停留（dwell）照手的位置判斷、會觸發；碰（touch）要剪影，handsOnly 時不判斷', async () => {
+    const clock = fakeScheduler();
+    const ecs = new EcsPlugin();
+    const engine = new Engine({ scheduler: clock.scheduler, pauseOnHidden: false })
+      .use(ecs)
+      .use(new InputPlugin({ getGamepads: () => [] }));
+    const plugins = new PluginManager(engine, { api: { input } });
+    await plugins.install(camkit, { source: 'sample', detector: 'model', rate: 30, processWidth: W, handCheck: true });
+    engine.start();
+    const cam = ecs.world.getResource(CamKitKey)!;
+    const frame = () => clock.frame(1000 / 30);
+    for (let i = 0; i < 10; i++) frame();
+
+    // 手一直在 (0.8, 0.4)（手部模型：送出的那一格，下一格拿得到）
+    let handResult: HandDetection[] | null = null;
+    const landmarks = Array.from({ length: 21 }, () => ({ x: W * 0.8, y: H * 0.4, v: 1 }));
+    landmarks[0] = { x: W * 0.8, y: H * 0.4 + 10, v: 1 };
+    const hand: HandModel = {
+      delegate: 'GPU',
+      inWorker: true,
+      busy: false,
+      send() {
+        handResult = [{ landmarks, label: 'Right' }];
+        return true;
+      },
+      take() {
+        const r = handResult;
+        handResult = null;
+        return r;
+      },
+      close() {},
+    };
+    const impl = cam as unknown as { source: unknown; handModel: HandModel };
+    impl.source = {
+      element: null,
+      isSample: false,
+      size: () => ({ width: W, height: H }),
+      grab: () => true,
+      stop() {},
+    };
+    impl.handModel = hand;
+
+    const dwell = cam.addButton({ id: 'dwellHere', x: 0.8, y: 0.4, radius: 0.08, trigger: 'dwell', dwell: 0.3 });
+    const far = cam.addButton({ id: 'dwellFar', x: 0.2, y: 0.4, radius: 0.08, trigger: 'dwell', dwell: 0.3 });
+    const touch = cam.addButton({ id: 'touchHere', x: 0.8, y: 0.4, radius: 0.08, trigger: 'touch' });
+    const pressed: string[] = [];
+    for (const b of [dwell, far, touch]) b.on('press', () => pressed.push(b.id));
+
+    cam.handsOnly = true;
+    for (let i = 0; i < 4; i++) frame();
+    expect(cam.hands.right.found).toBe(true);
+    expect(dwell.hover).toBe(true);
+    expect(dwell.progress).toBeGreaterThan(0);
+    expect(far.hover).toBe(false);
+    for (let i = 0; i < 12; i++) frame();
+    expect(pressed).toEqual(['dwellHere']);
+    expect(touch.progress).toBe(0);
+    engine.stop();
+  }, 60_000);
 });

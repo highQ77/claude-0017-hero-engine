@@ -889,6 +889,8 @@ export class CamKitImpl implements CamKit {
     }
     const missing = !r.left.found || !r.right.found;
     this.sendHands(source, rgba, W, H, missing ? 2 : FOCUS_FULL_EVERY);
+    // 體感按鈕：停留（dwell）照手的位置判斷；其他觸發方式要剪影或手指，這裡沒有算（見 stepButtons）
+    this.stepButtons(now, true, true);
   }
 
   /**
@@ -1405,15 +1407,24 @@ export class CamKitImpl implements CamKit {
     };
   }
 
-  private stepButtons(now: number, measuring: boolean): void {
+  /**
+   * 判斷體感按鈕（每處理一格呼叫一次）
+   * @param measuring 這一格有沒有量（false：學背景中，按鈕不判斷）
+   * @param handsOnly 只用手部模型找手的一格：只有手的位置，沒有剪影、變化像素與手指，
+   *   所以只判斷停留（dwell）；碰（touch）、揮（wave）、捏（pinch）這一格不判斷（和學背景時一樣）
+   */
+  private stepButtons(now: number, measuring: boolean, handsOnly = false): void {
     this.showSampleButtons();
     const vision = this.vision;
     for (const b of this.buttonMap.values()) {
-      const shape = measuring && vision ? b.shape(this.W, this.H) : null;
+      const usable = handsOnly ? b.trigger === 'dwell' : vision !== null;
+      const shape = measuring && usable ? b.shape(this.W, this.H) : null;
       let input = null;
-      if (shape && vision) {
+      if (shape) {
         const m =
-          b.trigger === 'dwell' || b.trigger === 'pinch' ? { overlap: 0, change: 0 } : vision.measure(b.id, shape);
+          b.trigger === 'dwell' || b.trigger === 'pinch' || !vision
+            ? { overlap: 0, change: 0 }
+            : vision.measure(b.id, shape);
         const h = this.hand;
         // 停留：游標、左手、右手，任何一隻舉起來的手在按鈕裡就算（畫面左邊的按鈕也按得到）
         let inside = false;
