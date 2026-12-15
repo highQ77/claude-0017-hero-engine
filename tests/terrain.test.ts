@@ -483,6 +483,32 @@ describe('物理與導航', () => {
     expect(physics.raycast({ x: 0, y: 50, z: 0 }, { x: 0, y: -1, z: 0 }, 100)).toBeNull();
   });
 
+  test('洞：球從洞掉下去、洞外面接得住；heightAt 在洞裡是 NaN；refreshHoles 更新', async () => {
+    const { world, physics, run } = await setup();
+    const data = createTerrainData(FILE, 33);
+    data.heights.data.fill(3);
+    data.holes = new ChannelMap(33, 33, FILE.size[0], FILE.size[1]);
+    // 中間 14 × 8 公尺挖一個洞（每格 3.125 × 1.5625 公尺）
+    for (let y = 0; y < 33; y++)
+      for (let x = 0; x < 33; x++)
+        if (Math.abs(data.holes.xOf(x)) <= 7 && Math.abs(data.holes.zOf(y)) <= 4)
+          data.holes.data[(y * 33 + x) * 4] = 255;
+    const ground = world.spawn(Transform, Terrain.with({ data }));
+    run(0.1);
+    expect(terrain.heightAt(world, ground, 0, 0)).toBeNaN();
+    expect(terrain.heightAt(world, ground, 8, 8)).toBeCloseTo(3);
+    expect(physics.raycast({ x: 0, y: 50, z: 0 }, { x: 0, y: -1, z: 0 }, 100)).toBeNull();
+    expect(physics.raycast({ x: 8, y: 50, z: 8 }, { x: 0, y: -1, z: 0 }, 100)?.point.y).toBeCloseTo(3, 3);
+    const ball = world.spawn(Transform.at(0, 10, 0), RigidBody, Collider.with({ shape: 'sphere', radius: 0.4 }));
+    run(2);
+    expect(world.get(ball, Transform)!.position.y).toBeLessThan(0);
+    // 填回去：碰撞體跟著變
+    data.holes.data.fill(0);
+    world.requireResource(TerrainKey).refreshHoles(ground);
+    run(0.05);
+    expect(physics.raycast({ x: 0, y: 50, z: 0 }, { x: 0, y: -1, z: 0 }, 100)?.point.y).toBeCloseTo(3, 3);
+  });
+
   test('NavGrid.bakeFromHeights：太陡、太低的格子不能走，路徑點貼著地面', () => {
     const hm = new Heightmap(41, 41, 40, 40);
     // x < 0 平地（高 1），0～5 很陡的斜坡（60°），x > 5 高台；z > 15 是水（高 -1）
@@ -642,6 +668,19 @@ describe('植被', () => {
     controller.refreshFoliage(e, rect);
     expect(controller.foliageCounts(e)[1]).toBeLessThan(before);
     expect(controller.foliageCounts(e)[1]).toBeGreaterThan(before - 400);
+    // 擦掉左下角的樹（只改一塊）：碰撞體等植被停下來才更新，而且只重建那一塊
+    const countTrees = () => {
+      physics.flush();
+      return physics.overlapSphere({ x: 0, y: 0, z: 0 }, 1000).length;
+    };
+    const allBefore = countTrees();
+    const r2 = paintChannel(data.foliage, 0, { x: -16, z: 16, radius: 8, strength: -1000, falloff: 0 }, 1, false);
+    controller.refreshFoliage(e, r2);
+    expect(countTrees()).toBe(allBefore);
+    controller.flushColliders(e);
+    const after = countTrees();
+    expect(after).toBeLessThan(allBefore);
+    expect(after).toBe(allBefore - (trees - controller.foliageCounts(e)[0]));
     // 改高度：植被的 y 跟著
     data.heights.data.fill(5);
     controller.refresh(e);

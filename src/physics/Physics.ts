@@ -628,6 +628,33 @@ export class Physics {
       case 'heightfield': {
         const hf = d.heightfield ?? this.ecs.getResource(HeightfieldKey)?.heightfieldOf(e) ?? null;
         if (!hf || hf.cols < 2 || hf.rows < 2) return null;
+        // 有洞：Rapier 的高度場不能挖洞，改用三角形網格（洞的格子不放三角形；對角線和地形一樣）
+        if (hf.holes) {
+          const { cols, rows } = hf;
+          const cx = hf.sizeX / (cols - 1);
+          const cz = hf.sizeZ / (rows - 1);
+          const vertices = new Float32Array(cols * rows * 3);
+          for (let r = 0; r < rows; r++)
+            for (let c = 0; c < cols; c++) {
+              const i = (r * cols + c) * 3;
+              vertices[i] = (-hf.sizeX / 2 + c * cx) * sx;
+              vertices[i + 1] = hf.data[r * cols + c] * sy;
+              vertices[i + 2] = (-hf.sizeZ / 2 + r * cz) * sz;
+            }
+          const tris: number[] = [];
+          for (let r = 0; r < rows - 1; r++)
+            for (let c = 0; c < cols - 1; c++) {
+              const k = (r * (cols - 1) + c) * 2;
+              const a = r * cols + c;
+              const b = a + 1;
+              const cc = a + cols;
+              const dd = cc + 1;
+              // 朝上（逆時針，從上往下看）；每個三角形各自判斷是不是洞
+              if (!hf.holes[k]) tris.push(a, cc, dd);
+              if (!hf.holes[k + 1]) tris.push(a, dd, b);
+            }
+          return { kind: 'trimesh', vertices, indices: new Uint32Array(tris) };
+        }
         // Rapier：矩陣是行優先（column-major），列是 z、欄是 x，範圍是以原點為中心的 scale.x × scale.z
         const { cols, rows } = hf;
         const heights = new Float32Array(cols * rows);

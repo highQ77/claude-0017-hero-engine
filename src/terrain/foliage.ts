@@ -135,21 +135,170 @@ export function foliagePartsFromModel(root: THREE.Object3D): FoliagePart[] {
 }
 
 /**
- * 一個區塊的 InstancedMesh（每個零件一個）
+ * 一個區塊的一種零件：一般的 Mesh ＋ InstancedBufferGeometry，每一棵的矩陣是幾何的 instance 屬性（iMat0～3），
+ * 材質自己乘上矩陣（instancedFoliageMaterial）。
+ * 不用 THREE.InstancedMesh 的原因：three 的 WebGPU 繪製器每個 InstancedMesh 都要重新編譯一次著色器（快取的 key 含物件的 uuid），
+ * 畫植被畫到新的區塊時會卡一下；這樣同一種植被的所有區塊共用一份著色器。
+ * 和 InstancedMesh 一樣有 count、instanceMatrix（.array、.needsUpdate）、getMatrixAt、computeBoundingSphere
+ */
+export class FoliageMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.Material> {
+  /** 每一棵的矩陣（16 個數字一棵，和 InstancedMesh.instanceMatrix 一樣是 column-major） */
+  readonly instanceMatrix: THREE.InstancedInterleavedBuffer;
+  /** 基本形狀的外接球（算整塊的外框用） */
+  private readonly baseSphere: THREE.Sphere;
+
+  /**
+   * @param part 零件（材質要是 NodeMaterial）
+   * @param capacity 最多幾棵
+   */
+  constructor(part: FoliagePart, capacity: number) {
+    const g = new THREE.InstancedBufferGeometry();
+    g.index = part.geometry.index;
+    for (const [name, attr] of Object.entries(part.geometry.attributes)) g.setAttribute(name, attr);
+    const buf = new THREE.InstancedInterleavedBuffer(new Float32Array(Math.max(1, capacity) * 16), 16, 1);
+    buf.setUsage(THREE.DynamicDrawUsage);
+    for (let k = 0; k < 4; k++) g.setAttribute(`iMat${k}`, new THREE.InterleavedBufferAttribute(buf, 4, k * 4));
+    g.instanceCount = 0;
+    super(g, instancedFoliageMaterial(part.material as THREE.Material));
+    this.instanceMatrix = buf;
+    part.geometry.computeBoundingSphere();
+    this.baseSphere = part.geometry.boundingSphere?.clone() ?? new THREE.Sphere();
+  }
+
+  /** 現在畫幾棵（不能用 count：Mesh.count 大於 1 時 three 又會每個物件編譯一次著色器） */
+  get instances(): number {
+    return this.geometry.instanceCount;
+  }
+  set instances(n: number) {
+    this.geometry.instanceCount = n;
+  }
+
+  /** 第 i 棵的矩陣 */
+  getMatrixAt(i: number, out: THREE.Matrix4): THREE.Matrix4 {
+    return out.fromArray(this.instanceMatrix.array as Float32Array, i * 16);
+  }
+
+  /** 外框（視錐剔除用）：所有的棵 */
+  computeBoundingSphere(): void {
+    const box = new THREE.Box3();
+    const m = new THREE.Matrix4();
+    const s = new THREE.Sphere();
+    for (let i = 0; i < this.instances; i++) {
+      this.getMatrixAt(i, m);
+      s.copy(this.baseSphere).applyMatrix4(m);
+      box.expandByPoint(s.center.clone().addScalar(s.radius));
+      box.expandByPoint(s.center.clone().addScalar(-s.radius));
+    }
+    const sphere = this.geometry.boundingSphere ?? new THREE.Sphere();
+    if (box.isEmpty()) sphere.set(new THREE.Vector3(), 0);
+    else box.getBoundingSphere(sphere);
+    this.geometry.boundingSphere = sphere;
+  }
+
+  /** 射線：每一棵各自打（和 InstancedMesh 一樣） */
+  raycast(raycaster: THREE.Raycaster, hits: THREE.Intersection[]): void {
+    const mesh = foliageRaycastMesh;
+    mesh.geometry = this.geometry as unknown as THREE.BufferGeometry;
+    mesh.material = this.material;
+    const m = new THREE.Matrix4();
+    const found: THREE.Intersection[] = [];
+    for (let i = 0; i < this.instances; i++) {
+      mesh.matrixWorld.multiplyMatrices(this.matrixWorld, this.getMatrixAt(i, m));
+      found.length = 0;
+      THREE.Mesh.prototype.raycast.call(mesh, raycaster, found);
+      for (const h of found) hits.push({ ...h, instanceId: i, object: this });
+    }
+  }
+
+  /** 釋放（只有這一塊的矩陣；零件的幾何、材質是共用的，先拿掉才不會被一起釋放） */
+  dispose(): void {
+    const g = this.geometry;
+    for (const name of Object.keys(g.attributes)) if (!name.startsWith('iMat')) g.deleteAttribute(name);
+    g.index = null;
+    g.dispose();
+  }
+}
+
+/** 射線用的暫存網格 */
+const foliageRaycastMesh = new THREE.Mesh();
+
+/** 零件的材質 → 乘上每一棵矩陣的材質（同一個材質只做一次，所有區塊共用） */
+const instancedMaterials = new WeakMap<THREE.Material, THREE.Material>();
+
+/**
+ * 零件的材質換成「自己乘上每一棵的矩陣」的版本（FoliageMesh 用）：位置（原本的 positionNode，例如風吹，先在零件的座標算）
+ * 乘上矩陣；不是平面著色的話法線也跟著轉。陰影也一樣（繪製器會沿用 positionNode）
+ * @param base 零件的材質（NodeMaterial）
+ */
+export function instancedFoliageMaterial(base: THREE.Material): THREE.Material {
+  let m = instancedMaterials.get(base);
+  if (m) return m;
+  const { attribute, mat4, vec4, positionLocal, normalLocal, transformNormalToView, mat3 } = tsl;
+  const node = base as THREE.Material & {
+    positionNode: unknown;
+    normalNode: unknown;
+    flatShading?: boolean;
+    clone(): THREE.Material;
+  };
+  const im = mat4(
+    attribute('iMat0', 'vec4'),
+    attribute('iMat1', 'vec4'),
+    attribute('iMat2', 'vec4'),
+    attribute('iMat3', 'vec4'),
+  );
+  const local = (node.positionNode ?? positionLocal) as ReturnType<typeof vec4>;
+  // NodeMaterial.clone 只複製 Material 本身的設定（map 之類的會不見）：其他的一個一個抄過去
+  const out = node.clone() as THREE.Material & { positionNode: unknown; normalNode: unknown };
+  const skip = new Set(['uuid', 'id', 'version', '_listeners']);
+  for (const [k, v] of Object.entries(node)) if (!skip.has(k)) (out as unknown as Record<string, unknown>)[k] = v;
+  out.positionNode = im.mul(vec4(local.xyz, 1)).xyz;
+  if (!node.flatShading && !node.normalNode)
+    out.normalNode = transformNormalToView(mat3(im).mul(normalLocal).normalize()).normalize();
+  m = out;
+  instancedMaterials.set(base, m);
+  return m;
+}
+
+/** 一個區塊的網格（每個零件一個）：FoliageMesh，或模型的材質不是 NodeMaterial 時的 InstancedMesh */
+export type FoliageChunkMesh = FoliageMesh | THREE.InstancedMesh;
+
+/**
+ * 區塊的網格現在畫幾棵
+ * @param m createFoliageMeshes 建立的
+ */
+export function foliageMeshCount(m: FoliageChunkMesh): number {
+  return m instanceof FoliageMesh ? m.instances : m.count;
+}
+
+function setCount(m: FoliageChunkMesh, n: number): void {
+  if (m instanceof FoliageMesh) m.instances = n;
+  else m.count = n;
+}
+
+/**
+ * 一個區塊的網格（每個零件一個）
  * @param parts 零件
  * @param matrices 每一棵的矩陣（16 個數字一棵）
  * @param castShadow 投射陰影
+ * @param capacity 最多可以放幾棵（預設剛好；之後要用 updateFoliageMeshes 改棵數時多留一點）
  */
 export function createFoliageMeshes(
   parts: FoliagePart[],
   matrices: Float32Array,
   castShadow: boolean,
-): THREE.InstancedMesh[] {
+  capacity = matrices.length / 16,
+): FoliageChunkMesh[] {
   const count = matrices.length / 16;
   if (count === 0) return [];
   return parts.map((p) => {
-    const mesh = new THREE.InstancedMesh(p.geometry, p.material, count);
-    mesh.instanceMatrix.array.set(matrices);
+    const cap = Math.max(count, capacity);
+    // 內建形狀、假植被的材質是 NodeMaterial：所有區塊共用一份著色器
+    const node = (p.material as { isNodeMaterial?: boolean }).isNodeMaterial === true;
+    const mesh: FoliageChunkMesh = node
+      ? new FoliageMesh(p, cap)
+      : new THREE.InstancedMesh(p.geometry, p.material, cap);
+    setCount(mesh, count);
+    (mesh.instanceMatrix.array as Float32Array).set(matrices);
     mesh.instanceMatrix.needsUpdate = true;
     mesh.castShadow = castShadow;
     mesh.receiveShadow = true;
@@ -157,4 +306,22 @@ export function createFoliageMeshes(
     mesh.name = 'foliage';
     return mesh;
   });
+}
+
+/**
+ * 換掉區塊裡每一棵的矩陣，沿用原本的 InstancedMesh（不用重新編譯著色器，畫植被時才不會卡）。
+ * 放不下（棵數超過容量）時回傳 false，要重新建立
+ * @param meshes createFoliageMeshes 建立的
+ * @param matrices 每一棵的矩陣（16 個數字一棵）
+ */
+export function updateFoliageMeshes(meshes: readonly FoliageChunkMesh[], matrices: Float32Array): boolean {
+  const count = matrices.length / 16;
+  if (count === 0 || meshes.some((m) => m.instanceMatrix.array.length < matrices.length)) return false;
+  for (const m of meshes) {
+    (m.instanceMatrix.array as Float32Array).set(matrices);
+    m.instanceMatrix.needsUpdate = true;
+    setCount(m, count);
+    m.computeBoundingSphere();
+  }
+  return true;
 }

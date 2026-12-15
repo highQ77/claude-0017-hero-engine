@@ -9,13 +9,13 @@
  * 大的陣列都用轉移（transfer）。
  */
 import { ChannelMap } from './brushes';
-import { scatterFoliage } from './foliageScatter';
+import { type FoliageContext, scatterFoliage } from './foliageScatter';
 import { Heightmap } from './heightmap';
 import { terrainMeshArrays, type TerrainMeshArrays } from './meshArrays';
 import { decodePng } from './png';
 import { type SurfacePixelsKind, surfacePixels } from './surfaces';
 import { channelMapFromPng, heightmapFromPng } from './terrainData';
-import type { TerrainFile, TerrainFoliageDef } from './terrainFile';
+import type { TerrainFile, TerrainFoliageDef, TerrainPathDef } from './terrainFile';
 
 /** 高度圖（可以傳送的樣子） */
 export interface HeightsMsg {
@@ -58,6 +58,11 @@ export type TerrainRequest =
       types: { def: TerrainFoliageDef; channel: number }[];
       /** 區塊的大小（公尺） */
       chunk: number;
+      /** 植被規則用的：貼圖混合（跟著貼圖層時）、路與河、所有的植被種類 */
+      splat?: ChannelsMsg | null;
+      splat2?: ChannelsMsg | null;
+      paths?: TerrainPathDef[] | null;
+      foliage?: TerrainFoliageDef[] | null;
     }
   | { type: 'surface'; id: number; kind: SurfacePixelsKind; seed: number; size: number };
 
@@ -98,6 +103,7 @@ function scatterAll(
   def: TerrainFoliageDef,
   channel: number,
   chunk: number,
+  context: FoliageContext,
 ): [string, Float32Array][] {
   const hx = heights.sizeX / 2;
   const hz = heights.sizeZ / 2;
@@ -110,7 +116,7 @@ function scatterAll(
       const z0 = -hz + cj * chunk;
       const x1 = ci === cols - 1 ? hx + 1e-6 : x0 + chunk;
       const z1 = cj === rows - 1 ? hz + 1e-6 : z0 + chunk;
-      out.push([`${ci},${cj}`, scatterFoliage(def, channel, heights, density, { x0, z0, x1, z1 })]);
+      out.push([`${ci},${cj}`, scatterFoliage(def, channel, heights, density, { x0, z0, x1, z1 }, undefined, context)]);
     }
   return out;
 }
@@ -166,9 +172,17 @@ scope.addEventListener('message', async (e) => {
       const map = (d: ChannelsMsg | null) => d && new ChannelMap(d.width, d.height, d.sizeX, d.sizeZ, d.data);
       const density = map(msg.density);
       const density2 = map(msg.density2);
+      const context: FoliageContext = {
+        splat: map(msg.splat ?? null),
+        splat2: map(msg.splat2 ?? null),
+        paths: msg.paths ?? null,
+        foliage: msg.foliage ?? null,
+        density,
+        density2,
+      };
       const types = msg.types.map((t) => {
         const m = t.channel < 4 ? density : density2;
-        return m ? scatterAll(heights, m, t.def, t.channel % 4, msg.chunk) : [];
+        return m ? scatterAll(heights, m, t.def, t.channel % 4, msg.chunk, context) : [];
       });
       const transfer = types.flatMap((list) => list.map(([, m]) => m.buffer));
       scope.postMessage({ type: 'foliage', id: msg.id, types }, transfer);

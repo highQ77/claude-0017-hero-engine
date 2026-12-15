@@ -87,8 +87,9 @@ engine.start();
 </ul>
 
 <h2>植被</h2>
-<p>每塊地形最多 4 種植被（樹、草、石頭…），在地形編輯器畫上密度。位置由密度圖與種子決定（同一張圖、同一個種子結果一樣），坡度、高度範圍以外不長。內建低多邊形的 <code>tree</code>、<code>pine</code>、<code>bush</code>、<code>grass</code>、<code>rock</code>，也可以用專案的 glb 模型。植被用 instancing 畫，地形切成 32 公尺的區塊：看不到的區塊不畫，設了「顯示距離」的（草）遠處的區塊隱藏。勾「碰撞」的種類在有物理時每一棵都有固定的碰撞體（樹幹、石頭）。</p>
+<p>每塊地形最多 4 種植被（樹、草、石頭…），在地形編輯器畫上密度。位置由密度圖與種子決定（同一張圖、同一個種子結果一樣），坡度、高度範圍以外不長。內建低多邊形的 <code>tree</code>、<code>pine</code>、<code>bush</code>、<code>grass</code>、<code>rock</code>，也可以用專案的 glb 模型。植被用 instancing 畫，地形切成 32 公尺的區塊：看不到的區塊不畫，設了「顯示距離」的（草）遠處的區塊隱藏。勾「碰撞」的種類在有物理時每一棵都有固定的碰撞體（樹幹、石頭）；遊戲裡重畫植被時只重建改到的 32 公尺區塊的碰撞體，而且等停止改變 0.25 秒後才做（要馬上更新就呼叫 <code>controller.flushColliders(地形)</code>）。</p>
 <p>遊戲想知道樹在哪裡（撿樹枝、砍樹）時用 <code>scatterFoliage</code>：回傳每一棵的矩陣（地形的區域座標），和畫面上的位置一樣。</p>
+<p>植被的<b>規則</b>（<code>rules</code>）：<code>layer</code> 跟著一層貼圖長（權重是機率）、<code>avoidPaths</code> 離路與河幾公尺內不長、<code>near</code> 只長在另一種植被附近；<code>placed</code> 是一棵一棵擺放的（<code>[x, z, 轉向, 大小]</code>）。<code>impostor</code>（公尺）以外的植被換成兩片交叉的圖（第一次用到時用繪製器把模型畫成圖），遠處的樹林很便宜。</p>
 
 <h2>用程式產生、修改地形</h2>
 <p>不用檔案也可以：<code>createTerrainData(file, 解析度)</code> 建立平地，<code>fillNoise</code> 產生起伏，<code>terrain.autoPaint</code> 依高度、坡度上色，再給 <code>Terrain.with({ data })</code>。遊戲中也可以改高度（爆炸的坑、挖地）：用 <code>applyHeightBrush</code>（升高、降低、平滑、整平、雜訊）改 <code>data.heights</code>，再呼叫 <code>terrainPlugin.controller.refresh(地形, 改到的範圍)</code>；改了植被密度呼叫 <code>refreshFoliage</code>。這些都是地形編輯器用的同一份程式，詳細用法見 API 參考的 terrain 模組。</p>
@@ -100,8 +101,18 @@ engine.start();
 
 <p>植被的內建形狀是程式產生的（<code>shape</code>：<code>tree</code> 闊葉樹、<code>pine</code> 松樹、<code>bush</code> 灌木、<code>grass</code> 草、<code>flower</code> 花叢、<code>rock</code> 石頭、<code>mushroom</code> 蘑菇、<code>stump</code> 樹樁、<code>log</code> 倒木、<code>crystal</code> 水晶），<code>params</code> 調參數、<code>shapeSeed</code> 換樣子（地形編輯器的物件庫可以預覽）；最多 8 種植被（第 5～8 種的密度在 <code>名稱.foliage2.png</code>）。程式裡也可以直接產生：<code>generateFoliageShape('pine', { height: 8 }, 3)</code> 傳回幾何。</p>
 
+<h2>路、河、洞</h2>
+<p>地形檔案的 <code>paths</code> 是路與河的曲線（地形編輯器的「路與河」）：<code>applyPath</code> 把它畫進高度與貼圖（路壓平、河挖出往下游的河道，清掉上面的植被），河的流動水面由 TerrainPlugin 自動建立（<code>createRiverMesh</code>）。</p>
+<p><code>holes: true</code> 時有 <code>名稱.holes.png</code>：洞的地方不畫地面、<code>heightAt</code> 是 NaN、點選穿過去；有物理時碰撞體改成三角形網格，洞的地方沒有碰撞，東西會掉下去（洞穴入口接上自己的模型）。洞的邊照每個三角形切（斜的邊不是鋸齒），邊緣顏色漸暗。程式裡改了 <code>data.holes</code> 之後呼叫 <code>controller.refreshHoles(地形)</code>。</p>
+
+<h2>很大的地圖</h2>
+<p>地形編輯器的「切成區塊」把一塊地形切成 N×N 塊（相鄰的區塊共用邊上的格點，接縫的高度一樣），存成一般的地形檔案與區塊清單 <code>名稱.tiles.json</code>。遊戲裡：</p>
+<pre><code>world.spawn(Transform, TerrainStreamer.with({ src: 'terrain/world.tiles.json', loadDistance: 300, unloadDistance: 450 }));</code></pre>
+<p>攝影機附近（區塊的邊在 <code>loadDistance</code> 以內）的區塊才載入，每一塊是一個有 <code>Terrain</code> 的實體；超過 <code>unloadDistance</code> 就卸載。<code>terrain.groundAt</code>、<code>StickToTerrain</code>、物理都照常用。河的水面也切進每一塊（只畫區塊裡的那一段，水面高度照整條河算，接縫對得上）。每一塊記下相鄰區塊邊上的一排高度（<code>TerrainEdges</code>），邊上的法線用兩邊的高度算，接縫的光線一樣。切開的區塊可以用 <code>mergeTerrainTiles</code> 合回一整塊（地形編輯器開大地圖就是這樣）。</p>
+<p>真實的地形：<code>decodeHgt</code> 讀 SRTM 的 .hgt、<code>decodeTerrarium</code> 讀 Terrarium 編碼的高程 PNG，<code>elevationToHeightmap</code> 重新取樣成地形的高度圖。</p>
+
 <h2>水面</h2>
-<p>地形檔案加上 <code>water</code>（地形編輯器的「水面」）：水位以下的地方有水（湖、海）。顏色依水深（水位減地面的高度）從淺水（<code>color</code>）漸變到深水（<code>deepColor</code>，超過 <code>depth</code> 公尺），越深越不透明（<code>opacity</code>），岸邊有一圈白色的浪，表面有隨時間移動的波紋（<code>waves</code> 0～1）。水深直接從地形的高度算，用筆刷改了地面水深跟著變。點選（<code>render.pick</code>）穿過水面打到地面；水面在 <code>controller.viewOf(地形).water</code>。尋路時不想走進水裡：<code>grid.bakeFromHeights(…, { minHeight: 水位 })</code>。</p>
+<p>地形檔案加上 <code>water</code>（地形編輯器的「水面」）：水位以下的地方有水（湖、海）。顏色依水深（水位減地面的高度）從淺水（<code>color</code>）漸變到深水（<code>deepColor</code>，超過 <code>depth</code> 公尺），越深越不透明（<code>opacity</code>），岸邊有一圈白色的浪，表面有隨時間移動的波紋（<code>waves</code> 0～1）。水深直接從地形的高度算，用筆刷改了地面水深跟著變。<code>swell</code>（公尺）讓水面真的起伏（海浪，淺水的地方變小）；<code>reflection</code>、<code>sky</code> 斜著看時反射天空的顏色；攝影機在水面下時畫面有水的顏色與霧氣（<code>underwater: false</code> 關掉）。點選（<code>render.pick</code>）穿過水面打到地面；水面在 <code>controller.viewOf(地形).water</code>。尋路時不想走進水裡：<code>grid.bakeFromHeights(…, { minHeight: 水位 })</code>。</p>
 
 <h2>檔案</h2>
 <ul>
@@ -109,5 +120,8 @@ engine.start();
   <li><code>名稱.height.png</code>：16 位元灰階的高度圖（0 和 65535 對應 JSON 裡的高度範圍）。World Machine、Gaea 這類軟體匯出的高度圖（PNG 或 r16）可以在地形編輯器匯入；程式裡讀 r16 用 <code>decodeR16</code>。</li>
   <li><code>名稱.splat.png</code>：貼圖混合，RGBA 各是一層的比例（只有一層貼圖時沒有這個檔）。</li>
   <li><code>名稱.foliage.png</code>：植被密度，RGBA 各是一種植被（沒有植被時沒有這個檔）。</li>
+  <li><code>名稱.holes.png</code>：洞（有洞時才有）。</li>
+  <li><code>名稱.layers.bin</code>：地形編輯器的高度圖層（只有編輯器用，遊戲不讀）。</li>
+  <li><code>名稱.tiles.json</code>：很大的地圖的區塊清單（「切成區塊」產生）。</li>
 </ul>
 <p>這些檔案都在 <code>public/</code> 裡，會照常發佈；遊戲執行時才建立網格與材質，不需要另外的工具。</p>

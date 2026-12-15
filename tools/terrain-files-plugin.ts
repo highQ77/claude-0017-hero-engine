@@ -8,6 +8,10 @@
  *   PUT    /__terrain/files/<名稱>           內容是 JSON：{ file: 地形檔案, height: base64, splat?: base64, foliage?: base64 }
  *                                             （一次存全部，PNG 檢查開頭；不需要的圖刪掉）
  *   DELETE /__terrain/files/<名稱>           連同旁邊的圖一起刪
+ *   GET    /__terrain/tiles                 → [{ name, size, mtime }]（*.tiles.json）
+ *   PUT    /__terrain/tiles/<名稱>           區塊清單（<名稱>.tiles.json，格式見 src/terrain/tiles.ts）
+ *   PUT    /__terrain/layers/<名稱>          編輯器的高度圖層：{ data: base64 }（<名稱>.layers.bin；遊戲不用）
+ *   DELETE /__terrain/layers/<名稱>
  *   讀取用一般的網址（/terrain/<名稱>.terrain.json、.height.png…），和遊戲一樣
  *
  * 檔案改了（存檔或手動修改）會送出 Vite 的自訂事件 hero:file-changed { path: 'terrain/island.terrain.json' }，
@@ -17,14 +21,17 @@ import { promises as fs } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import type { Plugin } from 'vite';
 import { parseTerrainFile, stringifyTerrainFile } from '../src/terrain/terrainFile';
+import { parseTerrainTiles, stringifyTerrainTiles } from '../src/terrain/tilesFile';
 import { httpError, listFiles, readBody, sendError, sendJson } from './dev-http';
 
 /** 一次存檔最大 64MB（4097×4097 的 16 位元高度圖大約 32MB，base64 再大三分之一） */
 const MAX_SIZE = 64 * 1024 * 1024;
 const NAME = /^[A-Za-z0-9_-]+$/;
 const FILE = /^[A-Za-z0-9_-]+\.terrain\.json$/;
-const WATCHED = /^[A-Za-z0-9_-]+\.(terrain\.json|height\.png|splat\.png|splat2\.png|foliage\.png|foliage2\.png)$/;
-const IMAGES = ['height', 'splat', 'splat2', 'foliage', 'foliage2'] as const;
+const TILES = /^[A-Za-z0-9_-]+\.tiles\.json$/;
+const WATCHED =
+  /^[A-Za-z0-9_-]+\.(terrain\.json|height\.png|splat\.png|splat2\.png|foliage\.png|foliage2\.png|holes\.png)$/;
+const IMAGES = ['height', 'splat', 'splat2', 'foliage', 'foliage2', 'holes'] as const;
 
 export function terrainFilesPlugin(): Plugin {
   let dir = '';
@@ -55,6 +62,32 @@ export function terrainFilesPlugin(): Plugin {
         try {
           const path = new URL(req.url ?? '/', 'http://x').pathname;
           if (req.method === 'GET' && path === '/files') return sendJson(res, 200, await list());
+          if (req.method === 'GET' && path === '/tiles') return sendJson(res, 200, await listFiles(dir, TILES));
+          const tm = /^\/(tiles|layers)\/([A-Za-z0-9_-]+)$/.exec(path);
+          if (tm) {
+            const target = join(dir, `${tm[2]}.${tm[1] === 'tiles' ? 'tiles.json' : 'layers.bin'}`);
+            if (req.method === 'DELETE') {
+              await fs.rm(target, { force: true });
+              return sendJson(res, 200, { ok: true });
+            }
+            if (req.method !== 'PUT') throw httpError(405, '只能 PUT、DELETE');
+            const raw = await readBody(req, MAX_SIZE * 2);
+            await fs.mkdir(dir, { recursive: true });
+            if (tm[1] === 'tiles') {
+              let text: string;
+              try {
+                text = stringifyTerrainTiles(parseTerrainTiles(raw));
+              } catch (error) {
+                throw httpError(400, `不是正確的區塊清單：${(error as Error).message}`);
+              }
+              await fs.writeFile(target, text, 'utf8');
+            } else {
+              const body = JSON.parse(raw) as { data?: unknown };
+              if (typeof body.data !== 'string') throw httpError(400, 'data 要是 base64');
+              await fs.writeFile(target, Buffer.from(body.data, 'base64'));
+            }
+            return sendJson(res, 200, { ok: true });
+          }
           const m = /^\/files\/([^/]+)$/.exec(path);
           if (m) {
             const base = baseOf(decodeURIComponent(m[1]));
@@ -66,6 +99,7 @@ export function terrainFilesPlugin(): Plugin {
                 splat2?: unknown;
                 foliage?: unknown;
                 foliage2?: unknown;
+                holes?: unknown;
               };
               let text: string;
               try {
@@ -98,6 +132,7 @@ export function terrainFilesPlugin(): Plugin {
             if (req.method === 'DELETE') {
               await fs.unlink(`${base}.terrain.json`);
               for (const kind of IMAGES) await fs.rm(`${base}.${kind}.png`, { force: true });
+              await fs.rm(`${base}.layers.bin`, { force: true });
               return sendJson(res, 200, { ok: true, files: await list() });
             }
           }

@@ -11,8 +11,32 @@ export type { StickToTerrainData, TerrainComponentData, TerrainStatus, TerrainVi
 export { TerrainPlugin, TerrainKey, TERRAIN_PRIORITY } from './TerrainPlugin';
 export { Heightmap } from './heightmap';
 export type { GridRect } from './heightmap';
-export { ChannelMap, applyHeightBrush, paintChannel, paintLayer, fillNoise } from './brushes';
-export type { TerrainBrush, HeightTool, HeightToolOptions, FillNoiseOptions } from './brushes';
+export {
+  ChannelMap,
+  applyHeightBrush,
+  applyRamp,
+  brushWeightAt,
+  paintChannel,
+  paintLayer,
+  fillNoise,
+  hydraulicErosion,
+  terrace,
+  thermalErosion,
+} from './brushes';
+export type {
+  BrushStamp,
+  TerrainBrush,
+  HeightTool,
+  HeightToolOptions,
+  FillNoiseOptions,
+  HydraulicErosionOptions,
+  RampPoint,
+  ThermalErosionOptions,
+} from './brushes';
+export { BRUSH_SHAPES, BRUSH_SHAPE_KINDS, brushMask, brushShape, stampFromImage } from './brushShapes';
+export type { BrushMaskOptions, BrushShapeKind } from './brushShapes';
+export { applyPath, createRiverMesh, samplePath } from './paths';
+export type { PathSample } from './paths';
 export { parseTerrainFile, stringifyTerrainFile } from './terrainFile';
 export type {
   TerrainFile,
@@ -20,6 +44,9 @@ export type {
   TerrainAutoPaintRule,
   TerrainFoliageDef,
   TerrainFoliageShape,
+  TerrainPathDef,
+  TerrainEdges,
+  TerrainWaterDef,
 } from './terrainFile';
 export { scatterFoliage } from './foliage';
 export { generateFoliageShape } from './foliageShapes';
@@ -29,6 +56,21 @@ export type { LoadTerrainOptions } from './terrainData';
 export type { TerrainData } from './terrainData';
 export { encodePng, decodePng } from './png';
 export type { PngImage } from './png';
+export { holeCells, isHole } from './terrainData';
+export { decodeHgt, decodeTerrarium, elevationToHeightmap, looksLikeTerrarium } from './elevation';
+export type { ElevationGrid } from './elevation';
+export {
+  TerrainStreamer,
+  parseTerrainTiles,
+  planTiles,
+  splitTerrainData,
+  mergeTerrainTiles,
+  streamTerrain,
+  stringifyTerrainTiles,
+} from './tiles';
+export type { TerrainStreamerData, TerrainTileDef, TerrainTilePiece, TerrainTiles } from './tiles';
+export { createFoliageImpostor, foliageLod } from './foliageImpostor';
+export type { FoliageImpostor } from './foliageImpostor';
 
 // ───────── 小工具函式（依用途分類）─────────
 

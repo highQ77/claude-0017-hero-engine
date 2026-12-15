@@ -41,6 +41,11 @@ export interface HeightfieldShape {
   readonly sizeZ: number;
   /** 高度（公尺） */
   readonly data: Float32Array;
+  /**
+   * 洞：每個三角形 1 是洞（每一格兩個：第 row 列第 col 格的是 holes[2 × (row × (cols − 1) + col)] 與下一個，
+   * 第一個是 (c, r)、(c, r+1)、(c+1, r+1)，第二個是 (c, r)、(c+1, r+1)、(c+1, r)）；沒有洞時省略
+   */
+  readonly holes?: Uint8Array | null;
 }
 
 /** 實體的高度場（地形外掛安裝時提供）：物理用它建立 heightfield 碰撞體 */

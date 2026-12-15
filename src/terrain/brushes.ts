@@ -1,5 +1,7 @@
 /**
- * 地形筆刷：改高度（升高、降低、平滑、整平、雜訊）與畫通道圖（貼圖混合、植被密度）。
+ * 地形筆刷：改高度（升高、降低、平滑、整平、雜訊、梯田、蓋章、侵蝕；坡道 applyRamp）與畫通道圖（貼圖混合、植被密度）。
+ * 筆刷可以是圓形或形狀圖（stamp，可旋轉），再乘上遮罩（mask：只畫在某個坡度、高度、貼圖層上；見 brushShapes.ts）。
+ * 整塊地形的侵蝕：hydraulicErosion（水力：溝壑與堆積）、thermalErosion（熱：太陡的地方土石滑下）。
  * 編輯器每幀呼叫一次（滑鼠按著時），回傳改到的範圍（網格、貼圖只更新那裡）；遊戲也可以用（例如爆炸挖坑）。
  *
  * 筆刷的位置、半徑是地形座標（公尺）；strength 是每秒的量（高度筆刷：公尺／秒，通道：每秒幾成）。
@@ -18,10 +20,24 @@ export interface TerrainBrush {
   strength: number;
   /** 軟邊（0：邊緣硬，1：從中心就開始變弱） */
   falloff: number;
+  /** 筆刷形狀圖（不給時是圓形；見 brushShapes.ts）：蓋住 2 × radius 的正方形，值是強度 0～1 */
+  stamp?: BrushStamp | null;
+  /** 形狀圖的旋轉（弧度，從上往下看逆時針） */
+  angle?: number;
+  /** 遮罩：(x, z) 的強度倍率 0～1（例如只畫在某個坡度、高度、貼圖層上；見 brushMask） */
+  mask?: ((x: number, z: number) => number) | null;
 }
 
-/** 高度筆刷的種類 */
-export type HeightTool = 'raise' | 'lower' | 'smooth' | 'flatten' | 'noise';
+/** 筆刷形狀圖：size × size 個 0～1 的值（第 y 列第 x 個在 data[y × size + x]） */
+export interface BrushStamp {
+  /** 每邊幾個像素 */
+  size: number;
+  /** 強度 */
+  data: Float32Array;
+}
+
+/** 高度筆刷的種類（terrace：梯田、stamp：蓋章（一次印上形狀圖）、erode：水力侵蝕） */
+export type HeightTool = 'raise' | 'lower' | 'smooth' | 'flatten' | 'noise' | 'terrace' | 'stamp' | 'erode';
 
 /** 高度筆刷的額外設定 */
 export interface HeightToolOptions {
@@ -31,6 +47,12 @@ export interface HeightToolOptions {
   noiseScale?: number;
   /** noise：種子 */
   seed?: number;
+  /** terrace：每一階的高度（公尺，預設 2） */
+  step?: number;
+  /** terrace：階梯邊緣的銳利度（0：斜坡，1：垂直的階，預設 0.8） */
+  sharpness?: number;
+  /** stamp：印上去的高度（公尺；負數往下挖）。從 target 開始算，已經比較高（挖的時候比較低）的地方不變 */
+  amount?: number;
 }
 
 /**
@@ -47,6 +69,56 @@ export function brushWeight(d: number, radius: number, falloff: number): number 
   return 1 - t * t * (3 - 2 * t);
 }
 
+/**
+ * 筆刷在 (x, z) 的強度（0～1）：圓形（brushWeight）或形狀圖（旋轉、雙線性內插），再乘上遮罩
+ * @param b 筆刷
+ * @param x 地形座標的 x
+ * @param z 地形座標的 z
+ */
+export function brushWeightAt(b: TerrainBrush, x: number, z: number): number {
+  const dx = x - b.x;
+  const dz = z - b.z;
+  let w: number;
+  if (b.stamp) {
+    const a = b.angle ?? 0;
+    const c = Math.cos(a);
+    const s = Math.sin(a);
+    // 轉回形狀圖的座標（-1～1）
+    const u = (dx * c + dz * s) / b.radius;
+    const v = (-dx * s + dz * c) / b.radius;
+    if (u <= -1 || u >= 1 || v <= -1 || v >= 1) return 0;
+    w = sampleStamp(b.stamp, (u + 1) / 2, (v + 1) / 2);
+  } else w = brushWeight(Math.hypot(dx, dz), b.radius, b.falloff);
+  if (w <= 0) return 0;
+  return b.mask ? w * Math.max(0, Math.min(1, b.mask(x, z))) : w;
+}
+
+/**
+ * 形狀圖在 (u, v) 的值（0～1 的座標，雙線性內插）
+ * @param stamp 形狀圖
+ * @param u 橫的位置（0～1）
+ * @param v 直的位置（0～1）
+ */
+export function sampleStamp(stamp: BrushStamp, u: number, v: number): number {
+  const n = stamp.size;
+  const fx = Math.max(0, Math.min(n - 1, u * (n - 1)));
+  const fy = Math.max(0, Math.min(n - 1, v * (n - 1)));
+  const x0 = Math.min(n - 2, Math.floor(fx));
+  const y0 = Math.min(n - 2, Math.floor(fy));
+  const tx = fx - x0;
+  const ty = fy - y0;
+  const d = stamp.data;
+  const i = y0 * n + x0;
+  const top = d[i] * (1 - tx) + d[i + 1] * tx;
+  const bottom = d[i + n] * (1 - tx) + d[i + n + 1] * tx;
+  return top * (1 - ty) + bottom * ty;
+}
+
+/** 筆刷蓋到的範圍的半徑（形狀圖旋轉時，正方形的角在 √2 × radius） */
+function reachOf(b: TerrainBrush): number {
+  return b.stamp ? b.radius * Math.SQRT2 : b.radius;
+}
+
 /** 筆刷蓋到的格點範圍（裁到地圖內）；完全在外面時回傳 null */
 function rectOf(
   b: TerrainBrush,
@@ -55,10 +127,11 @@ function rectOf(
   colOf: (x: number) => number,
   rowOf: (z: number) => number,
 ): GridRect | null {
-  const c0 = Math.max(0, Math.floor(colOf(b.x - b.radius)));
-  const c1 = Math.min(cols - 1, Math.ceil(colOf(b.x + b.radius)));
-  const r0 = Math.max(0, Math.floor(rowOf(b.z - b.radius)));
-  const r1 = Math.min(rows - 1, Math.ceil(rowOf(b.z + b.radius)));
+  const reach = reachOf(b);
+  const c0 = Math.max(0, Math.floor(colOf(b.x - reach)));
+  const c1 = Math.min(cols - 1, Math.ceil(colOf(b.x + reach)));
+  const r0 = Math.max(0, Math.floor(rowOf(b.z - reach)));
+  const r1 = Math.min(rows - 1, Math.ceil(rowOf(b.z + reach)));
   return c0 > c1 || r0 > r1 ? null : { c0, r0, c1, r1 };
 }
 
@@ -88,9 +161,18 @@ export function applyHeightBrush(
     (z) => hm.rowOf(z),
   );
   if (!rect) return null;
+  if (tool === 'erode') {
+    // 在筆刷範圍裡落下水滴（數量依面積與強度），只侵蝕筆刷蓋到的地方
+    const area = Math.PI * b.radius * b.radius;
+    const drops = Math.max(1, Math.round((area / (hm.cellX * hm.cellZ)) * Math.min(1, b.strength * dt) * 0.5));
+    return hydraulicErosion(hm, { droplets: drops, seed: options.seed ?? Math.floor(Math.random() * 1e9), brush: b });
+  }
   const { cols, data } = hm;
   // 平滑要用改之前的值
   const before = tool === 'smooth' ? data.slice() : data;
+  const step = Math.max(0.01, options.step ?? 2);
+  const sharp = Math.max(0, Math.min(1, options.sharpness ?? 0.8));
+  const amount = options.amount ?? 0;
   const at = (c: number, r: number) =>
     before[Math.max(0, Math.min(hm.rows - 1, r)) * cols + Math.max(0, Math.min(cols - 1, c))];
   const target = options.target ?? hm.sample(b.x, b.z);
@@ -101,7 +183,7 @@ export function applyHeightBrush(
     const z = hm.zOf(r);
     for (let c = rect.c0; c <= rect.c1; c++) {
       const x = hm.xOf(c);
-      const w = brushWeight(Math.hypot(x - b.x, z - b.z), b.radius, b.falloff);
+      const w = brushWeightAt(b, x, z);
       if (w <= 0) continue;
       const i = r * cols + c;
       switch (tool) {
@@ -132,10 +214,356 @@ export function applyHeightBrush(
         case 'noise':
           data[i] += fbm(x / scale, z / scale, seed) * b.strength * dt * w;
           break;
+        case 'terrace':
+          data[i] += (terrace(data[i], step, sharp) - data[i]) * Math.min(1, k * w * 4);
+          break;
+        case 'stamp': {
+          // 一次印上去（不看 dt）：比現在高（挖的時候比現在低）才改
+          const want = target + amount * w;
+          data[i] = amount >= 0 ? Math.max(data[i], want) : Math.min(data[i], want);
+          break;
+        }
       }
     }
   }
   return rect;
+}
+
+/**
+ * 梯田：高度換成一階一階的（每階 step 公尺）；sharpness 越大階的邊越陡
+ * @param h 高度
+ * @param step 每一階的高度
+ * @param sharpness 0～1
+ */
+export function terrace(h: number, step: number, sharpness: number): number {
+  const base = Math.floor(h / step) * step;
+  const t = (h - base) / step;
+  // 每一階的上半部是平的、邊緣往上一階的地方變陡（sharpness 1 時是垂直的）
+  const edge = Math.max(1e-3, 1 - sharpness);
+  const u = Math.max(0, (t - (1 - edge)) / edge);
+  return base + step * u * u * (3 - 2 * u);
+}
+
+/** 坡道的端點（地形座標；y 是那裡的高度） */
+export interface RampPoint {
+  /** 地形座標的 x（公尺） */
+  x: number;
+  /** 地形座標的 z（公尺） */
+  z: number;
+  /** 這一端的高度（公尺） */
+  y: number;
+}
+
+/**
+ * 坡道：從 a 到 b 拉出平順的斜坡（寬 width 公尺；兩側依 falloff 漸變到原本的地面）
+ * @param hm 高度圖
+ * @param a 起點（高度用 a.y）
+ * @param b 終點（高度用 b.y）
+ * @param width 坡道的寬（公尺）
+ * @param falloff 兩側的軟邊（0～1）
+ * @param mask 遮罩（可省略）
+ * @returns 改到的範圍
+ */
+export function applyRamp(
+  hm: Heightmap,
+  a: RampPoint,
+  b: RampPoint,
+  width: number,
+  falloff: number,
+  mask?: ((x: number, z: number) => number) | null,
+): GridRect | null {
+  const half = Math.max(0.01, width / 2);
+  const c0 = Math.max(0, Math.floor(hm.colOf(Math.min(a.x, b.x) - half)));
+  const c1 = Math.min(hm.cols - 1, Math.ceil(hm.colOf(Math.max(a.x, b.x) + half)));
+  const r0 = Math.max(0, Math.floor(hm.rowOf(Math.min(a.z, b.z) - half)));
+  const r1 = Math.min(hm.rows - 1, Math.ceil(hm.rowOf(Math.max(a.z, b.z) + half)));
+  if (c0 > c1 || r0 > r1) return null;
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const len2 = dx * dx + dz * dz;
+  for (let r = r0; r <= r1; r++) {
+    const z = hm.zOf(r);
+    for (let c = c0; c <= c1; c++) {
+      const x = hm.xOf(c);
+      const t = len2 > 0 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / len2)) : 0;
+      const d = Math.hypot(x - (a.x + dx * t), z - (a.z + dz * t));
+      let w = brushWeight(d, half, falloff);
+      if (w <= 0) continue;
+      if (mask) w *= Math.max(0, Math.min(1, mask(x, z)));
+      // 兩端也平順（smoothstep 的高度曲線）
+      const e = t * t * (3 - 2 * t);
+      const want = a.y + (b.y - a.y) * e;
+      const i = r * hm.cols + c;
+      hm.data[i] += (want - hm.data[i]) * w;
+    }
+  }
+  return { c0, r0, c1, r1 };
+}
+
+// ───────── 侵蝕 ─────────
+
+/** 水力侵蝕的設定 */
+export interface HydraulicErosionOptions {
+  /** 落下幾滴水（越多侵蝕越明顯；整塊地形大約格點數的 0.5～2 倍） */
+  droplets: number;
+  /** 種子 */
+  seed?: number;
+  /** 只在這個筆刷範圍裡落下、改高度（不給時整塊地形） */
+  brush?: TerrainBrush;
+  /** 每一滴最多流幾步（預設 40） */
+  maxSteps?: number;
+  /** 慣性（0～1，越大水越直直地流，預設 0.05） */
+  inertia?: number;
+  /** 帶走泥沙的能力（預設 4） */
+  capacity?: number;
+  /** 侵蝕速度（0～1，預設 0.3） */
+  erode?: number;
+  /** 沉積速度（0～1，預設 0.3） */
+  deposit?: number;
+  /** 蒸發（0～1，預設 0.01） */
+  evaporate?: number;
+  /** 侵蝕的半徑（格，預設 2：溝的寬度） */
+  radius?: number;
+}
+
+/**
+ * 水力侵蝕：水滴從隨機的地方落下、沿著坡往下流，流得快的地方帶走泥沙、慢下來的地方堆積，
+ * 山上出現自然的溝壑、山腳出現堆積的扇形地
+ * @param hm 高度圖（直接改）
+ * @param options 水滴數、種子、範圍…
+ * @returns 改到的範圍（沒有改到時 null）
+ */
+export function hydraulicErosion(hm: Heightmap, options: HydraulicErosionOptions): GridRect | null {
+  const {
+    droplets,
+    maxSteps = 40,
+    inertia = 0.05,
+    capacity = 4,
+    erode = 0.3,
+    deposit = 0.3,
+    evaporate = 0.01,
+    radius = 2,
+    brush,
+  } = options;
+  const { cols, rows, data } = hm;
+  // 用「格」當單位算坡度：高度除以格子的大小（大的地形、小的地形侵蝕起來一樣）
+  const cell = (hm.cellX + hm.cellZ) / 2;
+  const minSlope = 0.01;
+  const gravity = 4;
+  // 侵蝕的範圍（每一格的權重）
+  const offsets: [number, number, number][] = [];
+  let wsum = 0;
+  for (let dy = -radius; dy <= radius; dy++)
+    for (let dx = -radius; dx <= radius; dx++) {
+      const d = Math.hypot(dx, dy);
+      if (d > radius) continue;
+      const w = 1 - d / (radius + 1);
+      offsets.push([dx, dy, w]);
+      wsum += w;
+    }
+  for (const o of offsets) o[2] /= wsum;
+  let rng = (options.seed ?? 1) >>> 0 || 1;
+  const rand = () => {
+    rng ^= rng << 13;
+    rng ^= rng >>> 17;
+    rng ^= rng << 5;
+    return (rng >>> 0) / 4294967296;
+  };
+  const reach = brush ? reachOf(brush) : 0;
+  const bx0 = brush ? Math.max(0, hm.colOf(brush.x - reach)) : 0;
+  const bx1 = brush ? Math.min(cols - 1, hm.colOf(brush.x + reach)) : cols - 1;
+  const by0 = brush ? Math.max(0, hm.rowOf(brush.z - reach)) : 0;
+  const by1 = brush ? Math.min(rows - 1, hm.rowOf(brush.z + reach)) : rows - 1;
+  if (bx0 > bx1 || by0 > by1) return null;
+  let c0 = cols;
+  let r0 = rows;
+  let c1 = -1;
+  let r1 = -1;
+  // 高度與坡度（格的單位）
+  const heightGrad = (px: number, py: number, out: number[]) => {
+    const x = Math.min(cols - 2, Math.floor(px));
+    const y = Math.min(rows - 2, Math.floor(py));
+    const u = px - x;
+    const v = py - y;
+    const i = y * cols + x;
+    const a = data[i] / cell;
+    const b = data[i + 1] / cell;
+    const c = data[i + cols] / cell;
+    const d = data[i + cols + 1] / cell;
+    out[0] = (b - a) * (1 - v) + (d - c) * v;
+    out[1] = (c - a) * (1 - u) + (d - b) * u;
+    out[2] = a * (1 - u) * (1 - v) + b * u * (1 - v) + c * (1 - u) * v + d * u * v;
+  };
+  const g = [0, 0, 0];
+  const g2 = [0, 0, 0];
+  // 筆刷的權重（只在筆刷裡改；邊緣漸變）
+  const weightAt = (cx: number, cy: number) => (brush ? brushWeightAt(brush, hm.xOf(cx), hm.zOf(cy)) : 1);
+  const change = (cx: number, cy: number, dh: number) => {
+    if (cx < 0 || cy < 0 || cx >= cols || cy >= rows) return 0;
+    const w = weightAt(cx, cy);
+    if (w <= 0) return 0;
+    data[cy * cols + cx] += dh * w * cell;
+    if (cx < c0) c0 = cx;
+    if (cx > c1) c1 = cx;
+    if (cy < r0) r0 = cy;
+    if (cy > r1) r1 = cy;
+    return dh * w;
+  };
+  for (let n = 0; n < droplets; n++) {
+    let px = bx0 + rand() * (bx1 - bx0);
+    let py = by0 + rand() * (by1 - by0);
+    if (brush && weightAt(Math.round(px), Math.round(py)) <= 0) continue;
+    let dirX = 0;
+    let dirY = 0;
+    let speed = 1;
+    let water = 1;
+    let sediment = 0;
+    // 水滴停下或流出地形時，帶著的泥沙放在最後的位置（總量不變）
+    let lx = px;
+    let ly = py;
+    for (let step = 0; step < maxSteps; step++) {
+      const ix = Math.floor(px);
+      const iy = Math.floor(py);
+      const u = px - ix;
+      const v = py - iy;
+      lx = px;
+      ly = py;
+      heightGrad(px, py, g);
+      dirX = dirX * inertia - g[0] * (1 - inertia);
+      dirY = dirY * inertia - g[1] * (1 - inertia);
+      const len = Math.hypot(dirX, dirY);
+      if (len < 1e-9) break;
+      dirX /= len;
+      dirY /= len;
+      px += dirX;
+      py += dirY;
+      if (px < 0 || py < 0 || px >= cols - 1 || py >= rows - 1) break;
+      heightGrad(px, py, g2);
+      const dh = g2[2] - g[2];
+      const cap = Math.max(-dh, minSlope) * speed * water * capacity;
+      if (sediment > cap || dh > 0) {
+        // 往上坡或帶太多：堆積在原本的格子（雙線性分配到四個格點）
+        const amount = dh > 0 ? Math.min(dh, sediment) : (sediment - cap) * deposit;
+        sediment -= amount;
+        let put = 0;
+        put += change(ix, iy, amount * (1 - u) * (1 - v));
+        put += change(ix + 1, iy, amount * u * (1 - v));
+        put += change(ix, iy + 1, amount * (1 - u) * v);
+        put += change(ix + 1, iy + 1, amount * u * v);
+        sediment += amount - put;
+      } else {
+        // 侵蝕：最多挖到和下一步一樣低，分散到半徑內的格點
+        const amount = Math.min((cap - sediment) * erode, -dh);
+        let took = 0;
+        for (const [ox, oy, w] of offsets) took -= change(ix + ox, iy + oy, -amount * w);
+        sediment += took;
+      }
+      speed = Math.sqrt(Math.max(0, speed * speed + dh * -gravity));
+      water *= 1 - evaporate;
+    }
+    if (sediment > 0) {
+      const ix = Math.min(cols - 2, Math.floor(lx));
+      const iy = Math.min(rows - 2, Math.floor(ly));
+      const u = lx - ix;
+      const v = ly - iy;
+      change(ix, iy, sediment * (1 - u) * (1 - v));
+      change(ix + 1, iy, sediment * u * (1 - v));
+      change(ix, iy + 1, sediment * (1 - u) * v);
+      change(ix + 1, iy + 1, sediment * u * v);
+    }
+  }
+  return c1 < 0 ? null : { c0, r0, c1, r1 };
+}
+
+/** 熱侵蝕的設定 */
+export interface ThermalErosionOptions {
+  /** 跑幾次（越多越平順，預設 20） */
+  iterations?: number;
+  /** 休止角（度）：比這個陡的地方，土石往下滑（預設 35） */
+  talus?: number;
+  /** 每次滑下的比例（0～0.5，預設 0.4） */
+  amount?: number;
+  /** 只在這個筆刷範圍裡（不給時整塊地形） */
+  brush?: TerrainBrush;
+}
+
+/**
+ * 熱侵蝕：比休止角陡的地方，土石往低的鄰居滑下去（懸崖邊緣變圓、山腳堆出碎石坡）
+ * @param hm 高度圖（直接改）
+ * @param options 次數、休止角
+ * @returns 改到的範圍
+ */
+export function thermalErosion(hm: Heightmap, options: ThermalErosionOptions = {}): GridRect | null {
+  const { iterations = 20, talus = 35, amount = 0.4, brush } = options;
+  const { cols, rows, data } = hm;
+  const rect = brush
+    ? rectOf(
+        brush,
+        cols,
+        rows,
+        (x) => hm.colOf(x),
+        (z) => hm.rowOf(z),
+      )
+    : fullGrid(hm);
+  if (!rect) return null;
+  const tanT = Math.tan((Math.max(0, Math.min(89, talus)) * Math.PI) / 180);
+  const nb: [number, number, number][] = [
+    [1, 0, hm.cellX],
+    [-1, 0, hm.cellX],
+    [0, 1, hm.cellZ],
+    [0, -1, hm.cellZ],
+  ];
+  const k = Math.max(0, Math.min(0.5, amount));
+  const w = new Float32Array((rect.c1 - rect.c0 + 1) * (rect.r1 - rect.r0 + 1));
+  const rw = rect.c1 - rect.c0 + 1;
+  for (let r = rect.r0; r <= rect.r1; r++)
+    for (let c = rect.c0; c <= rect.c1; c++)
+      w[(r - rect.r0) * rw + (c - rect.c0)] = brush ? brushWeightAt(brush, hm.xOf(c), hm.zOf(r)) : 1;
+  const delta = new Float32Array(cols * rows);
+  for (let it = 0; it < iterations; it++) {
+    delta.fill(0);
+    for (let r = rect.r0; r <= rect.r1; r++)
+      for (let c = rect.c0; c <= rect.c1; c++) {
+        const ww = w[(r - rect.r0) * rw + (c - rect.c0)];
+        if (ww <= 0) continue;
+        const i = r * cols + c;
+        const h = data[i];
+        let total = 0;
+        let maxDiff = 0;
+        const diffs = [0, 0, 0, 0];
+        for (let n = 0; n < 4; n++) {
+          const [dc, dr, dist] = nb[n];
+          const cc = c + dc;
+          const rr = r + dr;
+          if (cc < 0 || rr < 0 || cc >= cols || rr >= rows) continue;
+          const d = h - data[rr * cols + cc] - tanT * dist;
+          if (d > 0) {
+            diffs[n] = d;
+            total += d;
+            if (d > maxDiff) maxDiff = d;
+          }
+        }
+        if (total <= 0) continue;
+        const move = maxDiff * k * ww;
+        delta[i] -= move;
+        for (let n = 0; n < 4; n++) {
+          if (!diffs[n]) continue;
+          const [dc, dr] = nb[n];
+          delta[(r + dr) * cols + (c + dc)] += (move * diffs[n]) / total;
+        }
+      }
+    for (let i = 0; i < delta.length; i++) if (delta[i]) data[i] += delta[i];
+  }
+  return {
+    c0: Math.max(0, rect.c0 - 1),
+    r0: Math.max(0, rect.r0 - 1),
+    c1: Math.min(cols - 1, rect.c1 + 1),
+    r1: Math.min(rows - 1, rect.r1 + 1),
+  };
+}
+
+function fullGrid(hm: { cols: number; rows: number }): GridRect {
+  return { c0: 0, r0: 0, c1: hm.cols - 1, r1: hm.rows - 1 };
 }
 
 // ───────── 雜訊 ─────────
@@ -341,7 +769,7 @@ export function paintChannel(
   for (let y = rect.r0; y <= rect.r1; y++) {
     const z = map.zOf(y);
     for (let x = rect.c0; x <= rect.c1; x++) {
-      const w = brushWeight(Math.hypot(map.xOf(x) - b.x, z - b.z), b.radius, b.falloff);
+      const w = brushWeightAt(b, map.xOf(x), z);
       if (w <= 0) continue;
       const i = (y * map.width + x) * 4;
       const cur = d[i + channel];
@@ -400,7 +828,7 @@ export function paintLayer(
   for (let y = rect.r0; y <= rect.r1; y++) {
     const z = splat.zOf(y);
     for (let x = rect.c0; x <= rect.c1; x++) {
-      const k = brushWeight(Math.hypot(splat.xOf(x) - b.x, z - b.z), b.radius, b.falloff);
+      const k = brushWeightAt(b, splat.xOf(x), z);
       if (k <= 0) continue;
       const i = (y * splat.width + x) * 4;
       for (let n = 0; n < 4; n++) {

@@ -5,6 +5,7 @@
  *   <名稱>.splat2.png    第 5～8 層的貼圖混合（超過 4 層時才有；8 層的權重加起來是 255）
  *   <名稱>.foliage.png   植被密度：RGBA，每個通道一種植被（沒有植被種類時不需要）
  *   <名稱>.foliage2.png  第 5～8 種植被的密度（超過 4 種時才有）
+ *   <名稱>.holes.png     洞：RGBA 的第一個通道，255 是洞（holes 為 true 時才有）
  *
  *   {
  *     "format": "hero-terrain",
@@ -24,6 +25,7 @@
  * - layers 最多 8 層；texture 可以省略（只用顏色）；有貼圖時顏色會乘上去（白色是原本的顏色）
  * - autoPaint：自動上色的規則（地形編輯器用；遊戲不會自動套用，結果已經存在 splat.png）
  * - water：水面（省略時沒有水）：水位以下的地方有水，顏色依水深從淺到深
+ * - paths：路與河的曲線（套用到地形的結果已經在圖裡；河在遊戲裡顯示流動的水）
  * - editor 只給地形編輯器用
  */
 import { FOLIAGE_SHAPE_KINDS, type FoliageShapeKind, type FoliageShapeParams } from './foliageShapes';
@@ -103,8 +105,32 @@ export interface TerrainFoliageDef {
   castShadow?: boolean;
   /** 多遠以內才畫（公尺；0 或省略時一直畫）。草很多時設 60～120 */
   distance?: number;
+  /**
+   * 多遠以外換成假的（impostor：兩片交叉的圖，公尺；0 或省略時不換）。
+   * 要比 distance 小；樹、石頭這種三角形多的才需要，例如 80～150
+   */
+  impostor?: number;
   /** 有物理時每一棵都有碰撞體（樹幹、石頭；草沒有），預設 false */
   collider?: boolean;
+  /** 規則（自動長在哪裡；改了地面自動跟著更新） */
+  rules?: TerrainFoliageRules;
+  /** 一棵一棵擺放的（地形編輯器點一下放一棵）：[x, z, 轉向（度）, 大小]，高度貼著地面 */
+  placed?: [number, number, number, number][];
+}
+
+/** 植被的規則（都可以省略） */
+export interface TerrainFoliageRules {
+  /** 跟著這一層貼圖長：那一層的權重就是長出來的機率（不看畫的密度） */
+  layer?: number;
+  /** 離路、河的邊緣幾公尺內不長 */
+  avoidPaths?: number;
+  /** 只長在另一種植被附近（例如樹下長灌木）：第幾種植被、幾公尺內 */
+  near?: {
+    /** 第幾種植被（0 起算） */
+    foliage: number;
+    /** 幾公尺內 */
+    radius: number;
+  };
 }
 
 /** 水面（湖、海）：水位以下的地方有水；顏色依水深（水位減地面的高度）從淺水到深水，岸邊有一圈白色的浪 */
@@ -121,6 +147,59 @@ export interface TerrainWaterDef {
   opacity: number;
   /** 波紋的強度（0：平靜，1：波浪明顯） */
   waves: number;
+  /** 海浪：水面真的上下起伏的高度（公尺，0 或省略時是平的） */
+  swell?: number;
+  /** 反射天空的程度（0～1，預設 0.6；斜著看時越明顯） */
+  reflection?: number;
+  /** 天空的顏色（反射用，預設 '#9cc7f0'） */
+  sky?: string;
+  /** 攝影機在水面下時：霧氣與水的顏色（預設 true） */
+  underwater?: boolean;
+}
+
+/** 路或河（地形編輯器點出來的曲線；套用到地形的結果已經存在高度圖、貼圖混合、植被密度裡） */
+export interface TerrainPathDef {
+  /** 名稱 */
+  name: string;
+  /** road：路（壓平、畫路面、清植被），river：河（挖河道、遊戲裡有流動的水） */
+  kind: 'road' | 'river';
+  /** 控制點 [x, z]（地形的區域座標；曲線穿過每一點；河從第一點流到最後一點） */
+  points: [number, number][];
+  /** 寬（公尺） */
+  width: number;
+  /** 兩側漸變回原本地面的寬度（公尺；預設寬度的一半） */
+  falloff?: number;
+  /** 路面（河床）畫哪一層貼圖（省略時不畫） */
+  layer?: number;
+  /** 河：深度（公尺，預設 2） */
+  depth?: number;
+  /** 清掉路上、河裡的植被（預設 true） */
+  clearFoliage?: boolean;
+  /** 河：水的顏色 */
+  color?: string;
+  /** 河：流速（波紋往下游移動的速度，預設 1.2） */
+  flow?: number;
+  /**
+   * 河：只畫這個範圍裡的水面 [x0, z0, x1, z1]（地形的區域座標；切成區塊時每一塊只畫自己的那一段，接起來剛好）
+   */
+  clip?: [number, number, number, number];
+  /** 河：水面的高度（沿著河每個取樣點一個；切成區塊時用整張地圖算好，區塊之間的水面接得上） */
+  surface?: number[];
+}
+
+/**
+ * 區塊的邊外面一格的高度（切成區塊時存的，相鄰區塊的高度）：邊上的法線用兩邊的高度算，接縫的光影接得上。
+ * left：x 小的那一邊（每列一個，第 r 列），right：x 大的那一邊，top：z 小的那一邊（每行一個），bottom：z 大的那一邊
+ */
+export interface TerrainEdges {
+  /** x 小的那一邊外面一格的高度（每列一個，第 r 列；公尺） */
+  left?: number[];
+  /** x 大的那一邊外面一格的高度（每列一個） */
+  right?: number[];
+  /** z 小的那一邊外面一格的高度（每行一個，第 c 行） */
+  top?: number[];
+  /** z 大的那一邊外面一格的高度（每行一個） */
+  bottom?: number[];
 }
 
 /** 水面的預設值（編輯器新增水面時用） */
@@ -146,6 +225,12 @@ export interface TerrainFile {
   foliage: TerrainFoliageDef[];
   /** 水面（省略時沒有水） */
   water?: TerrainWaterDef;
+  /** 路與河（省略時沒有） */
+  paths?: TerrainPathDef[];
+  /** 有洞（地形上挖的洞，例如洞穴入口；洞在 holes.png） */
+  holes?: boolean;
+  /** 切成區塊時：邊外面一格的高度（相鄰區塊的；接縫的光影接得上） */
+  edges?: TerrainEdges;
   /** 編輯器用的資料（遊戲不讀） */
   editor?: Record<string, unknown>;
 }
@@ -261,6 +346,43 @@ function parseFoliage(i: number, raw: unknown): TerrainFoliageDef {
     out.height = [raw.height[0], raw.height[1]];
   }
   if (raw.distance !== undefined) out.distance = num('distance', 0, 0);
+  if (raw.impostor !== undefined) out.impostor = num('impostor', 0, 0);
+  if (raw.rules !== undefined) {
+    if (!isObject(raw.rules)) throw new Error(`${where}的 rules 要是物件`);
+    const r = raw.rules;
+    const rules: TerrainFoliageRules = {};
+    if (r.layer !== undefined) {
+      if (!isNum(r.layer) || !Number.isInteger(r.layer) || r.layer < 0)
+        throw new Error(`${where}的 rules.layer 要是第幾層`);
+      rules.layer = r.layer;
+    }
+    if (r.avoidPaths !== undefined) {
+      if (!isNum(r.avoidPaths) || r.avoidPaths < 0) throw new Error(`${where}的 rules.avoidPaths 要是 0 以上的數字`);
+      rules.avoidPaths = r.avoidPaths;
+    }
+    if (r.near !== undefined) {
+      const n = r.near;
+      if (
+        !isObject(n) ||
+        !isNum(n.foliage) ||
+        !Number.isInteger(n.foliage) ||
+        n.foliage < 0 ||
+        !isNum(n.radius) ||
+        n.radius <= 0
+      )
+        throw new Error(`${where}的 rules.near 要是 { foliage: 第幾種, radius: 公尺 }`);
+      rules.near = { foliage: n.foliage, radius: n.radius };
+    }
+    if (Object.keys(rules).length) out.rules = rules;
+  }
+  if (raw.placed !== undefined) {
+    if (
+      !Array.isArray(raw.placed) ||
+      !raw.placed.every((p) => Array.isArray(p) && p.length === 4 && p.every(isNum) && (p[3] as number) > 0)
+    )
+      throw new Error(`${where}的 placed 要是 [[x, z, 轉向, 大小], …]`);
+    out.placed = (raw.placed as [number, number, number, number][]).map((p) => [p[0], p[1], p[2], p[3]]);
+  }
   return out;
 }
 
@@ -298,10 +420,79 @@ export function parseTerrainFile(input: unknown): TerrainFile {
     autoPaint: rawRules.map((r, i) => parseRule(i, r, layers.length)),
     foliage: rawFoliage.map((f, i) => parseFoliage(i, f)),
   };
+  out.foliage.forEach((f, i) => {
+    if (f.rules?.layer !== undefined && f.rules.layer >= layers.length)
+      throw new Error(`第 ${i + 1} 種植被的 rules.layer 要是 0～${layers.length - 1}`);
+    if (f.rules?.near && (f.rules.near.foliage >= out.foliage.length || f.rules.near.foliage === i))
+      throw new Error(`第 ${i + 1} 種植被的 rules.near.foliage 要是另一種植被（0～${out.foliage.length - 1}）`);
+  });
   if (data.water !== undefined) out.water = parseWater(data.water);
+  if (data.holes !== undefined) {
+    if (typeof data.holes !== 'boolean') throw new Error('holes 要是 true 或 false');
+    if (data.holes) out.holes = true;
+  }
+  if (data.paths !== undefined) {
+    if (!Array.isArray(data.paths)) throw new Error('paths 要是陣列');
+    out.paths = data.paths.map((p, i) => parsePath(i, p, layers.length));
+  }
+  if (data.edges !== undefined) {
+    if (!isObject(data.edges)) throw new Error('edges 要是物件 { left, right, top, bottom }');
+    const edges: TerrainEdges = {};
+    for (const side of ['left', 'right', 'top', 'bottom'] as const) {
+      const v = data.edges[side];
+      if (v === undefined) continue;
+      if (!Array.isArray(v) || !v.every(isNum)) throw new Error(`edges.${side} 要是數字的陣列`);
+      edges[side] = v as number[];
+    }
+    out.edges = edges;
+  }
   if (data.editor !== undefined) {
     if (!isObject(data.editor)) throw new Error('editor 要是物件');
     out.editor = data.editor;
+  }
+  return out;
+}
+
+function parsePath(i: number, raw: unknown, layers: number): TerrainPathDef {
+  const where = `第 ${i + 1} 條路（河）`;
+  if (!isObject(raw)) throw new Error(`${where}要是物件 { name, kind, points, width }`);
+  if (raw.kind !== 'road' && raw.kind !== 'river') throw new Error(`${where}的 kind 要是 "road" 或 "river"`);
+  if (!Array.isArray(raw.points) || !raw.points.every(isPair)) throw new Error(`${where}的 points 要是 [[x, z], …]`);
+  if (!isNum(raw.width) || raw.width <= 0) throw new Error(`${where}的 width 要是大於 0 的數字`);
+  const out: TerrainPathDef = {
+    name:
+      typeof raw.name === 'string' && raw.name.trim() ? raw.name : raw.kind === 'road' ? `路 ${i + 1}` : `河 ${i + 1}`,
+    kind: raw.kind,
+    points: (raw.points as [number, number][]).map((p) => [p[0], p[1]]),
+    width: raw.width,
+  };
+  for (const key of ['falloff', 'depth', 'flow'] as const) {
+    if (raw[key] === undefined) continue;
+    if (!isNum(raw[key]) || (raw[key] as number) < 0) throw new Error(`${where}的 ${key} 要是 0 以上的數字`);
+    out[key] = raw[key] as number;
+  }
+  if (raw.layer !== undefined) {
+    if (!isNum(raw.layer) || !Number.isInteger(raw.layer) || raw.layer < 0 || raw.layer >= layers)
+      throw new Error(`${where}的 layer 要是 0～${layers - 1}`);
+    out.layer = raw.layer;
+  }
+  if (raw.clearFoliage !== undefined) {
+    if (typeof raw.clearFoliage !== 'boolean') throw new Error(`${where}的 clearFoliage 要是 true 或 false`);
+    out.clearFoliage = raw.clearFoliage;
+  }
+  if (raw.color !== undefined) {
+    if (typeof raw.color !== 'string' || !COLOR.test(raw.color)) throw new Error(`${where}的 color 要是 #rrggbb`);
+    out.color = raw.color.toLowerCase();
+  }
+  if (raw.clip !== undefined) {
+    const c = raw.clip;
+    if (!Array.isArray(c) || c.length !== 4 || !c.every(isNum) || c[0] >= c[2] || c[1] >= c[3])
+      throw new Error(`${where}的 clip 要是 [x0, z0, x1, z1]（x0 < x1、z0 < z1）`);
+    out.clip = [c[0], c[1], c[2], c[3]];
+  }
+  if (raw.surface !== undefined) {
+    if (!Array.isArray(raw.surface) || !raw.surface.every(isNum)) throw new Error(`${where}的 surface 要是數字的陣列`);
+    out.surface = raw.surface as number[];
   }
   return out;
 }
@@ -319,7 +510,7 @@ function parseWater(raw: unknown): TerrainWaterDef {
     if (typeof v !== 'string' || !COLOR.test(v)) throw new Error(`water 的 ${key} 要是 #rrggbb`);
     return v.toLowerCase();
   };
-  return {
+  const out: TerrainWaterDef = {
     level: num('level', Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY),
     color: color('color'),
     deepColor: color('deepColor'),
@@ -327,6 +518,24 @@ function parseWater(raw: unknown): TerrainWaterDef {
     opacity: num('opacity', 0, 1),
     waves: num('waves', 0, 1),
   };
+  if (raw.swell !== undefined) {
+    if (!isNum(raw.swell) || raw.swell < 0 || raw.swell > 20) throw new Error('water 的 swell 要是 0～20 的數字');
+    out.swell = raw.swell;
+  }
+  if (raw.reflection !== undefined) {
+    if (!isNum(raw.reflection) || raw.reflection < 0 || raw.reflection > 1)
+      throw new Error('water 的 reflection 要是 0～1 的數字');
+    out.reflection = raw.reflection;
+  }
+  if (raw.sky !== undefined) {
+    if (typeof raw.sky !== 'string' || !COLOR.test(raw.sky)) throw new Error('water 的 sky 要是 #rrggbb');
+    out.sky = raw.sky.toLowerCase();
+  }
+  if (raw.underwater !== undefined) {
+    if (typeof raw.underwater !== 'boolean') throw new Error('water 的 underwater 要是 true 或 false');
+    out.underwater = raw.underwater;
+  }
+  return out;
 }
 
 /**
@@ -344,6 +553,9 @@ export function stringifyTerrainFile(file: TerrainFile): string {
     foliage: file.foliage,
   };
   if (file.water) out.water = file.water;
+  if (file.paths?.length) out.paths = file.paths;
+  if (file.holes) out.holes = true;
+  if (file.edges && Object.keys(file.edges).length) out.edges = file.edges;
   if (file.editor && Object.keys(file.editor).length) out.editor = file.editor;
   return `${JSON.stringify(out, null, 2)}\n`;
 }
@@ -353,7 +565,10 @@ export function stringifyTerrainFile(file: TerrainFile): string {
  * @param url 地形檔案的網址
  * @param kind 哪一張圖
  */
-export function terrainImageUrl(url: string, kind: 'height' | 'splat' | 'splat2' | 'foliage' | 'foliage2'): string {
+export function terrainImageUrl(
+  url: string,
+  kind: 'height' | 'splat' | 'splat2' | 'foliage' | 'foliage2' | 'holes',
+): string {
   if (!url.endsWith('.terrain.json')) throw new Error(`地形檔案的名稱要是 <名稱>.terrain.json：${url}`);
   return `${url.slice(0, -'.terrain.json'.length)}.${kind}.png`;
 }

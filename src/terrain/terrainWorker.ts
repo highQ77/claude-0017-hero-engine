@@ -4,7 +4,7 @@
  */
 import { ChannelMap } from './brushes';
 import type { TerrainMeshArrays } from './meshArrays';
-import type { TerrainFile, TerrainFoliageDef } from './terrainFile';
+import type { TerrainFile, TerrainFoliageDef, TerrainPathDef } from './terrainFile';
 import type { ChannelsMsg, TerrainRequest, TerrainResponse } from './terrain.worker';
 import type { SurfacePixelsKind } from './surfaces';
 import { Heightmap } from './heightmap';
@@ -112,12 +112,22 @@ export async function scatterFoliageInWorker(
   density2: ChannelMap | null,
   types: { def: TerrainFoliageDef; channel: number }[],
   chunk: number,
+  context: {
+    splat?: ChannelMap | null;
+    splat2?: ChannelMap | null;
+    paths?: TerrainPathDef[] | null;
+    foliage?: TerrainFoliageDef[] | null;
+  } = {},
 ): Promise<[string, Float32Array][][]> {
   const h = heights.data.slice();
-  const msg = (m: ChannelMap | null) =>
-    m && { data: m.data.slice(), width: m.width, height: m.height, sizeX: m.sizeX, sizeZ: m.sizeZ };
+  const msg = (m: ChannelMap | null | undefined) =>
+    m ? { data: m.data.slice(), width: m.width, height: m.height, sizeX: m.sizeX, sizeZ: m.sizeZ } : null;
   const d = msg(density);
   const d2 = msg(density2);
+  // 規則用到貼圖混合時才送過去
+  const needSplat = types.some((t) => t.def.rules?.layer !== undefined);
+  const s1 = needSplat ? msg(context.splat) : null;
+  const s2 = needSplat ? msg(context.splat2) : null;
   const r = await request<'foliage'>(
     {
       type: 'foliage',
@@ -126,8 +136,18 @@ export async function scatterFoliageInWorker(
       density2: d2,
       types,
       chunk,
+      splat: s1,
+      splat2: s2,
+      paths: context.paths ?? null,
+      foliage: context.foliage ?? null,
     },
-    [h.buffer, ...(d ? [d.data.buffer] : []), ...(d2 ? [d2.data.buffer] : [])],
+    [
+      h.buffer,
+      ...(d ? [d.data.buffer] : []),
+      ...(d2 ? [d2.data.buffer] : []),
+      ...(s1 ? [s1.data.buffer] : []),
+      ...(s2 ? [s2.data.buffer] : []),
+    ],
   );
   return r.types;
 }

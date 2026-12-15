@@ -13,8 +13,21 @@ import { ScenePlugin, Transform } from '../../scene';
 import { lookAt } from '../../scene/Transform';
 import { type GridRect, Terrain, type TerrainData, TerrainPlugin } from '../../terrain';
 import type { TerrainController as TerrainPluginController } from '../../terrain/Terrain';
-import { intersectTerrain, updateWaterMesh } from '../../terrain/mesh';
+import { intersectTerrain, setTerrainOverlay, type TerrainOverlay, updateWaterMesh } from '../../terrain/mesh';
 import { VIEWPORT_BG } from '../shared/viewport';
+import { Walker } from './playtest';
+
+/** 試玩的狀態（時間：秒、距離：公尺、速度：公尺／秒） */
+export interface PlayStats {
+  time: number;
+  distance: number;
+  speed: number;
+  firstPerson: boolean;
+  swimming: boolean;
+}
+
+/** 路線最多記幾個點（每半公尺一點） */
+const TRAIL_MAX = 20000;
 
 /** 滑鼠在地形上的位置 */
 export interface TerrainPoint {
@@ -40,20 +53,153 @@ export class TerrainView3D {
   private lastPointer: { x: number; y: number } | null = null;
   /** 滑鼠移到地形上（離開時 null） */
   onHover: ((p: TerrainPoint | null) => void) | null = null;
-  /** 按著左鍵時每幀呼叫（first：這一筆的第一次） */
-  onStroke: ((p: TerrainPoint, dt: number, first: boolean) => void) | null = null;
+  /** 按著左鍵時每幀呼叫（first：這一筆的第一次；pressure：數位板的筆壓 0～1，滑鼠是 1） */
+  onStroke: ((p: TerrainPoint, dt: number, first: boolean, pressure: number) => void) | null = null;
   /** 地形建立好了（換了地形、層數變了…之後；植被的數量這時才有） */
   onBuilt: (() => void) | null = null;
   private lastView: unknown = null;
   /** 放開左鍵（一筆畫完：記錄復原） */
   onStrokeEnd: (() => void) | null = null;
   private strokeFirst = false;
+  /** 數位板的筆壓（滑鼠、觸控是 1） */
+  private pressure = 1;
+  /** 筆刷是形狀圖（畫旋轉的正方形）與旋轉 */
+  private brushSquare = false;
+  private brushAngle = 0;
+  /** 輔助線（坡道、路、河的曲線）：貼著地面 */
+  private readonly guide: THREE.Line;
+  private guidePoints: { x: number; z: number }[] | null = null;
+  /** 疊加顯示（地形重建後再套用一次） */
+  private overlay: TerrainOverlay = { mode: 'none' };
+  /** 植被碰撞體的外框（疊加顯示「碰撞」） */
+  private readonly colliderLines: THREE.LineSegments;
+  private showColliders = false;
+  /** 曲線的控制點（路／河模式） */
+  private readonly markers: THREE.LineSegments;
+  private markerPoints: { x: number; z: number }[] = [];
+  private markerSelected = -1;
+  /** 試玩中：角色、按著的鍵、攝影機的角度；離開時恢復的攝影機 */
+  private play: {
+    walker: Walker;
+    body: THREE.Object3D;
+    bodyEntity: Entity;
+    /** 角色的原點在腳下（模型）或中間（膠囊） */
+    bodyOffset: number;
+    keys: Set<string>;
+    jump: boolean;
+    yaw: number;
+    pitch: number;
+    distance: number;
+    /** 第一人稱（V 切換） */
+    firstPerson: boolean;
+    /** 計時（秒）、走了多遠（公尺） */
+    time: number;
+    walked: number;
+    /** 上一幀的位置（算距離、角色的面向） */
+    last: { x: number; y: number; z: number };
+    heading: number;
+    restore: { position: [number, number, number]; target: [number, number, number] };
+    orbit: Record<string, unknown>;
+    off: () => void;
+  } | null = null;
+  /** 試玩的角色（一直留著：先編譯好著色器，按試玩時不卡） */
+  private playBody: THREE.Object3D = (() => {
+    const m = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.35, 1.1, 4, 12),
+      new THREE.MeshStandardMaterial({ color: 0xff8a3d, roughness: 0.6 }),
+    );
+    m.castShadow = true;
+    return m;
+  })();
+
+  /** 試玩的角色模型（專案的 glb；null 時用膠囊） */
+  private playModel: {
+    object: THREE.Object3D;
+    mixer: THREE.AnimationMixer | null;
+    idle: THREE.AnimationAction | null;
+    walk: THREE.AnimationAction | null;
+  } | null = null;
+  /** 試玩走過的路線（離開試玩之後還留著，下次試玩時清掉） */
+  private readonly trail: THREE.Line = (() => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(TRAIL_MAX * 3), 3));
+    g.setDrawRange(0, 0);
+    const line = new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0xffd166 }));
+    line.frustumCulled = false;
+    line.visible = false;
+    return line;
+  })();
+  private trailCount = 0;
+  /** 試玩中每一幀：時間、距離、速度、第一人稱 */
+  onPlayTick: ((s: PlayStats) => void) | null = null;
+
+  /**
+   * 試玩的角色換成模型（glTF；高度縮放成 1.8 公尺、腳底在原點；有 idle、walk 動畫時會播）；null：用膠囊
+   * @param gltf 讀進來的模型
+   */
+  setPlayModel(gltf: { scene: THREE.Object3D; animations: THREE.AnimationClip[] } | null): void {
+    if (!gltf) {
+      this.playModel = null;
+      return;
+    }
+    const inner = gltf.scene;
+    const box = new THREE.Box3().setFromObject(inner);
+    const size = box.getSize(new THREE.Vector3());
+    const k = size.y > 1e-3 ? 1.8 / size.y : 1;
+    inner.scale.multiplyScalar(k);
+    const center = box.getCenter(new THREE.Vector3());
+    inner.position.set(-center.x * k, -box.min.y * k, -center.z * k);
+    inner.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) o.castShadow = true;
+    });
+    const object = new THREE.Group();
+    object.name = 'playtest-model';
+    object.add(inner);
+    const clips = gltf.animations;
+    const mixer = clips.length ? new THREE.AnimationMixer(inner) : null;
+    const find = (re: RegExp) => clips.find((c) => re.test(c.name)) ?? null;
+    const idleClip = find(/idle|stand|wait/i) ?? (clips.length === 1 ? clips[0] : null);
+    const walkClip = find(/walk|run|jog|move/i);
+    const idle = mixer && idleClip ? mixer.clipAction(idleClip) : null;
+    const walk = mixer && walkClip ? mixer.clipAction(walkClip) : null;
+    idle?.play();
+    if (walk) {
+      walk.play();
+      walk.setEffectiveWeight(0);
+    }
+    this.playModel = { object, mixer, idle, walk };
+    this.precompile(object);
+  }
+
+  /** 先編譯物件的著色器（一般的畫面與陰影） */
+  private precompile(obj: THREE.Object3D): void {
+    const r = this.render.renderer as unknown as {
+      compileAsync?: (o: THREE.Object3D, c: THREE.Camera, s: THREE.Scene) => Promise<void>;
+    };
+    const cam = this.render.activeCameraObject;
+    if (!r.compileAsync || !cam) return;
+    // compileAsync 要物件在場景裡：暫時放進去
+    const holder = new THREE.Group();
+    holder.add(obj);
+    this.render.scene.add(holder);
+    r.compileAsync(holder, cam, this.render.scene)
+      .catch(() => {})
+      .finally(() => {
+        holder.removeFromParent();
+        holder.remove(obj);
+      });
+  }
+
+  /** 試玩結束（按 Esc）時通知編輯器 */
+  onPlayEnd: ((s: PlayStats) => void) | null = null;
 
   constructor(private readonly container: HTMLElement) {
     const ecs = new EcsPlugin();
     this.render = new RenderPlugin({ container, background: VIEWPORT_BG, shadows: true });
     this.engine.use(ecs).use(new ScenePlugin()).use(this.render).use(new AssetPlugin()).use(this.terrainPlugin);
     this.world = ecs.world;
+    // 洞的工具：材質一開始就能挖洞（第一次挖洞不卡）
+    this.terrainPlugin.controller.holesReady = true;
     const w = this.world;
     spawn.defaultLights(w, { shadows: true });
     this.camera = spawn.camera(w, { position: [0, 60, 90], target: [0, 0, 0], fov: 50 });
@@ -77,15 +223,48 @@ export class TerrainView3D {
     this.ring.frustumCulled = false;
     this.ring.visible = false;
     w.spawn(Transform, SceneObject.with({ object: this.ring }));
+    this.guide = new THREE.Line(
+      emptyGeometry(),
+      new THREE.LineBasicMaterial({ color: 0x5ee0ff, depthTest: false, transparent: true }),
+    );
+    this.guide.renderOrder = 998;
+    this.guide.frustumCulled = false;
+    this.guide.visible = false;
+    w.spawn(Transform, SceneObject.with({ object: this.guide }));
+    this.colliderLines = new THREE.LineSegments(
+      emptyGeometry(),
+      new THREE.LineBasicMaterial({ color: 0xff5a5a, transparent: true, opacity: 0.9 }),
+    );
+    this.colliderLines.frustumCulled = false;
+    this.markers = new THREE.LineSegments(
+      emptyGeometry(),
+      new THREE.LineBasicMaterial({ vertexColors: true, depthTest: false, transparent: true }),
+    );
+    this.markers.renderOrder = 999;
+    this.markers.frustumCulled = false;
+    this.markers.visible = false; // 沒有點時不畫（空的幾何）
+    w.spawn(Transform, SceneObject.with({ object: this.markers }));
+    this.colliderLines.visible = false;
+    w.spawn(Transform, SceneObject.with({ object: this.colliderLines }));
 
     // 左鍵拖曳是筆刷：在攝影機控制之前攔下來（捕獲階段）；Alt＋左鍵、右鍵照常給攝影機
     container.addEventListener(
       'pointerdown',
       (e) => {
+        // 只管按在 3D 畫布上的：畫面上面的說明、小地圖、按鈕要自己收到點擊（捕獲階段比它們先拿到事件）
+        if (!(e.target instanceof HTMLCanvasElement && e.target.parentElement === container)) return;
+        if (this.play) {
+          // 試玩：拖曳轉攝影機
+          e.stopPropagation();
+          container.setPointerCapture(e.pointerId);
+          this.lastPointer = { x: e.clientX, y: e.clientY };
+          return;
+        }
         if (e.button !== 0 || e.altKey || e.shiftKey || e.metaKey || e.ctrlKey) return;
         e.stopPropagation();
         container.setPointerCapture(e.pointerId);
         this.lastPointer = { x: e.clientX, y: e.clientY };
+        this.pressure = penPressure(e);
         this.updateHover();
         this.stroking = true;
         this.strokeFirst = true;
@@ -93,7 +272,16 @@ export class TerrainView3D {
       true,
     );
     container.addEventListener('pointermove', (e) => {
+      if (this.play) {
+        if (e.buttons && this.lastPointer) {
+          this.play.yaw -= (e.clientX - this.lastPointer.x) * 0.006;
+          this.play.pitch = Math.max(-0.4, Math.min(1.2, this.play.pitch + (e.clientY - this.lastPointer.y) * 0.004));
+        }
+        this.lastPointer = { x: e.clientX, y: e.clientY };
+        return;
+      }
       this.lastPointer = { x: e.clientX, y: e.clientY };
+      this.pressure = penPressure(e);
       this.updateHover();
     });
     const end = () => {
@@ -117,12 +305,24 @@ export class TerrainView3D {
         const v = this.terrainPlugin.controller.viewOf(this.entity);
         if (v !== this.lastView) {
           this.lastView = v;
-          if (v) this.onBuilt?.();
+          if (v) {
+            setTerrainOverlay(v.material, this.overlay);
+            this.onBuilt?.();
+            // 先編譯 GPU 筆刷（第一筆不卡）；下一幀做，地形先畫出來
+            requestAnimationFrame(() => {
+              if (!this.stroking) void this.terrainPlugin.controller.prewarmBrush(this.entity);
+              if (!this.play) this.precompile(this.playBody);
+            });
+          }
+        }
+        if (this.play) {
+          this.stepPlay(Math.min(0.05, t.delta));
+          return;
         }
         // 攝影機在動時，滑鼠底下的位置也跟著變
         if (this.lastPointer) this.updateHover();
         if (this.stroking && this.hover) {
-          this.onStroke?.(this.hover, Math.min(0.05, t.delta), this.strokeFirst);
+          this.onStroke?.(this.hover, Math.min(0.05, t.delta), this.strokeFirst, this.pressure);
           this.strokeFirst = false;
           this.updateRing();
         }
@@ -150,6 +350,8 @@ export class TerrainView3D {
   refresh(rect?: GridRect | null): void {
     this.terrainPlugin.controller.refresh(this.entity, rect);
     this.updateRing();
+    this.updateGuide();
+    this.updateMarkers();
   }
 
   /** 開始畫一筆（碰撞體、植被放開滑鼠才更新） */
@@ -176,6 +378,11 @@ export class TerrainView3D {
     this.terrainPlugin.controller.refreshFoliage(this.entity, rect);
   }
 
+  /** 植被在這個範圍（地形座標）重建（擺放的位置改了、規則用到的貼圖改了） */
+  refreshFoliageArea(rect: { x0: number; z0: number; x1: number; z1: number }): void {
+    this.terrainPlugin.controller.refreshFoliageArea(this.entity, rect);
+  }
+
   /** 每種植被幾棵 */
   foliageCounts(): number[] {
     return this.terrainPlugin.controller.foliageCounts(this.entity);
@@ -198,10 +405,442 @@ export class TerrainView3D {
     if (u) u.value = tile;
   }
 
+  /**
+   * 疊加顯示：坡度、等高線、能不能走；colliders 為 true 時畫出植被的碰撞體
+   * @param overlay 設定
+   * @param colliders 顯示植被的碰撞體
+   */
+  setOverlay(overlay: TerrainOverlay, colliders: boolean): void {
+    this.overlay = overlay;
+    const v = this.terrainPlugin.controller.viewOf(this.entity);
+    if (v) setTerrainOverlay(v.material, overlay);
+    this.showColliders = colliders;
+    this.updateColliders();
+  }
+
+  /** 植被的碰撞體外框重畫（植被改了之後） */
+  updateColliders(): void {
+    this.colliderLines.visible = this.showColliders;
+    if (!this.showColliders) return;
+    const list = this.terrainPlugin.controller.foliageColliders(this.entity);
+    const out: number[] = [];
+    const seg = 12;
+    const p = new THREE.Vector3();
+    const q = new THREE.Vector3();
+    for (const c of list) {
+      // 圓柱（膠囊也畫成圓柱）：上下兩個圓與四條直線；球：三個圓
+      const rings: [number, THREE.Vector3, THREE.Vector3][] =
+        c.shape === 'ball'
+          ? [
+              [0, new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, 1)],
+              [0, new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0)],
+              [0, new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)],
+            ]
+          : [
+              [-c.halfHeight, new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, 1)],
+              [c.halfHeight, new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, 1)],
+            ];
+      for (const [y, a, b] of rings)
+        for (let i = 0; i < seg; i++) {
+          const t0 = (i / seg) * Math.PI * 2;
+          const t1 = ((i + 1) / seg) * Math.PI * 2;
+          for (const [t, v] of [
+            [t0, p],
+            [t1, q],
+          ] as const) {
+            v.set(0, y, 0)
+              .addScaledVector(a, Math.cos(t) * c.radius)
+              .addScaledVector(b, Math.sin(t) * c.radius)
+              .applyQuaternion(c.rotation)
+              .add(c.position);
+          }
+          out.push(p.x, p.y, p.z, q.x, q.y, q.z);
+        }
+      if (c.shape !== 'ball')
+        for (let i = 0; i < 4; i++) {
+          const t = (i / 4) * Math.PI * 2;
+          const dx = Math.cos(t) * c.radius;
+          const dz = Math.sin(t) * c.radius;
+          p.set(dx, -c.halfHeight, dz).applyQuaternion(c.rotation).add(c.position);
+          q.set(dx, c.halfHeight, dz).applyQuaternion(c.rotation).add(c.position);
+          out.push(p.x, p.y, p.z, q.x, q.y, q.z);
+        }
+    }
+    this.colliderLines.geometry.dispose();
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(out), 3));
+    this.colliderLines.geometry = g;
+  }
+
+  /** 試玩中 */
+  get playing(): boolean {
+    return !!this.play;
+  }
+
+  /**
+   * 開始試玩：角色放在 (x, z)（省略時放在攝影機看的地方）
+   * @param maxSlope 走得上去的最大坡度（度）
+   */
+  startPlay(maxSlope: number, at?: { x: number; z: number }): void {
+    const data = this.data;
+    if (!data || this.play) return;
+    const w = this.world;
+    const restore = this.getCamera();
+    const spot = at ?? { x: restore.target[0], z: restore.target[2] };
+    const hm = data.heights;
+    const holes = () => this.data?.holes;
+    const walker = new Walker(
+      (x, z) => ((holes()?.sample(x, z, 0) ?? 0) >= 0.5 ? Number.NaN : this.data!.heights.sample(x, z)),
+      spot.x,
+      spot.z,
+      { maxSlope, water: data.file.water?.level ?? null, inside: (x, z) => hm.contains(x, z) },
+    );
+    const body = this.playModel?.object ?? this.playBody;
+    body.visible = true;
+    const bodyEntity = w.spawn(Transform, SceneObject.with({ object: body }));
+    // 路線重新開始
+    this.trailCount = 0;
+    this.trail.geometry.setDrawRange(0, 0);
+    if (!this.trail.parent) this.render.scene.add(this.trail);
+    this.trail.visible = true;
+    // 拿掉攝影機控制（離開時加回去）
+    const orbit = { ...w.require(this.camera, OrbitControl) } as Record<string, unknown>;
+    w.remove(this.camera, OrbitControl);
+    const keys = new Set<string>();
+    const down = (e: KeyboardEvent) => {
+      // 試玩時鍵盤都給角色（不觸發編輯器的快速鍵）
+      e.stopImmediatePropagation();
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        this.stopPlay();
+        return;
+      }
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (!e.repeat && this.play) this.play.jump = true;
+      }
+      if (!e.repeat && this.play && e.code === 'KeyV') this.play.firstPerson = !this.play.firstPerson;
+      if (!e.repeat && this.play && e.code === 'KeyR') this.restartPlay();
+      keys.add(e.code);
+    };
+    const up = (e: KeyboardEvent) => {
+      e.stopImmediatePropagation();
+      keys.delete(e.code);
+    };
+    const blur = () => keys.clear();
+    const wheel = (e: WheelEvent) => {
+      if (!this.play) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.play.distance = Math.max(2, Math.min(30, this.play.distance * Math.exp(e.deltaY * 0.001)));
+    };
+    addEventListener('keydown', down, true);
+    addEventListener('keyup', up, true);
+    addEventListener('blur', blur);
+    this.container.addEventListener('wheel', wheel, { capture: true, passive: false });
+    const [px, , pz] = restore.position;
+    this.play = {
+      walker,
+      body,
+      bodyEntity,
+      keys,
+      jump: false,
+      yaw: Math.atan2(px - spot.x, pz - spot.z),
+      pitch: 0.35,
+      distance: 7,
+      bodyOffset: this.playModel ? 0 : 0.9,
+      firstPerson: false,
+      time: 0,
+      walked: 0,
+      last: { x: walker.x, y: walker.y, z: walker.z },
+      heading: Math.atan2(px - spot.x, pz - spot.z) + Math.PI,
+      restore,
+      orbit,
+      off: () => {
+        removeEventListener('keydown', down, true);
+        removeEventListener('keyup', up, true);
+        removeEventListener('blur', blur);
+        this.container.removeEventListener('wheel', wheel, { capture: true });
+      },
+    };
+    this.ring.visible = false;
+    this.lastPointer = null;
+    this.setHover(null);
+  }
+
+  /** 結束試玩：攝影機回到原來的地方（走過的路線留在地上） */
+  stopPlay(): void {
+    const p = this.play;
+    if (!p) return;
+    this.play = null;
+    p.off();
+    p.body.visible = true;
+    this.world.destroy(p.bodyEntity);
+    this.world.add(this.camera, OrbitControl, p.orbit as never);
+    this.setCamera(p.restore);
+    this.onPlayEnd?.(this.playStats(p));
+  }
+
+  /** 回到起點、重新計時（R） */
+  private restartPlay(): void {
+    const p = this.play;
+    if (!p) return;
+    p.walker.respawn();
+    p.time = 0;
+    p.walked = 0;
+    p.last = { x: p.walker.x, y: p.walker.y, z: p.walker.z };
+    this.trailCount = 0;
+    this.trail.geometry.setDrawRange(0, 0);
+  }
+
+  /** 清掉試玩走過的路線 */
+  clearTrail(): void {
+    this.trailCount = 0;
+    this.trail.geometry.setDrawRange(0, 0);
+    this.trail.visible = false;
+  }
+
+  private playStats(p: NonNullable<typeof this.play>): PlayStats {
+    return { time: p.time, distance: p.walked, speed: 0, firstPerson: p.firstPerson, swimming: p.walker.swimming };
+  }
+
+  /** 路線加一點（離上一點超過半公尺才加） */
+  private addTrailPoint(x: number, y: number, z: number): void {
+    const pos = this.trail.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const n = this.trailCount;
+    if (n > 0) {
+      const dx = pos.getX(n - 1) - x;
+      const dz = pos.getZ(n - 1) - z;
+      if (dx * dx + dz * dz < 0.25) return;
+    }
+    if (n >= TRAIL_MAX) return;
+    pos.setXYZ(n, x, y + 0.15, z);
+    pos.needsUpdate = true;
+    this.trailCount = n + 1;
+    this.trail.geometry.setDrawRange(0, this.trailCount);
+  }
+
+  private stepPlay(dt: number): void {
+    const p = this.play!;
+    const k = p.keys;
+    const axis = (a: string[], b: string[]) => (a.some((c) => k.has(c)) ? 1 : 0) - (b.some((c) => k.has(c)) ? 1 : 0);
+    p.walker.step(
+      {
+        forward: axis(['KeyW', 'ArrowUp'], ['KeyS', 'ArrowDown']),
+        right: axis(['KeyD', 'ArrowRight'], ['KeyA', 'ArrowLeft']),
+        jump: p.jump,
+        run: k.has('ShiftLeft') || k.has('ShiftRight'),
+        yaw: p.yaw,
+      },
+      dt,
+    );
+    p.jump = false;
+    const w = p.walker;
+    // 計時、距離、面向移動的方向
+    const dx = w.x - p.last.x;
+    const dz = w.z - p.last.z;
+    const moved = Math.hypot(dx, dz);
+    // 掉下去重生（一下子移動很遠）不算距離
+    if (moved < 5) p.walked += Math.hypot(moved, w.y - p.last.y);
+    p.time += dt;
+    const speed = dt > 0 ? moved / dt : 0;
+    if (moved > 1e-4 && moved < 5) {
+      const target = Math.atan2(dx, dz);
+      let d = target - p.heading;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      p.heading += d * Math.min(1, dt * 12);
+    }
+    p.last = { x: w.x, y: w.y, z: w.z };
+    this.addTrailPoint(w.x, w.y, w.z);
+    const t = this.world.require(p.bodyEntity, Transform);
+    t.position.set(w.x, w.y + p.bodyOffset, w.z);
+    t.rotation.setFromAxisAngle(new THREE.Vector3(0, 1, 0), p.heading);
+    // 模型的動畫：走路時換成走路的動作
+    const model = this.playModel;
+    if (model?.mixer && p.body === model.object) {
+      const walking = speed > 0.5 && !w.swimming ? 1 : 0;
+      if (model.walk) {
+        const cur = model.walk.getEffectiveWeight();
+        const next = cur + (walking - cur) * Math.min(1, dt * 8);
+        model.walk.setEffectiveWeight(next);
+        model.walk.timeScale = Math.max(0.6, speed / 2.5);
+        model.idle?.setEffectiveWeight(1 - next);
+      }
+      model.mixer.update(dt);
+    }
+    p.body.visible = !p.firstPerson;
+    this.onPlayTick?.({ ...this.playStats(p), speed });
+    const cam = this.world.require(this.camera, Transform);
+    if (p.firstPerson) {
+      // 第一人稱：眼睛的高度，往 yaw 的反方向看（和第三人稱的攝影機一樣用滑鼠拖曳轉）
+      const eye = new THREE.Vector3(w.x, w.y + 1.65, w.z);
+      cam.position.copy(eye);
+      const cp = Math.cos(p.pitch);
+      lookAt(
+        cam,
+        new THREE.Vector3(eye.x - Math.sin(p.yaw) * cp, eye.y - Math.sin(p.pitch), eye.z - Math.cos(p.yaw) * cp),
+      );
+      return;
+    }
+    // 攝影機在角色後上方
+    const head = new THREE.Vector3(w.x, w.y + 1.6, w.z);
+    const cp = Math.cos(p.pitch);
+    cam.position.set(
+      head.x + Math.sin(p.yaw) * cp * p.distance,
+      head.y + Math.sin(p.pitch) * p.distance,
+      head.z + Math.cos(p.yaw) * cp * p.distance,
+    );
+    // 不要鑽到地面下
+    const data = this.data;
+    if (data?.heights.contains(cam.position.x, cam.position.z))
+      cam.position.y = Math.max(cam.position.y, data.heights.sample(cam.position.x, cam.position.z) + 0.4);
+    lookAt(cam, head);
+  }
+
+  /** 攝影機的位置與看的點（相機書籤用） */
+  getCamera(): { position: [number, number, number]; target: [number, number, number] } {
+    const t = this.world.require(this.camera, Transform);
+    const o = this.world.require(this.camera, OrbitControl);
+    const target = o.target ?? new THREE.Vector3();
+    return {
+      position: t.position.toArray() as [number, number, number],
+      target: target.toArray() as [number, number, number],
+    };
+  }
+
+  /** 攝影機移到書籤的位置 */
+  setCamera(c: { position: [number, number, number]; target: [number, number, number] }): void {
+    const t = this.world.require(this.camera, Transform);
+    const o = this.world.require(this.camera, OrbitControl);
+    t.position.fromArray(c.position);
+    o.target = new THREE.Vector3().fromArray(c.target);
+    lookAt(t, o.target);
+  }
+
+  /** 攝影機平移到看著 (x, z)（小地圖點一下） */
+  jumpTo(x: number, z: number): void {
+    if (!this.data) return;
+    const t = this.world.require(this.camera, Transform);
+    const o = this.world.require(this.camera, OrbitControl);
+    const y = this.data.heights.sample(x, z);
+    const target = o.target ?? new THREE.Vector3();
+    const d = new THREE.Vector3(x, y, z).sub(target);
+    t.position.add(d);
+    o.target = target.clone().add(d);
+    lookAt(t, o.target);
+  }
+
+  /** 小地圖用：攝影機在地面上的位置與看的方向（弧度，從 +x 往 +z） */
+  cameraOnMap(): { x: number; z: number; tx: number; tz: number } {
+    const t = this.world.require(this.camera, Transform);
+    const o = this.world.require(this.camera, OrbitControl);
+    const target = o.target ?? new THREE.Vector3();
+    return { x: t.position.x, z: t.position.z, tx: target.x, tz: target.z };
+  }
+
   /** 筆刷的半徑（畫圓用） */
   setBrushRadius(r: number): void {
     this.radius = r;
     this.updateRing();
+  }
+
+  /**
+   * 筆刷的外框：圓形，或形狀圖的正方形（旋轉 angle 弧度）
+   * @param square 是形狀圖
+   * @param angle 旋轉
+   */
+  setBrushShape(square: boolean, angle: number): void {
+    this.brushSquare = square;
+    this.brushAngle = angle;
+    this.updateRing();
+  }
+
+  /**
+   * 輔助線：貼著地面畫一條折線（坡道、路、河）；null 時不畫
+   * @param points 地形座標的點
+   * @param color 顏色
+   */
+  setGuide(points: { x: number; z: number }[] | null, color = 0x5ee0ff): void {
+    this.guidePoints = points && points.length >= 2 ? points : null;
+    (this.guide.material as THREE.LineBasicMaterial).color.set(color);
+    this.updateGuide();
+  }
+
+  /**
+   * 曲線的控制點（小圓圈；選取的那一點是黃色）
+   * @param points 地形座標的點
+   * @param selected 選取的是第幾點（-1：沒有）
+   */
+  setMarkers(points: { x: number; z: number }[], selected: number): void {
+    this.markerPoints = points;
+    this.markerSelected = selected;
+    this.updateMarkers();
+  }
+
+  private updateMarkers(): void {
+    const data = this.data;
+    const pos: number[] = [];
+    const col: number[] = [];
+    if (data) {
+      const seg = 16;
+      this.markerPoints.forEach((p, k) => {
+        const r = k === this.markerSelected ? 1.1 : 0.8;
+        const [cr, cg, cb] = k === this.markerSelected ? [1, 0.82, 0.4] : [1, 1, 1];
+        for (let i = 0; i < seg; i++) {
+          for (const t of [i / seg, (i + 1) / seg]) {
+            const x = p.x + Math.cos(t * Math.PI * 2) * r;
+            const z = p.z + Math.sin(t * Math.PI * 2) * r;
+            pos.push(x, data.heights.sample(x, z) + 0.2, z);
+            col.push(cr, cg, cb);
+          }
+        }
+      });
+    }
+    this.markers.geometry.dispose();
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(col), 3));
+    this.markers.visible = pos.length > 0;
+    this.markers.geometry = g;
+  }
+
+  /** 洞改了：更新畫面與碰撞體（第一次有洞時重建材質） */
+  refreshHoles(): void {
+    this.terrainPlugin.controller.refreshHoles(this.entity);
+  }
+
+  /** 路與河改了：重建河的水面 */
+  refreshPaths(): void {
+    this.terrainPlugin.controller.refreshPaths(this.entity);
+  }
+
+  private updateGuide(): void {
+    const pts = this.guidePoints;
+    const data = this.data;
+    this.guide.visible = !!pts && pts.length >= 2 && !!data;
+    if (!pts || pts.length < 2 || !data) return;
+    const out: number[] = [];
+    const step = Math.max(0.25, Math.min(data.heights.cellX, data.heights.cellZ));
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / step));
+      for (let k = 0; k <= n; k++) {
+        if (i > 0 && k === 0) continue;
+        const x = a.x + ((b.x - a.x) * k) / n;
+        const z = a.z + ((b.z - a.z) * k) / n;
+        out.push(x, data.heights.sample(x, z) + 0.15, z);
+      }
+    }
+    this.guide.geometry.dispose();
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(out), 3));
+    this.guide.geometry = g;
+  }
+
+  /** 螢幕的位置（clientX、clientY）在地形上的點；滑鼠現在的位置用 hoverPoint */
+  get hoverPoint(): TerrainPoint | null {
+    return this.hover;
   }
 
   /** 鏡頭對準整塊地形 */
@@ -257,12 +896,43 @@ export class TerrainView3D {
     this.ring.visible = !!p && !!data;
     if (!p || !data) return;
     const pos = this.ring.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const c = Math.cos(this.brushAngle);
+    const s = Math.sin(this.brushAngle);
     for (let i = 0; i <= this.ringPoints; i++) {
-      const a = (i / this.ringPoints) * Math.PI * 2;
-      const x = p.x + Math.cos(a) * this.radius;
-      const z = p.z + Math.sin(a) * this.radius;
+      const t = i / this.ringPoints;
+      let u: number;
+      let v: number;
+      if (this.brushSquare) {
+        // 正方形的四個邊（每邊 1/4 的點）
+        const side = Math.min(3, Math.floor(t * 4));
+        const f = t * 4 - side;
+        [u, v] = [
+          [-1 + 2 * f, -1],
+          [1, -1 + 2 * f],
+          [1 - 2 * f, 1],
+          [-1, 1 - 2 * f],
+        ][side];
+      } else {
+        u = Math.cos(t * Math.PI * 2);
+        v = Math.sin(t * Math.PI * 2);
+      }
+      // 和 brushWeightAt 一樣的旋轉（形狀圖的座標 → 地形座標）
+      const x = p.x + (u * c - v * s) * this.radius;
+      const z = p.z + (u * s + v * c) * this.radius;
       pos.setXYZ(i, x, data.heights.sample(x, z) + 0.05, z);
     }
     pos.needsUpdate = true;
   }
+}
+
+/** 數位板的筆壓（0～1）；滑鼠、觸控、不支援筆壓時 1 */
+function penPressure(e: PointerEvent): number {
+  return e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 1;
+}
+
+/** 空的線（還沒有點）：先放一個空的 position，著色器編譯時才找得到 */
+function emptyGeometry(): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
+  return g;
 }

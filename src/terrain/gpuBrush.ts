@@ -5,12 +5,14 @@
  * - 放開滑鼠：把這一筆改到的範圍從 A 讀回 CPU 的高度圖（存檔、物理、植被、heightAt 用），
  *   再複製回原本的高度貼圖，著色器改回讀它
  * 算法和 CPU 的 applyHeightBrush 一樣（升高、降低、平滑、整平）；雜訊筆刷在 CPU 上算。
+ * 形狀（stamp）放在一張小貼圖、在著色器裡旋轉取樣；遮罩（mask）在這一筆第一次用到時在 CPU 上算成一張整塊地形的貼圖
+ * （這一筆畫的過程中遮罩不變，例如坡度遮罩用的是開始畫時的坡度）。
  * 畫的過程中 CPU 的高度圖還是舊的（筆刷的圓、游標的高度用舊的），放開滑鼠才更新。
  */
 import * as THREE from 'three';
 import { StorageTexture } from 'three/webgpu';
 import { tsl } from '../render/tsl';
-import type { HeightTool, HeightToolOptions, TerrainBrush } from './brushes';
+import type { BrushStamp, HeightTool, HeightToolOptions, TerrainBrush } from './brushes';
 import type { GridRect, Heightmap } from './heightmap';
 
 /** GPU 筆刷要用的繪製器功能（WebGPURenderer） */
@@ -61,7 +63,20 @@ export class GpuHeightBrush {
     amount: tsl.uniform(0),
     k: tsl.uniform(0),
     target: tsl.uniform(0),
+    useStamp: tsl.uniform(0, 'int'),
+    stampN: tsl.uniform(2, 'int'),
+    cosA: tsl.uniform(1),
+    sinA: tsl.uniform(0),
+    useMask: tsl.uniform(0, 'int'),
   };
+  /** 形狀圖（換形狀時換 value） */
+  private readonly stampTex = new THREE.DataTexture(new Float32Array(4), 2, 2, THREE.RedFormat, THREE.FloatType);
+  private readonly stampNode = tsl.texture(this.stampTex);
+  private stampOf: unknown = null;
+  /** 遮罩（整塊地形，這一筆第一次用到時算） */
+  private readonly maskTex: THREE.DataTexture;
+  private readonly maskNode: ReturnType<typeof tsl.texture>;
+  private maskOf: unknown = null;
   private readonly node: { count: number | null };
   /** 這一筆改到的範圍（放開滑鼠時讀回 CPU） */
   private dirty: GridRect | null = null;
@@ -81,6 +96,19 @@ export class GpuHeightBrush {
   ) {
     this.a = storage(hm.cols, hm.rows);
     this.b = storage(hm.cols, hm.rows);
+    this.maskTex = new THREE.DataTexture(
+      new Float32Array(hm.cols * hm.rows),
+      hm.cols,
+      hm.rows,
+      THREE.RedFormat,
+      THREE.FloatType,
+    );
+    this.maskNode = tsl.texture(this.maskTex);
+    for (const t of [this.stampTex, this.maskTex]) {
+      t.minFilter = t.magFilter = THREE.NearestFilter;
+      t.generateMipmaps = false;
+      t.needsUpdate = true;
+    }
     const {
       Fn,
       textureLoad,
@@ -118,7 +146,28 @@ export class GpuHeightBrush {
       const d = sqrt(dx.mul(dx).add(dz.mul(dz)));
       // 和 brushWeight 一樣：inner 以內 1，之後平滑降到半徑處 0
       const t = clamp(d.sub(u.inner).div(max(u.radius.sub(u.inner), float(1e-6))), 0, 1);
-      const w = select(d.greaterThanEqual(u.radius), float(0), float(1).sub(t.mul(t).mul(float(3).sub(t.mul(2)))));
+      const round = select(d.greaterThanEqual(u.radius), float(0), float(1).sub(t.mul(t).mul(float(3).sub(t.mul(2)))));
+      // 形狀圖：和 brushWeightAt 一樣轉回形狀圖的座標（-1～1），雙線性取樣
+      const su = dx.mul(u.cosA).add(dz.mul(u.sinA)).div(u.radius);
+      const sv = dx.mul(u.sinA).negate().add(dz.mul(u.cosA)).div(u.radius);
+      const n1 = float(u.stampN.sub(1));
+      const fx = clamp(su.add(1).mul(0.5).mul(n1), 0, n1);
+      const fy = clamp(sv.add(1).mul(0.5).mul(n1), 0, n1);
+      const x0 = min(int(fx.floor()), u.stampN.sub(2));
+      const y0 = min(int(fy.floor()), u.stampN.sub(2));
+      const tx = fx.sub(float(x0));
+      const ty = fy.sub(float(y0));
+      const sAt = (xx: unknown, yy: unknown) => this.stampNode.load(ivec2(xx, yy)).r;
+      const top = sAt(x0, y0)
+        .mul(float(1).sub(tx))
+        .add(sAt(x0.add(1), y0).mul(tx));
+      const bottom = sAt(x0, y0.add(1))
+        .mul(float(1).sub(tx))
+        .add(sAt(x0.add(1), y0.add(1)).mul(tx));
+      const inside = su.abs().lessThan(1).and(sv.abs().lessThan(1));
+      const shaped = select(inside, top.mul(float(1).sub(ty)).add(bottom.mul(ty)), float(0));
+      const masked = select(u.useMask.equal(1), clamp(this.maskNode.load(ivec2(c, r)).r, 0, 1), float(1));
+      const w = select(u.useStamp.equal(1), shaped, round).mul(masked);
       const h = at(c, r);
       let avg = float(0);
       for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) avg = avg.add(at(c.add(dc), r.add(dr)));
@@ -155,12 +204,17 @@ export class GpuHeightBrush {
    * @returns 改到的格點範圍；在地形外面時 null
    */
   apply(tool: HeightTool, b: TerrainBrush, dt: number, options: HeightToolOptions = {}): GridRect | null {
+    const first = !this.active;
     if (!this.active) this.begin();
     const hm = this.hm;
-    const c0 = Math.max(0, Math.floor(hm.colOf(b.x - b.radius)));
-    const c1 = Math.min(hm.cols - 1, Math.ceil(hm.colOf(b.x + b.radius)));
-    const r0 = Math.max(0, Math.floor(hm.rowOf(b.z - b.radius)));
-    const r1 = Math.min(hm.rows - 1, Math.ceil(hm.rowOf(b.z + b.radius)));
+    // 形狀圖旋轉時，正方形的角在 √2 × 半徑
+    const reach = b.stamp ? b.radius * Math.SQRT2 : b.radius;
+    const c0 = Math.max(0, Math.floor(hm.colOf(b.x - reach)));
+    const c1 = Math.min(hm.cols - 1, Math.ceil(hm.colOf(b.x + reach)));
+    const r0 = Math.max(0, Math.floor(hm.rowOf(b.z - reach)));
+    const r1 = Math.min(hm.rows - 1, Math.ceil(hm.rowOf(b.z + reach)));
+    this.setStamp(b.stamp ?? null);
+    this.setMask(b.mask ?? null, first);
     if (c0 > c1 || r0 > r1) return null;
     const rect = { c0, r0, c1, r1 };
     const u = this.u;
@@ -172,6 +226,8 @@ export class GpuHeightBrush {
     u.bz.value = b.z;
     u.radius.value = b.radius;
     u.inner.value = b.radius * (1 - Math.max(0, Math.min(1, b.falloff)));
+    u.cosA.value = Math.cos(b.angle ?? 0);
+    u.sinA.value = Math.sin(b.angle ?? 0);
     u.amount.value = b.strength * dt;
     u.k.value = Math.min(1, b.strength * dt);
     u.target.value = options.target ?? hm.sample(b.x, b.z);
@@ -191,6 +247,36 @@ export class GpuHeightBrush {
         }
       : rect;
     return rect;
+  }
+
+  /** 換形狀圖（同一個形狀不重新上傳） */
+  private setStamp(stamp: BrushStamp | null): void {
+    const u = this.u;
+    u.useStamp.value = stamp ? 1 : 0;
+    if (!stamp || stamp === this.stampOf) return;
+    this.stampOf = stamp;
+    const t = new THREE.DataTexture(stamp.data.slice(), stamp.size, stamp.size, THREE.RedFormat, THREE.FloatType);
+    t.minFilter = t.magFilter = THREE.NearestFilter;
+    t.generateMipmaps = false;
+    t.needsUpdate = true;
+    const old = this.stampNode.value;
+    this.stampNode.value = t;
+    if (old !== this.stampTex) old.dispose();
+    u.stampN.value = stamp.size;
+  }
+
+  /** 遮罩：這一筆第一次用到時算（之後同一筆裡不重算，遮罩函式每一下都換新的也一樣） */
+  private setMask(mask: ((x: number, z: number) => number) | null, first: boolean): void {
+    this.u.useMask.value = mask ? 1 : 0;
+    if (!mask || (!first && this.maskOf)) return;
+    this.maskOf = mask;
+    const hm = this.hm;
+    const data = this.maskTex.image.data as Float32Array;
+    for (let r = 0; r < hm.rows; r++) {
+      const z = hm.zOf(r);
+      for (let c = 0; c < hm.cols; c++) data[r * hm.cols + c] = mask(hm.xOf(c), z);
+    }
+    this.maskTex.needsUpdate = true;
   }
 
   /**
@@ -217,6 +303,7 @@ export class GpuHeightBrush {
     }
     this.display.value = this.heights;
     this.active = false;
+    this.maskOf = null;
     return rect;
   }
 
@@ -225,5 +312,8 @@ export class GpuHeightBrush {
     if (this.active) this.display.value = this.heights;
     this.a.dispose();
     this.b.dispose();
+    this.maskTex.dispose();
+    if (this.stampNode.value !== this.stampTex) this.stampNode.value.dispose();
+    this.stampTex.dispose();
   }
 }

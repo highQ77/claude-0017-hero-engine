@@ -3,6 +3,8 @@ import type { EcsPlugin, World } from '../ecs';
 import { HeightfieldKey } from '../scene/keys';
 import { registerSceneCodecs } from '../scene/SceneFile';
 import { TerrainKey } from './keys';
+import { holeCells } from './terrainData';
+import { streamTerrain, terrainStreamerCodec } from './tiles';
 import { StickToTerrain, TerrainController, stickToTerrain, stickToTerrainCodec, terrainCodec } from './Terrain';
 export { TerrainKey } from './keys';
 
@@ -38,9 +40,29 @@ export class TerrainPlugin implements Plugin {
     const controller = (this._controller = new TerrainController(ecs.world));
     ecs.world.setResource(TerrainKey, controller);
     // 物理的 heightfield 碰撞體用地形的高度
-    ecs.world.setResource(HeightfieldKey, { heightfieldOf: (e) => controller.viewOf(e)?.data.heights ?? null });
-    this.offCodecs = registerSceneCodecs(ecs.world, [terrainCodec as never, stickToTerrainCodec as never]);
+    // 有洞時加上每一格是不是洞（物理改用三角形網格，洞的地方沒有碰撞）
+    ecs.world.setResource(HeightfieldKey, {
+      heightfieldOf: (e) => {
+        const d = controller.viewOf(e)?.data;
+        if (!d) return null;
+        const holes = holeCells(d.holes, d.heights);
+        if (!holes) return d.heights;
+        const { cols, rows, sizeX, sizeZ, data } = d.heights;
+        return { cols, rows, sizeX, sizeZ, data, holes };
+      },
+    });
+    this.offCodecs = registerSceneCodecs(ecs.world, [
+      terrainCodec as never,
+      stickToTerrainCodec as never,
+      terrainStreamerCodec as never,
+    ]);
     ecs.addSystem({ name: 'terrain', priority: TERRAIN_PRIORITY, run: () => controller.update() });
+    // 很大的地圖：依攝影機載入、卸載區塊
+    ecs.addSystem({
+      name: 'terrain-stream',
+      priority: TERRAIN_PRIORITY + 1,
+      run: () => streamTerrain(ecs.world),
+    });
     // 貼著地面：在移動（AI、腳本）之後
     const world = ecs.world;
     ecs.addSystem({

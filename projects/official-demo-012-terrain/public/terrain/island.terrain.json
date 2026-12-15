@@ -12,23 +12,27 @@
   "layers": [
     {
       "name": "沙灘",
-      "color": "#d2bd86",
-      "tile": 30
+      "color": "#96733d",
+      "tile": 30,
+      "surface": "sand"
     },
     {
       "name": "草地",
-      "color": "#5d8a34",
-      "tile": 40
+      "color": "#224308",
+      "tile": 40,
+      "surface": "grass"
     },
     {
       "name": "岩石",
-      "color": "#7a746a",
-      "tile": 24
+      "color": "#35322b",
+      "tile": 24,
+      "surface": "rock"
     },
     {
       "name": "雪",
-      "color": "#f2f4f8",
-      "tile": 16
+      "color": "#c2cedf",
+      "tile": 16,
+      "surface": "snow"
     }
   ],
   "autoPaint": [

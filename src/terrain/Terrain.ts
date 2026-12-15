@@ -24,6 +24,9 @@ import { Parent, Transform } from '../scene';
 import { type ComponentCodec, plainCodec } from '../scene/SceneFile';
 import {
   createFoliageMeshes,
+  foliageMeshCount,
+  type FoliageChunkMesh,
+  updateFoliageMeshes,
   FOLIAGE_CHUNK,
   foliageDefCollider,
   foliageDefGeometry,
@@ -34,8 +37,9 @@ import {
   foliageSpacing,
   scatterFoliage,
 } from './foliage';
+import type { FoliageContext } from './foliageScatter';
 import type { GridRect } from './heightmap';
-import { applyHeightBrush, type HeightTool, type HeightToolOptions, type TerrainBrush } from './brushes';
+import { ChannelMap, applyHeightBrush, type HeightTool, type HeightToolOptions, type TerrainBrush } from './brushes';
 import { type GpuBrushRenderer, GpuHeightBrush } from './gpuBrush';
 import {
   createSplatTexture,
@@ -49,12 +53,16 @@ import {
   type TerrainMaterial,
   terrainRaycast,
   updateTerrainHeights,
+  createEdgeTexture,
+  updateEdgeTexture,
 } from './mesh';
-import { type TerrainData, loadTerrain } from './terrainData';
+import { type TerrainData, isHole, loadTerrain } from './terrainData';
+import { type FoliageImpostor, type ImpostorRenderer, createFoliageImpostor, foliageLod } from './foliageImpostor';
+import { createRiverMesh } from './paths';
 import { setPrebuiltMesh, takePrebuiltMesh } from './meshArrays';
 import { scatterFoliageInWorker, terrainWorkerAvailable } from './terrainWorker';
 import { surfaceTexture } from './surfaceTexture';
-import { normalizeTerrainUrl, type TerrainFoliageDef } from './terrainFile';
+import { normalizeTerrainUrl, type TerrainFoliageDef, type TerrainFoliageShape } from './terrainFile';
 
 const log = createLogger('terrain');
 
@@ -103,6 +111,8 @@ export interface TerrainView {
   foliage: THREE.Group;
   /** 水面（地形檔案有 water 時；沒有時 null） */
   water: THREE.Mesh | null;
+  /** 河的水面（地形檔案的 paths 裡的河） */
+  rivers: THREE.Group;
   /** 材質與可以即時改的設定 */
   material: TerrainMaterial;
   /** 用到的資料 */
@@ -136,10 +146,37 @@ interface FoliageType {
   /** 內建形狀的零件是自己建立的（移除時 dispose） */
   ownParts: boolean;
   /** 區塊 'ci,cj' → InstancedMesh */
-  chunks: Map<string, THREE.InstancedMesh[]>;
-  /** 每一棵的碰撞體實體 */
-  colliders: Entity[];
+  chunks: Map<string, FoliageChunkMesh[]>;
+  /** 每一棵的碰撞體實體（每一塊區塊一組） */
+  colliders: Map<string, Entity[]>;
+  /** 碰撞體要重建的區塊（'all'：全部）；植被改完停一下才重建，畫植被時不會每幀重建 */
+  colliderDirty?: Set<string> | 'all';
+  /** 上次植被改了的時間（毫秒） */
+  colliderTime?: number;
+  /** 遠處用的假植被（def.impostor 有設、有繪製器時才有） */
+  impostor?: FoliageImpostor | null;
 }
+
+/** 內建形狀的材質：同樣的形狀、顯示距離共用一個（地形重建時不用重新編譯著色器） */
+const shapeMaterials = new Map<string, THREE.Material>();
+
+/**
+ * 內建形狀共用的材質
+ * @param shape 形狀
+ * @param distance 顯示距離（公尺；0 是一直畫）
+ */
+function sharedShapeMaterial(shape: TerrainFoliageShape, distance: number): THREE.Material {
+  const key = `${shape}:${distance}`;
+  let m = shapeMaterials.get(key);
+  if (!m) shapeMaterials.set(key, (m = foliageShapeMaterial(shape, distance)));
+  return m;
+}
+
+/** 背景編譯著色器時暫時放的圖層（攝影機看不到） */
+const COMPILE_LAYER = 31;
+
+/** 植被停止改變多久之後重建碰撞體（毫秒） */
+const FOLIAGE_COLLIDER_DELAY = 250;
 
 /** 每個世界的控制器（開發時存檔後通知它們重新載入） */
 const controllers = new Set<TerrainController>();
@@ -170,6 +207,7 @@ function cloneData(d: TerrainData): TerrainData {
     foliage: d.foliage?.clone() ?? null,
     splat2: d.splat2?.clone() ?? null,
     foliage2: d.foliage2?.clone() ?? null,
+    holes: d.holes?.clone() ?? null,
   };
 }
 
@@ -177,6 +215,11 @@ function cloneData(d: TerrainData): TerrainData {
 export class TerrainController {
   /** 高度筆刷（paintHeights）在 WebGPU 時用 GPU 算，預設 true；false 時一律在 CPU 上算 */
   gpuBrush = true;
+  /**
+   * 材質一開始就能挖洞（地形編輯器用）：第一次挖洞時不用重建材質、重新編譯著色器（會卡一下）。
+   * 遊戲裡不用設：沒有洞的地形不需要多算這一步
+   */
+  holesReady = false;
   private readonly tracked = new Map<Entity, Tracked>();
   private readonly results: (() => void)[] = [];
   private readonly offs: (() => void)[] = [];
@@ -219,6 +262,12 @@ export class TerrainController {
         return;
       }
       updateTerrainHeights(view.mesh.geometry, tex, hm, rect, this.copier());
+      // 改到邊上：邊外面一格（沒有相鄰區塊的往外延伸）跟著更新
+      if (
+        view.material.edges &&
+        (!rect || rect.c0 <= 1 || rect.r0 <= 1 || rect.c1 >= hm.cols - 2 || rect.r1 >= hm.rows - 2)
+      )
+        updateEdgeTexture(view.material.edges, hm, view.data.file.edges);
       fitTerrainBounds(view.mesh, hm);
       // 正在畫一筆：碰撞體、植被放開滑鼠時（endStroke）才更新
       if (tr0?.stroke) {
@@ -239,6 +288,40 @@ export class TerrainController {
     }
     view.material.splat.needsUpdate = true;
     if (view.material.splat2) view.material.splat2.needsUpdate = true;
+    if (view.material.holes) view.material.holes.needsUpdate = true;
+  }
+
+  /**
+   * 洞改了（data.holes）：更新畫面與碰撞體。第一次有洞（或洞全部拿掉）時重建材質
+   * @param e 有 Terrain 的實體
+   */
+  refreshHoles(e: Entity): void {
+    const tr = this.tracked.get(e);
+    const view = tr?.view;
+    if (!tr || !view) return;
+    const m = view.material;
+    const holes = view.data.holes;
+    if (holes && !m.holesNode) {
+      // 材質沒有洞：重建（會重新編譯著色器）
+      this.build(e, tr, view.data);
+      return;
+    }
+    if (m.holes && m.holesNode) {
+      // 換成這張洞的圖（第一次挖洞、換了大小），或沒有洞時換成空的
+      const want = holes ?? null;
+      if (want && m.holes.image.data !== want.data) {
+        const t = createSplatTexture(want);
+        m.holes.dispose();
+        m.holes = t;
+        m.holesNode.value = t;
+      } else if (!want && m.holes.image.width !== 2) {
+        const t = createSplatTexture(new ChannelMap(2, 2, 1, 1));
+        m.holes.dispose();
+        m.holes = t;
+        m.holesNode.value = t;
+      } else m.holes.needsUpdate = true;
+    }
+    this.rebuildCollider(e);
   }
 
   /**
@@ -252,7 +335,7 @@ export class TerrainController {
   }
 
   /**
-   * 用高度筆刷改高度（和 applyHeightBrush 一樣的參數）。WebGPU 時升高、降低、平滑、整平在 GPU 上算
+   * 用高度筆刷改高度（和 applyHeightBrush 一樣的參數）。WebGPU 時圓形筆刷的升高、降低、平滑、整平在 GPU 上算
    * （放開滑鼠 endStroke 時才讀回 CPU 的高度圖）；其他情況在 CPU 上算並更新畫面
    * @param e 有 Terrain 的實體
    * @param tool 筆刷種類
@@ -272,6 +355,7 @@ export class TerrainController {
     const view = tr?.view;
     if (!tr || !view) return null;
     this.beginStroke(e);
+    // 形狀圖、遮罩也在 GPU 上算（遮罩每一筆算一次）
     const gpu = this.gpuBrushFor(tr, tool);
     if (gpu) {
       const rect = gpu.apply(tool, b, dt, options);
@@ -312,6 +396,26 @@ export class TerrainController {
       });
     }
     return rect;
+  }
+
+  /**
+   * 先把 GPU 筆刷的著色器編譯好（地形編輯器載入地形後呼叫）：第一筆畫下去時不會卡住。
+   * 用強度 0 在地形的一角畫一下（高度不變）
+   * @param e 有 Terrain 的實體
+   */
+  async prewarmBrush(e: Entity): Promise<void> {
+    const tr = this.tracked.get(e);
+    const view = tr?.view;
+    if (!tr || !view || tr.stroke) return;
+    const gpu = this.gpuBrushFor(tr, 'raise');
+    if (!gpu) return;
+    const hm = view.data.heights;
+    const x = hm.xOf(0);
+    const z = hm.zOf(0);
+    const r = Math.min(hm.cellX, hm.cellZ);
+    // 一般、形狀、遮罩的分支都在同一個著色器裡，畫一次就全部編譯好
+    gpu.apply('raise', { x, z, radius: r, strength: 0, falloff: 0.5 }, 0);
+    await gpu.end();
   }
 
   /** WebGPU 而且這種筆刷算得了時的 GPU 筆刷（用到時才建立）；否則 null（在 CPU 上算） */
@@ -357,6 +461,16 @@ export class TerrainController {
   }
 
   /**
+   * 程式改了植被（例如擺放的位置）或植被規則用到的資料（貼圖混合、路）之後呼叫：重建這個範圍的植被
+   * @param e 有 Terrain 的實體
+   * @param rect 地形區域座標的範圍
+   */
+  refreshFoliageArea(e: Entity, rect: FoliageRect): void {
+    const tr = this.tracked.get(e);
+    if (tr?.view) this.rebuildFoliage(e, tr, rect);
+  }
+
+  /**
    * 這個實體的植被一共幾棵（每種植被一個數字；編輯器顯示用）
    * @param e 有 Terrain 的實體
    */
@@ -364,7 +478,7 @@ export class TerrainController {
     const tr = this.tracked.get(e);
     return (tr?.foliage ?? []).map((t) => {
       let n = 0;
-      for (const meshes of t.chunks.values()) n += meshes[0]?.count ?? 0;
+      for (const meshes of t.chunks.values()) n += meshes[0] ? foliageMeshCount(meshes[0]) : 0;
       return n;
     });
   }
@@ -404,8 +518,48 @@ export class TerrainController {
       }
       const current = this.tracked.get(e);
       if (current?.view) this.syncCollider(e, current, t);
-      if (current?.view && current.foliage.length) this.cullFoliage(current);
+      if (current?.view && current.foliage.length) {
+        this.cullFoliage(current);
+        for (const type of current.foliage) this.flushFoliageColliders(e, type);
+      }
     });
+    this.updateUnderwater();
+  }
+
+  /** 攝影機在水面下時改掉的霧與背景（離開水面時換回來） */
+  private underwater: { fog: THREE.Scene['fog']; background: THREE.Scene['background'] } | null = null;
+  private readonly underwaterFog = new THREE.FogExp2(0x0d3550, 0.05);
+
+  /** 攝影機在某個地形的水面下：霧氣、背景換成水的顏色（水面的 underwater 是 false 時不做） */
+  private updateUnderwater(): void {
+    const render = this.world.getResource(RenderKey);
+    const cam = render?.activeCameraObject;
+    if (!render || !cam) return;
+    let hit: { color: string; depth: number } | null = null;
+    for (const tr of this.tracked.values()) {
+      const v = tr.view;
+      const w = v?.data.file.water;
+      if (!v || !w || w.underwater === false) continue;
+      v.mesh.updateWorldMatrix(true, false);
+      cam.getWorldPosition(this._cam).applyMatrix4(this._inv.copy(v.mesh.matrixWorld).invert());
+      if (this._cam.y < w.level && v.data.heights.contains(this._cam.x, this._cam.z)) {
+        hit = { color: w.deepColor, depth: w.depth };
+        break;
+      }
+    }
+    const scene = render.scene;
+    if (hit) {
+      this.underwater ??= { fog: scene.fog, background: scene.background };
+      this.underwaterFog.color.set(hit.color);
+      // 大約 depth × 3 公尺外就看不清楚
+      this.underwaterFog.density = 1.6 / Math.max(1, hit.depth * 3);
+      scene.fog = this.underwaterFog;
+      scene.background = this.underwaterFog.color;
+    } else if (this.underwater) {
+      scene.fog = this.underwater.fog;
+      scene.background = this.underwater.background;
+      this.underwater = null;
+    }
   }
 
   /**
@@ -423,6 +577,12 @@ export class TerrainController {
 
   /** 移除所有地形 */
   dispose(): void {
+    const scene = this.world.getResource(RenderKey)?.scene;
+    if (scene && this.underwater) {
+      scene.fog = this.underwater.fog;
+      scene.background = this.underwater.background;
+      this.underwater = null;
+    }
     for (const off of this.offs) off();
     this.offs.length = 0;
     for (const e of [...this.tracked.keys()]) this.stop(e, false);
@@ -491,19 +651,30 @@ export class TerrainController {
     );
     const splat = createSplatTexture(data.splat);
     const heights = createHeightTexture(data.heights);
+    const edges = createEdgeTexture(data.heights, data.file.edges);
     const splat2 = data.file.layers.length > 4 && data.splat2 ? createSplatTexture(data.splat2) : null;
+    const holes = data.holes
+      ? createSplatTexture(data.holes)
+      : this.holesReady
+        ? createSplatTexture(new ChannelMap(2, 2, 1, 1))
+        : null;
     const material = createTerrainMaterial(
       data.file.layers,
       splat,
       textures,
-      { texture: heights, heightmap: data.heights },
+      { texture: heights, heightmap: data.heights, edges },
       splat2,
+      holes,
     );
     // 大地形：切成區塊、遠處用比較粗的網格（LOD）
     const mesh = createTerrainObject(data.heights, material.material);
     mesh.name = 'terrain';
     // 網格是平的（高度在貼圖裡）：射線改成在高度圖上找交點（render.pick 點得到地面）
-    mesh.raycast = terrainRaycast(mesh, () => (tr.view?.mesh === mesh ? tr.view.data.heights : null));
+    mesh.raycast = terrainRaycast(
+      mesh,
+      () => (tr.view?.mesh === mesh ? tr.view.data.heights : null),
+      () => (tr.view?.mesh === mesh ? (tr.view.data.holes ?? null) : null),
+    );
     tr.castShadow = t.castShadow;
     tr.receiveShadow = t.receiveShadow;
     for (const m of terrainMeshes(mesh)) {
@@ -517,10 +688,37 @@ export class TerrainController {
       ? createWaterMesh(data.file.water, { texture: heights, heightmap: data.heights, node: material.heightNode })
       : null;
     if (water) mesh.add(water);
-    tr.view = { mesh, foliage, material, data, water };
+    const rivers = new THREE.Group();
+    rivers.name = 'rivers';
+    mesh.add(rivers);
+    tr.view = { mesh, foliage, material, data, water, rivers };
+    this.buildRivers(tr.view);
     this.world.add(e, SceneObject).object = mesh;
     this.rebuildCollider(e);
     this.buildFoliage(e, tr);
+  }
+
+  /** 河的水面（依地形檔案的 paths 重建） */
+  private buildRivers(view: TerrainView): void {
+    for (const m of [...view.rivers.children] as THREE.Mesh[]) {
+      m.removeFromParent();
+      m.geometry.dispose();
+      (m.material as THREE.Material).dispose();
+    }
+    for (const p of view.data.file.paths ?? []) {
+      if (p.kind !== 'river') continue;
+      const m = createRiverMesh(p, view.data.heights);
+      if (m) view.rivers.add(m);
+    }
+  }
+
+  /**
+   * 路與河改了（地形檔案的 paths）：重建河的水面（高度跟著現在的河床）
+   * @param e 有 Terrain 的實體
+   */
+  refreshPaths(e: Entity): void {
+    const view = this.tracked.get(e)?.view;
+    if (view) this.buildRivers(view);
   }
 
   // ───────── 植被 ─────────
@@ -530,12 +728,12 @@ export class TerrainController {
     const { data } = view;
     if (!data.foliage && !data.foliage2) return;
     tr.foliage = data.file.foliage.map((def) => {
-      const type: FoliageType = { def, parts: null, ownParts: false, chunks: new Map(), colliders: [] };
+      const type: FoliageType = { def, parts: null, ownParts: false, chunks: new Map(), colliders: new Map() };
       if (def.model) this.loadFoliageModel(e, tr, type, def.model);
       else {
         const shape = def.shape ?? 'tree';
         // 程式產生的形狀（參數、形狀的種子）
-        type.parts = [{ geometry: foliageDefGeometry(def), material: foliageShapeMaterial(shape, def.distance ?? 0) }];
+        type.parts = [{ geometry: foliageDefGeometry(def), material: sharedShapeMaterial(shape, def.distance ?? 0) }];
         type.ownParts = true;
       }
       return type;
@@ -581,6 +779,12 @@ export class TerrainController {
         density2,
         types.map(({ type, channel }) => ({ def: type.def, channel })),
         FOLIAGE_CHUNK,
+        {
+          splat: view.data.splat,
+          splat2: view.data.splat2 ?? null,
+          paths: view.data.file.paths ?? null,
+          foliage: view.data.file.foliage,
+        },
       ).then(
         (result) =>
           this.results.push(() => {
@@ -603,23 +807,30 @@ export class TerrainController {
     const hz = hm.sizeZ / 2;
     const cols = Math.ceil(hm.sizeX / FOLIAGE_CHUNK);
     const rows = Math.ceil(hm.sizeZ / FOLIAGE_CHUNK);
+    const context: FoliageContext = {
+      splat: view.data.splat,
+      splat2: view.data.splat2 ?? null,
+      paths: view.data.file.paths ?? null,
+      foliage: view.data.file.foliage,
+      density,
+      density2,
+    };
     tr.foliage.forEach((type, k) => {
       if (only && type !== only) return;
       if (!type.parts?.length) return;
-      // 位置在格子裡亂數：範圍往外多算一個間距
-      const pad = Math.min(foliageSpacing(type.def.density), FOLIAGE_CHUNK);
+      // 位置在格子裡亂數：範圍往外多算一個間距；長在別的植被附近時再多算那個距離（那一種改了，這一種也要跟著）
+      const pad = Math.min(foliageSpacing(type.def.density), FOLIAGE_CHUNK) + (type.def.rules?.near?.radius ?? 0) + 2;
       const ci0 = rect ? Math.max(0, Math.floor((rect.x0 - pad + hx) / FOLIAGE_CHUNK)) : 0;
       const ci1 = rect ? Math.min(cols - 1, Math.floor((rect.x1 + pad + hx) / FOLIAGE_CHUNK)) : cols - 1;
       const cj0 = rect ? Math.max(0, Math.floor((rect.z0 - pad + hz) / FOLIAGE_CHUNK)) : 0;
       const cj1 = rect ? Math.min(rows - 1, Math.floor((rect.z1 + pad + hz) / FOLIAGE_CHUNK)) : rows - 1;
       const shadow = type.def.castShadow ?? type.def.shape !== 'grass';
+      const changed: string[] = [];
       for (let cj = cj0; cj <= cj1; cj++) {
         for (let ci = ci0; ci <= ci1; ci++) {
           const key = `${ci},${cj}`;
-          for (const m of type.chunks.get(key) ?? []) {
-            m.removeFromParent();
-            m.dispose();
-          }
+          changed.push(key);
+          const old = type.chunks.get(key);
           const x0 = -hx + ci * FOLIAGE_CHUNK;
           const z0 = -hz + cj * FOLIAGE_CHUNK;
           // 最後一塊包含地形的邊
@@ -627,17 +838,30 @@ export class TerrainController {
           const z1 = cj === rows - 1 ? hz + 1e-6 : z0 + FOLIAGE_CHUNK;
           // 第 5～8 種的密度在 foliage2
           const map = k < 4 ? density : density2;
-          const matrices = map ? scatterFoliage(type.def, k % 4, hm, map, { x0, z0, x1, z1 }) : new Float32Array(0);
-          const meshes = createFoliageMeshes(type.parts, matrices, shadow);
+          const matrices = map
+            ? scatterFoliage(type.def, k % 4, hm, map, { x0, z0, x1, z1 }, undefined, context)
+            : new Float32Array(0);
+          // 原本的放得下：只換矩陣（畫植被時每幀都會到這裡，重新建立會重新編譯著色器）
+          if (old && updateFoliageMeshes(old, matrices)) continue;
+          for (const m of old ?? []) {
+            m.removeFromParent();
+            m.dispose();
+          }
+          // 多留一些容量，之後畫多一點還放得下
+          const meshes = this.chunkMeshes(type, matrices, shadow, Math.ceil((matrices.length / 16) * 1.5) + 16);
           for (const m of meshes) {
             m.userData.chunkCenter = [x0 + FOLIAGE_CHUNK / 2, z0 + FOLIAGE_CHUNK / 2];
             view.foliage.add(m);
           }
+          // 只改一塊（畫植被）時新的網格先在背景編譯好才顯示（每個 InstancedMesh 都要編譯一次著色器，同步編譯會卡一下）
+          if (rect) this.compileLater(view.foliage, meshes);
           if (meshes.length) type.chunks.set(key, meshes);
           else type.chunks.delete(key);
         }
       }
-      if (type.def.collider) this.rebuildFoliageColliders(e, type);
+      this.markFoliageColliders(type, rect ? changed : null);
+      // 整個重建（載入、換了植被種類）：馬上更新；畫植被（只改一塊）時等停下來
+      if (!rect) this.flushFoliageColliders(e, type, true);
     });
     this.cullFoliage(tr);
   }
@@ -658,7 +882,7 @@ export class TerrainController {
     const shadow = type.def.castShadow ?? type.def.shape !== 'grass';
     for (const [key, matrices] of chunks) {
       const [ci, cj] = key.split(',').map(Number);
-      const meshes = createFoliageMeshes(type.parts, matrices, shadow);
+      const meshes = this.chunkMeshes(type, matrices, shadow);
       const x0 = -hx + ci * FOLIAGE_CHUNK;
       const z0 = -hz + cj * FOLIAGE_CHUNK;
       for (const m of meshes) {
@@ -667,15 +891,69 @@ export class TerrainController {
       }
       if (meshes.length) type.chunks.set(key, meshes);
     }
-    if (type.def.collider) this.rebuildFoliageColliders(e, type);
+    this.markFoliageColliders(type, null);
+    this.flushFoliageColliders(e, type, true);
+  }
+
+  /**
+   * 新的網格先放在攝影機看不到的圖層，在背景編譯好著色器之後才換回原本的圖層（沒有 compileAsync 時直接顯示）
+   * @param root 網格所在的物件（要在場景裡）
+   * @param meshes 新的網格
+   */
+  private compileLater(root: THREE.Object3D, meshes: THREE.Object3D[]): void {
+    const render = this.world.getResource(RenderKey);
+    const r = render?.renderer as unknown as {
+      compileAsync?: (o: THREE.Object3D, c: THREE.Camera, s: THREE.Scene) => Promise<void>;
+    };
+    const cam = render?.activeCameraObject;
+    if (!render || !r?.compileAsync || !cam || !meshes.length) return;
+    const masks = meshes.map((m) => m.layers.mask);
+    for (const m of meshes) m.layers.set(COMPILE_LAYER);
+    const tmp = cam.clone();
+    tmp.layers.enableAll();
+    const done = () => meshes.forEach((m, i) => (m.layers.mask = masks[i]));
+    r.compileAsync(root, tmp, render.scene).then(done, done);
+  }
+
+  /** 一塊區塊的網格：真的模型（每個零件一個），有假植被時再加一個（userData.impostor） */
+  private chunkMeshes(
+    type: FoliageType,
+    matrices: Float32Array,
+    shadow: boolean,
+    capacity?: number,
+  ): FoliageChunkMesh[] {
+    const meshes = createFoliageMeshes(type.parts!, matrices, shadow, capacity);
+    const imp = this.impostorOf(type);
+    if (imp && meshes.length) {
+      const m = createFoliageMeshes([{ geometry: imp.geometry, material: imp.material }], matrices, false, capacity)[0];
+      m.userData.impostor = true;
+      m.name = 'foliage-impostor';
+      m.visible = false;
+      meshes.push(m);
+    }
+    return meshes;
+  }
+
+  /** 假植被（第一次用到時畫；沒有繪製器、畫不出來時 null，遠處就照常畫真的） */
+  private impostorOf(type: FoliageType): FoliageImpostor | null {
+    if (!type.def.impostor || !type.parts?.length) return null;
+    if (type.impostor !== undefined) return type.impostor;
+    type.impostor = null;
+    try {
+      const render = this.world.getResource(RenderKey);
+      if (render) type.impostor = createFoliageImpostor(render.renderer as unknown as ImpostorRenderer, type.parts);
+    } catch (error) {
+      log.warn(`植被「${type.def.name}」的遠景圖畫不出來：${(error as Error).message}`);
+    }
+    return type.impostor;
   }
 
   private readonly _cam = new THREE.Vector3();
   private readonly _inv = new THREE.Matrix4();
 
-  /** 超過 distance 的區塊不畫 */
+  /** 超過 distance 的區塊不畫；超過 impostor 的換成假的 */
   private cullFoliage(tr: Tracked): void {
-    if (!tr.view || !tr.foliage.some((t) => t.def.distance)) return;
+    if (!tr.view || !tr.foliage.some((t) => t.def.distance || t.def.impostor)) return;
     const cam = this.world.getResource(RenderKey)?.activeCameraObject;
     if (!cam) return;
     tr.view.mesh.updateWorldMatrix(true, false);
@@ -683,59 +961,134 @@ export class TerrainController {
     const half = FOLIAGE_CHUNK * 0.71;
     for (const type of tr.foliage) {
       const d = type.def.distance ?? 0;
+      // 沒有假植被（畫不出來）時遠處照常畫真的
+      const imp = type.impostor ? (type.def.impostor ?? 0) : 0;
       for (const meshes of type.chunks.values()) {
         const [cx, cz] = meshes[0].userData.chunkCenter as [number, number];
-        const visible = !d || Math.hypot(cx - this._cam.x, cz - this._cam.z) - half < d;
-        for (const m of meshes) m.visible = visible;
+        const lod = foliageLod(Math.hypot(cx - this._cam.x, cz - this._cam.z) - half, imp, d);
+        for (const m of meshes) m.visible = lod === (m.userData.impostor ? 'impostor' : 'mesh');
       }
     }
   }
 
-  /** 每一棵一個固定的碰撞體（有物理時） */
-  private rebuildFoliageColliders(e: Entity, type: FoliageType): void {
-    for (const c of type.colliders) if (this.world.isAlive(c)) this.world.destroy(c);
-    type.colliders = [];
-    if (!this.world.getResource(PhysicsKey) || !type.parts?.length) return;
-    // 碰撞體的大小：內建形狀用固定的；模型用網格的範圍（樹幹粗細約寬度的 1/5）
-    let size = type.def.model ? null : foliageDefCollider(type.def, type.parts[0].geometry);
-    if (type.def.model) {
-      const box = new THREE.Box3();
-      for (const p of type.parts) {
-        p.geometry.computeBoundingBox();
-        box.union(p.geometry.boundingBox!);
-      }
-      const s = box.getSize(new THREE.Vector3());
-      size = {
-        shape: 'cylinder',
-        radius: Math.max(0.05, Math.max(s.x, s.z) * 0.1),
-        halfHeight: s.y / 2,
-        y: box.min.y + s.y / 2,
-      };
+  /** 一種植被的碰撞體大小（單位大小；內建形狀用固定的，模型用網格的範圍；草、花沒有時 null） */
+  private colliderSize(type: FoliageType) {
+    if (!type.parts?.length) return null;
+    if (!type.def.model) return foliageDefCollider(type.def, type.parts[0].geometry);
+    // 模型：樹幹粗細約寬度的 1/5
+    const box = new THREE.Box3();
+    for (const p of type.parts) {
+      p.geometry.computeBoundingBox();
+      box.union(p.geometry.boundingBox!);
     }
+    const s = box.getSize(new THREE.Vector3());
+    return {
+      shape: 'cylinder' as const,
+      radius: Math.max(0.05, Math.max(s.x, s.z) * 0.1),
+      halfHeight: s.y / 2,
+      y: box.min.y + s.y / 2,
+    };
+  }
+
+  /** 每一棵的碰撞體（地形的區域座標）：callback(位置, 旋轉, 形狀, 半徑, 半高) */
+  private eachFoliageCollider(
+    type: FoliageType,
+    fn: (pos: THREE.Vector3, rot: THREE.Quaternion, shape: string, radius: number, halfHeight: number) => void,
+    world?: THREE.Matrix4,
+    keys?: Iterable<string>,
+  ): void {
+    const size = this.colliderSize(type);
     if (!size) return;
-    const world = this.world.get(e, Transform)?.worldMatrix ?? new THREE.Matrix4();
     const m = new THREE.Matrix4();
     const pos = new THREE.Vector3();
     const rot = new THREE.Quaternion();
     const scl = new THREE.Vector3();
-    for (const meshes of type.chunks.values()) {
+    const list = keys ? [...keys].map((k) => type.chunks.get(k)).filter((x) => !!x) : type.chunks.values();
+    for (const meshes of list) {
       const im = meshes[0];
-      for (let i = 0; i < im.count; i++) {
+      for (let i = 0, n = foliageMeshCount(im); i < n; i++) {
         im.getMatrixAt(i, m);
-        m.premultiply(world).decompose(pos, rot, scl);
+        if (world) m.premultiply(world);
+        m.decompose(pos, rot, scl);
         const k = scl.y;
-        const offset = new THREE.Vector3(0, size.y * k, 0).applyQuaternion(rot);
-        const c = this.world.spawn(Transform.at(pos.x + offset.x, pos.y + offset.y, pos.z + offset.z), Collider);
-        this.world.get(c, Transform)!.rotation.copy(rot);
-        Object.assign(this.world.get(c, Collider)!, {
-          shape: size.shape,
-          radius: size.radius * k,
-          halfHeight: size.halfHeight * k,
-          events: false,
-        });
-        type.colliders.push(c);
+        pos.add(new THREE.Vector3(0, size.y * k, 0).applyQuaternion(rot));
+        fn(pos, rot, size.shape, size.radius * k, size.halfHeight * k);
       }
     }
+  }
+
+  /**
+   * 植被的碰撞體（設了 collider 的植被，每一棵一個；地形的區域座標）。編輯器的疊加顯示用
+   * @param e 有 Terrain 的實體
+   */
+  foliageColliders(
+    e: Entity,
+  ): { position: THREE.Vector3; rotation: THREE.Quaternion; shape: string; radius: number; halfHeight: number }[] {
+    const out: ReturnType<TerrainController['foliageColliders']> = [];
+    for (const type of this.tracked.get(e)?.foliage ?? []) {
+      if (!type.def.collider) continue;
+      this.eachFoliageCollider(type, (position, rotation, shape, radius, halfHeight) =>
+        out.push({ position: position.clone(), rotation: rotation.clone(), shape, radius, halfHeight }),
+      );
+    }
+    return out;
+  }
+
+  /**
+   * 植被改了：記下要重建碰撞體的區塊（停一下才重建）
+   * @param keys 改了的區塊；null：全部
+   */
+  private markFoliageColliders(type: FoliageType, keys: string[] | null): void {
+    if (!type.def.collider && !type.colliders.size) return;
+    if (!keys) type.colliderDirty = 'all';
+    else if (type.colliderDirty !== 'all') {
+      type.colliderDirty ??= new Set();
+      for (const k of keys) type.colliderDirty.add(k);
+    }
+    type.colliderTime = performance.now();
+  }
+
+  /** 每一棵一個固定的碰撞體（有物理時）：只重建改了的區塊，植被停止改變 0.25 秒之後才做（now：馬上） */
+  private flushFoliageColliders(e: Entity, type: FoliageType, now = false): void {
+    const dirty = type.colliderDirty;
+    if (!dirty) return;
+    if (!now && performance.now() - (type.colliderTime ?? 0) < FOLIAGE_COLLIDER_DELAY) return;
+    type.colliderDirty = undefined;
+    const keys = dirty === 'all' ? [...new Set([...type.colliders.keys(), ...type.chunks.keys()])] : [...dirty];
+    for (const k of keys) {
+      for (const c of type.colliders.get(k) ?? []) if (this.world.isAlive(c)) this.world.destroy(c);
+      type.colliders.delete(k);
+    }
+    if (!type.def.collider || !this.world.getResource(PhysicsKey) || !type.parts?.length) return;
+    const world = this.world.get(e, Transform)?.worldMatrix ?? new THREE.Matrix4();
+    for (const k of keys) {
+      const list: Entity[] = [];
+      this.eachFoliageCollider(
+        type,
+        (pos, rot, shape, radius, halfHeight) => {
+          const c = this.world.spawn(Transform.at(pos.x, pos.y, pos.z), Collider);
+          this.world.get(c, Transform)!.rotation.copy(rot);
+          Object.assign(this.world.get(c, Collider)!, {
+            shape,
+            radius,
+            halfHeight,
+            events: false,
+          });
+          list.push(c);
+        },
+        world,
+        [k],
+      );
+      if (list.length) type.colliders.set(k, list);
+    }
+  }
+
+  /**
+   * 植被的碰撞體馬上更新（平常植被停止改變 0.25 秒之後才更新）
+   * @param e 有 Terrain 的實體
+   */
+  flushColliders(e: Entity): void {
+    for (const type of this.tracked.get(e)?.foliage ?? []) this.flushFoliageColliders(e, type, true);
   }
 
   private disposeFoliage(tr: Tracked): void {
@@ -745,12 +1098,13 @@ export class TerrainController {
           m.removeFromParent();
           m.dispose();
         }
-      // 幾何都是自己建立的（模型的是複製的）；材質只有內建形狀是自己的
-      for (const p of type.parts ?? []) {
-        p.geometry.dispose();
-        if (type.ownParts) for (const mat of [p.material].flat()) mat.dispose();
-      }
-      for (const c of type.colliders) if (this.world.isAlive(c)) this.world.destroy(c);
+      // 幾何都是自己建立的（模型的是複製的）；內建形狀的材質是共用的（sharedShapeMaterial），模型的材質是模型的，都不釋放
+      for (const p of type.parts ?? []) p.geometry.dispose();
+      type.impostor?.dispose();
+      type.impostor = null;
+      for (const list of type.colliders.values())
+        for (const c of list) if (this.world.isAlive(c)) this.world.destroy(c);
+      type.colliders.clear();
     }
     tr.foliage = [];
   }
@@ -808,9 +1162,15 @@ export class TerrainController {
       tr.view.water.geometry.dispose();
       (tr.view.water.material as THREE.Material).dispose();
     }
+    for (const m of tr.view.rivers.children as THREE.Mesh[]) {
+      m.geometry.dispose();
+      (m.material as THREE.Material).dispose();
+    }
     tr.view.material.material.dispose();
     tr.view.material.splat.dispose();
     tr.view.material.splat2?.dispose();
+    tr.view.material.holes?.dispose();
+    tr.view.material.edges?.dispose();
     for (const tex of tr.textures) tex.dispose();
     tr.textures = [];
     tr.view = null;
@@ -836,7 +1196,9 @@ export class TerrainController {
  * @param path 地形檔案或它旁邊的圖的網址（例如 'terrain/island.height.png'）
  */
 export function terrainFileChanged(path: string): void {
-  const m = /^(.*)\.(terrain\.json|height\.png|splat\.png|splat2\.png|foliage2?\.png)$/.exec(normalizeTerrainUrl(path));
+  const m = /^(.*)\.(terrain\.json|height\.png|splat\.png|splat2\.png|foliage2?\.png|holes\.png)$/.exec(
+    normalizeTerrainUrl(path),
+  );
   if (!m) return;
   const url = `${m[1]}.terrain.json`;
   cache.delete(url);
@@ -869,7 +1231,7 @@ export function terrainHeightAt(world: World, e: Entity, x: number, z: number): 
   if (!data || !tr) return Number.NaN;
   _inv.copy(tr.worldMatrix).invert();
   _p.set(x, 0, z).applyMatrix4(_inv);
-  if (!data.heights.contains(_p.x, _p.z)) return Number.NaN;
+  if (!data.heights.contains(_p.x, _p.z) || isHole(data.holes, _p.x, _p.z)) return Number.NaN;
   _p.y = data.heights.sample(_p.x, _p.z);
   return _p.applyMatrix4(tr.worldMatrix).y;
 }

@@ -54,9 +54,53 @@ export async function writeTerrain(name: string, file: TerrainFile, data: Terrai
   if (file.layers.length > 4 && data.splat2) body.splat2 = base64(await channelMapToPng(data.splat2));
   if (file.foliage.length > 0 && data.foliage) body.foliage = base64(await channelMapToPng(data.foliage));
   if (file.foliage.length > 4 && data.foliage2) body.foliage2 = base64(await channelMapToPng(data.foliage2));
+  if (file.holes && data.holes) body.holes = base64(await channelMapToPng(data.holes));
   await requestText(`${API}/${encodeURIComponent(name)}`, {
     method: 'PUT',
     body: JSON.stringify(body),
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+/** 讀編輯器的高度圖層（<名稱>.layers.bin；沒有時 null） */
+export async function readLayerBytes(name: string): Promise<Uint8Array | null> {
+  const res = await fetch(`/terrain/${terrainNameOf(name)}.layers.bin?t=${Date.now()}`, { cache: 'no-store' });
+  if (!res.ok) return null;
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  // 開發伺服器找不到檔案時回傳網站的首頁
+  return bytes.length > 4 && bytes[0] !== 60 ? bytes : null;
+}
+
+/** 存（或刪掉：null）編輯器的高度圖層 */
+export async function writeLayerBytes(name: string, bytes: Uint8Array | null): Promise<void> {
+  const url = `${API.replace(/files$/, 'layers')}/${encodeURIComponent(terrainNameOf(name))}`;
+  if (!bytes) await requestText(url, { method: 'DELETE' });
+  else
+    await requestText(url, {
+      method: 'PUT',
+      body: JSON.stringify({ data: base64(bytes) }),
+      headers: { 'Content-Type': 'application/json' },
+    });
+}
+
+/** 列出切成區塊的大地圖（<名稱>.tiles.json → 名稱） */
+export async function listTiledMaps(): Promise<string[]> {
+  const list = await request<TerrainFileInfo[]>(API.replace(/files$/, 'tiles'));
+  return list.map((f) => f.name.replace(/\.tiles\.json$/, ''));
+}
+
+/** 讀區塊清單（<名稱>.tiles.json）的文字 */
+export async function readTilesManifest(base: string): Promise<string> {
+  const res = await fetch(`/terrain/${base}.tiles.json?t=${Date.now()}`, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`讀取 ${base}.tiles.json 失敗（${res.status}）`);
+  return res.text();
+}
+
+/** 存區塊清單（<名稱>.tiles.json） */
+export async function writeTilesManifest(base: string, text: string): Promise<void> {
+  await requestText(`${API.replace(/files$/, 'tiles')}/${encodeURIComponent(base)}`, {
+    method: 'PUT',
+    body: text,
     headers: { 'Content-Type': 'application/json' },
   });
 }
@@ -80,6 +124,6 @@ export async function listTextures(): Promise<string[]> {
   const assets = await request<{ path: string }[]>('/__scenes/assets');
   return assets
     .map((a) => a.path)
-    .filter((p) => /\.(png|jpe?g|webp)$/i.test(p) && !/\.(height|splat|splat2|foliage|foliage2)\.png$/i.test(p))
+    .filter((p) => /\.(png|jpe?g|webp)$/i.test(p) && !/\.(height|splat|splat2|foliage|foliage2|holes)\.png$/i.test(p))
     .sort();
 }

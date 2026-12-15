@@ -17,6 +17,21 @@ import {
   generateFoliageShape,
 } from '../../terrain/foliageShapes';
 import { VIEWPORT_BG } from '../shared/viewport';
+import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+
+let gltfLoader: Promise<import('three/examples/jsm/loaders/GLTFLoader.js').GLTFLoader> | null = null;
+/** glTF 載入器（和引擎一樣支援 meshopt 壓縮；用到時才載入） */
+/** 讀 glTF（.glb、.gltf；支援 meshopt 壓縮） */
+export async function loadGltf(url: string): Promise<GLTF> {
+  gltfLoader ??= (async () => {
+    const [{ GLTFLoader }, { MeshoptDecoder }] = await Promise.all([
+      import('three/examples/jsm/loaders/GLTFLoader.js'),
+      import('three/examples/jsm/libs/meshopt_decoder.module.js'),
+    ]);
+    return new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  })();
+  return (await gltfLoader).loadAsync(url);
+}
 
 /** 物件庫選好的物件 */
 export interface LibraryItem {
@@ -33,6 +48,8 @@ export interface LibraryCallbacks {
   onApply(item: LibraryItem): void;
   /** 選取的植被的名稱（不能套用時 null） */
   applyTarget(): string | null;
+  /** 專案的模型加到植被 */
+  onAddModel?(url: string): void;
 }
 
 const THUMB = 84;
@@ -41,7 +58,7 @@ const THUMB = 84;
 class Stage {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(32, 1, 0.01, 200);
-  private mesh: THREE.Mesh | null = null;
+  private mesh: THREE.Object3D | null = null;
   readonly center = new THREE.Vector3();
   radius = 1;
 
@@ -61,11 +78,7 @@ class Stage {
 
   /** 換成這個物件（攝影機對準它） */
   show(item: LibraryItem): void {
-    if (this.mesh) {
-      this.mesh.geometry.dispose();
-      (this.mesh.material as THREE.Material).dispose();
-      this.mesh.removeFromParent();
-    }
+    this.clear();
     const g = generateFoliageShape(item.kind, item.params, item.seed);
     g.computeBoundingSphere();
     const s = g.boundingSphere!;
@@ -75,6 +88,34 @@ class Stage {
     this.scene.add(this.mesh);
     const ground = this.scene.getObjectByName('ground')!;
     ground.scale.setScalar(this.radius * 1.4);
+    ground.position.y = 0;
+  }
+
+  private clear(): void {
+    const m = this.mesh;
+    if (!m) return;
+    m.removeFromParent();
+    // 程式產生的形狀是自己建立的；模型的不在這裡釋放（模型自己管）
+    if ((m as THREE.Mesh).isMesh && !m.userData.model) {
+      (m as THREE.Mesh).geometry.dispose();
+      ((m as THREE.Mesh).material as THREE.Material).dispose();
+    }
+    this.mesh = null;
+  }
+
+  /** 換成一個模型（攝影機對準它） */
+  showObject(obj: THREE.Object3D): void {
+    this.clear();
+    obj.userData.model = true;
+    const box = new THREE.Box3().setFromObject(obj);
+    const sphere = box.getBoundingSphere(new THREE.Sphere());
+    this.center.copy(sphere.center);
+    this.radius = Math.max(0.05, sphere.radius);
+    this.mesh = obj;
+    this.scene.add(obj);
+    const ground = this.scene.getObjectByName('ground')!;
+    ground.scale.setScalar(this.radius * 1.4);
+    ground.position.y = box.min.y;
   }
 
   /** 攝影機繞著物件（角度：弧度） */
@@ -107,6 +148,9 @@ export class ObjectLibrary {
   private angle = 0.6;
   private dragging: { x: number; angle: number } | null = null;
   private thumbTimer = 0;
+  /** 專案的模型（縮圖） */
+  private readonly modelBox: HTMLElement;
+  private models: string[] = [];
 
   constructor(
     private readonly root: HTMLElement,
@@ -161,8 +205,10 @@ export class ObjectLibrary {
       '套用到選取的植被',
     ) as HTMLButtonElement;
     this.applyBtn.onclick = () => this.callbacks.onApply(this.copy());
+    this.modelBox = el('div', {});
     root.replaceChildren(
       grid,
+      this.modelBox,
       this.previewCanvas,
       el(
         'div',
@@ -176,6 +222,54 @@ export class ObjectLibrary {
     this.select(this.item);
     requestAnimationFrame(this.loop);
   }
+
+  /**
+   * 專案裡的模型（.glb、.gltf）：列成縮圖，點一下加到植被
+   * @param urls 模型的網址（相對網站根目錄）
+   */
+  setModels(urls: string[]): void {
+    this.models = urls;
+    this.modelBox.replaceChildren();
+    if (!urls.length || !this.callbacks.onAddModel) return;
+    const grid = el('div', { class: 'lib-grid' });
+    for (const url of urls) {
+      const canvas = el('canvas', { width: String(THUMB), height: String(THUMB) }) as HTMLCanvasElement;
+      const name = url
+        .split('/')
+        .pop()!
+        .replace(/\.(glb|gltf)$/i, '');
+      const card = el('button', { class: 'lib-card', title: `${url}：點一下加到植被` }, canvas, el('span', {}, name));
+      card.onclick = () => this.callbacks.onAddModel?.(url);
+      grid.append(card);
+      void this.drawModelThumb(url, canvas);
+    }
+    this.modelBox.append(el('p', { class: 'hint', style: 'margin:8px 0 4px' }, '專案的模型'), grid);
+  }
+
+  private async drawModelThumb(url: string, canvas: HTMLCanvasElement): Promise<void> {
+    let gltf: GLTF;
+    try {
+      gltf = await loadGltf(url.startsWith('/') ? url : `/${url}`);
+    } catch (err) {
+      console.warn(`模型 ${url} 的縮圖畫不出來`, err);
+      return;
+    }
+    // 排隊：縮圖共用一個繪製器
+    this.modelQueue = this.modelQueue.then(async () => {
+      const t = await this.thumbStage();
+      if (!t || !this.models.includes(url)) return;
+      t.stage.showObject(gltf.scene);
+      t.stage.camera.aspect = 1;
+      t.stage.aim(0.7);
+      t.renderer.render(t.stage.scene, t.stage.camera);
+      const ctx = canvas.getContext('2d');
+      ctx?.clearRect(0, 0, THUMB, THUMB);
+      ctx?.drawImage(t.renderer.domElement, 0, 0, THUMB, THUMB);
+      t.stage.show(this.item);
+    });
+  }
+
+  private modelQueue: Promise<void> = Promise.resolve();
 
   /** 把目前選的物件加到植被（植被面板的「＋ 植被」） */
   add(): void {

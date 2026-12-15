@@ -29,6 +29,45 @@ export interface TerrainData {
   foliage: ChannelMap | null;
   /** 第 5～8 種植被的密度（超過 4 種時） */
   foliage2?: ChannelMap | null;
+  /** 洞（第一個通道 255 是洞；沒有洞時 null） */
+  holes?: ChannelMap | null;
+}
+
+/**
+ * (x, z) 是不是在洞裡（地形座標）
+ * @param holes 洞的通道圖
+ * @param x 地形座標的 x
+ * @param z 地形座標的 z
+ */
+export function isHole(holes: ChannelMap | null | undefined, x: number, z: number): boolean {
+  return !!holes && holes.sample(x, z, 0) >= 0.5;
+}
+
+/**
+ * 每個三角形是不是洞（給物理）：每一格兩個三角形（第 row 列第 col 格的是 [2 × (row × (cols − 1) + col)] 與下一個），
+ * 第一個是 (c, r)、(c, r+1)、(c+1, r+1)，第二個是 (c, r)、(c+1, r+1)、(c+1, r)。用三角形的中心判斷，洞的邊緣是斜的，不是一格一格的鋸齒。
+ * 沒有洞時 null
+ * @param holes 洞的通道圖
+ * @param hm 高度圖
+ */
+export function holeCells(holes: ChannelMap | null | undefined, hm: Heightmap): Uint8Array | null {
+  if (!holes) return null;
+  const out = new Uint8Array((hm.cols - 1) * (hm.rows - 1) * 2);
+  let any = false;
+  for (let r = 0; r < hm.rows - 1; r++)
+    for (let c = 0; c < hm.cols - 1; c++) {
+      const i = (r * (hm.cols - 1) + c) * 2;
+      // 兩個三角形的中心（格點座標）
+      if (isHole(holes, hm.xOf(c + 1 / 3), hm.zOf(r + 2 / 3))) {
+        out[i] = 1;
+        any = true;
+      }
+      if (isHole(holes, hm.xOf(c + 2 / 3), hm.zOf(r + 1 / 3))) {
+        out[i + 1] = 1;
+        any = true;
+      }
+    }
+  return any ? out : null;
 }
 
 /**
@@ -236,7 +275,7 @@ export async function loadTerrain(
   } catch (e) {
     throw new Error(`${key}：${(e as Error).message}`);
   }
-  const bytesOf = async (kind: 'height' | 'splat' | 'splat2' | 'foliage' | 'foliage2', needed: boolean) => {
+  const bytesOf = async (kind: 'height' | 'splat' | 'splat2' | 'foliage' | 'foliage2' | 'holes', needed: boolean) => {
     if (!needed) return null;
     const u = terrainImageUrl(key, kind);
     const bytes = new Uint8Array(await (await get(u)).arrayBuffer());
@@ -244,13 +283,16 @@ export async function loadTerrain(
     return { u, bytes };
   };
   // 只有一層貼圖時不需要貼圖混合；沒有植被種類時不需要植被密度
-  const [hb, sb, fb, s2b, f2b] = await Promise.all([
+  const [hb, sb, fb, s2b, f2b, holeBytes] = await Promise.all([
     bytesOf('height', true),
     bytesOf('splat', file.layers.length > 1),
     bytesOf('foliage', file.foliage.length > 0),
     bytesOf('splat2', file.layers.length > 4),
     bytesOf('foliage2', file.foliage.length > 4),
+    bytesOf('holes', !!file.holes),
   ]);
+  // 洞的圖很小（而且很少用）：在主執行緒上解碼
+  const holesOf = async () => (holeBytes ? channelMapFromPng(await decodePng(holeBytes.bytes), file) : null);
   // Worker：解碼、換算、算網格頂點都在那裡做（送複本過去，出錯時這裡還能自己做）
   if (options.worker !== false) {
     if (terrainWorkerAvailable()) {
@@ -269,7 +311,15 @@ export async function loadTerrain(
           splat = new ChannelMap(r.heights.cols, r.heights.rows, file.size[0], file.size[1]);
           splat.fill(255, 0, 0, 0);
         }
-        return { file, heights: r.heights, splat, foliage: r.foliage, splat2: r.splat2, foliage2: r.foliage2 };
+        return {
+          file,
+          heights: r.heights,
+          splat,
+          foliage: r.foliage,
+          splat2: r.splat2,
+          foliage2: r.foliage2,
+          holes: await holesOf(),
+        };
       } catch (e) {
         console.warn(`[terrain] ${key} 在 Worker 裡解碼失敗，改在主執行緒上：${(e as Error).message}`);
       }
@@ -298,5 +348,6 @@ export async function loadTerrain(
     foliage: f ? channelMapFromPng(f, file) : null,
     splat2: s2 ? channelMapFromPng(s2, file) : null,
     foliage2: f2 ? channelMapFromPng(f2, file) : null,
+    holes: await holesOf(),
   };
 }

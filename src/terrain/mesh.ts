@@ -5,7 +5,8 @@
  *   （和 Heightmap.normalAt 一樣）。編輯器畫筆刷時只把改到的那一塊上傳到高度貼圖（updateTerrainHeights），
  *   CPU 不用重算法線、更新頂點緩衝。陰影也用同樣的位置
  * - 點選（射線）：網格是平的，所以換成沿著射線在高度圖上找交點（intersectTerrain）
- * - 材質：貼圖混合（最多 4 層，每層顏色或貼圖乘上顏色、重複次數），用 TSL 寫在 MeshStandardNodeMaterial 上
+ * - 材質：貼圖混合（最多 4 層，每層顏色或貼圖乘上顏色、重複次數），用 TSL 寫在 MeshStandardNodeMaterial 上。
+ *   貼圖從三個方向投影（triplanar）、依法線混合：平地從上往下，陡坡、懸崖用側面的投影，貼圖不會被拉長
  * 編輯器畫貼圖時只更新貼圖混合（updateSplatTexture）。
  */
 import * as THREE from 'three';
@@ -14,7 +15,7 @@ import { MeshStandardNodeMaterial } from 'three/webgpu';
 import { tsl } from '../render/tsl';
 import type { ChannelMap } from './brushes';
 import type { GridRect, Heightmap } from './heightmap';
-import type { TerrainLayerDef, TerrainWaterDef } from './terrainFile';
+import type { TerrainEdges, TerrainLayerDef, TerrainWaterDef } from './terrainFile';
 import { takePrebuiltMesh, terrainMeshArrays } from './meshArrays';
 
 /**
@@ -133,6 +134,9 @@ export function createTerrainObject(hm: Heightmap, material: THREE.Material): TH
   holder.userData.xz = [-hm.sizeX / 2, hm.sizeX / 2, -hm.sizeZ / 2, hm.sizeZ / 2];
   fitBounds(holder, hm);
   const root = new THREE.Mesh(holder, material);
+  // 容器本身不畫（沒有三角形；畫的話地形材質會用沒有 uv、skirt 的幾何編譯一次）；子物件照常畫，射線照常打得到
+  root.frustumCulled = true;
+  root.intersectsFrustum = () => false;
   const chunks: THREE.Mesh[] = [];
   root.userData.terrainChunks = chunks;
   const chunkWorld = TERRAIN_CHUNK * Math.max(hm.cellX, hm.cellZ);
@@ -142,7 +146,10 @@ export function createTerrainObject(hm: Heightmap, material: THREE.Material): TH
       const r1 = Math.min(hm.rows - 1, r0 + TERRAIN_CHUNK);
       const lod = new THREE.LOD();
       lod.name = `terrain-chunk ${c0},${r0}`;
-      const center = { x: (hm.xOf(c0) + hm.xOf(c1)) / 2, z: (hm.zOf(r0) + hm.zOf(r1)) / 2 };
+      const center = {
+        x: (hm.xOf(c0) + hm.xOf(c1)) / 2,
+        z: (hm.zOf(r0) + hm.zOf(r1)) / 2,
+      };
       lod.position.set(center.x, 0, center.z);
       LOD_STRIDES.forEach((stride, k) => {
         const g = chunkGeometry(hm, c0, c1, r0, r1, stride, center);
@@ -202,6 +209,73 @@ function fitBounds(g: THREE.BufferGeometry, hm: Heightmap): void {
   box.max.set(x1, hi, z1);
   g.boundingBox = box;
   g.boundingSphere = box.getBoundingSphere(g.boundingSphere ?? new THREE.Sphere());
+}
+
+/**
+ * 邊外面一格的高度（4 列：左、右、上、下；寬是 max(cols, rows)）：有相鄰區塊的高度（edges）時用它，
+ * 沒有時往外延伸（2 × 邊 − 裡面一格，算出來的法線和只用單邊的差一樣）
+ * @param hm 高度圖
+ * @param edges 地形檔案的 edges（切成區塊時存的）
+ */
+export function createEdgeTexture(hm: Heightmap, edges?: TerrainEdges | null): THREE.DataTexture {
+  const w = Math.max(hm.cols, hm.rows);
+  const tex = new THREE.DataTexture(new Float32Array(w * 4), w, 4, THREE.RedFormat, THREE.FloatType);
+  tex.minFilter = tex.magFilter = THREE.NearestFilter;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.generateMipmaps = false;
+  tex.flipY = false;
+  updateEdgeTexture(tex, hm, edges);
+  return tex;
+}
+
+/**
+ * 高度改了之後更新邊外面一格的高度（沒有相鄰區塊的邊跟著往外延伸）
+ * @param tex createEdgeTexture 建立的
+ * @param hm 高度圖
+ * @param edges 地形檔案的 edges
+ */
+export function updateEdgeTexture(tex: THREE.DataTexture, hm: Heightmap, edges?: TerrainEdges | null): void {
+  const w = tex.image.width as number;
+  const d = tex.image.data as Float32Array;
+  const { cols, rows } = hm;
+  const side = (
+    row: number,
+    n: number,
+    given: number[] | undefined,
+    edge: (i: number) => number,
+    inner: (i: number) => number,
+  ) => {
+    for (let i = 0; i < n; i++) d[row * w + i] = given?.length === n ? given[i] : 2 * edge(i) - inner(i);
+  };
+  side(
+    0,
+    rows,
+    edges?.left,
+    (r) => hm.at(0, r),
+    (r) => hm.at(1, r),
+  );
+  side(
+    1,
+    rows,
+    edges?.right,
+    (r) => hm.at(cols - 1, r),
+    (r) => hm.at(cols - 2, r),
+  );
+  side(
+    2,
+    cols,
+    edges?.top,
+    (c) => hm.at(c, 0),
+    (c) => hm.at(c, 1),
+  );
+  side(
+    3,
+    cols,
+    edges?.bottom,
+    (c) => hm.at(c, rows - 1),
+    (c) => hm.at(c, rows - 2),
+  );
+  tex.needsUpdate = true;
 }
 
 /**
@@ -293,7 +367,11 @@ export const DEFAULT_HEIGHT_BLEND = 0.6;
  * @param tex 高度貼圖
  * @param hm 高度圖（格點數、格子大小）
  */
-function heightNodes(base: { load(uv: unknown): { r: unknown } }, hm: Heightmap) {
+function heightNodes(
+  base: { load(uv: unknown): { r: unknown } },
+  hm: Heightmap,
+  edges: { load(uv: unknown): { r: unknown } } | null = null,
+) {
   const { ivec2, int, float, vec2, vec3, uv, clamp, select, positionLocal, normalize, vertexStage, attribute } = tsl;
   const cols = hm.cols;
   const rows = hm.rows;
@@ -308,17 +386,33 @@ function heightNodes(base: { load(uv: unknown): { r: unknown } }, hm: Heightmap)
   // 裙邊的頂點往下垂（LOD 區塊之間的縫被它蓋住）
   const skirt = attribute('skirt', 'float');
   const position = vec3(positionLocal.x, at(c, r).sub(skirt.mul(skirtDepth(hm))), positionLocal.z);
-  // 邊上的格點：用單邊的差（和 normalAt 一樣）
-  const inX = c.greaterThan(int(0)).and(c.lessThan(int(cols - 1)));
-  const inZ = r.greaterThan(int(0)).and(r.lessThan(int(rows - 1)));
-  const dx = at(c.add(1), r)
-    .sub(at(c.sub(1), r))
-    .div(select(inX, float(2), float(1)).mul(hm.cellX));
-  const dz = at(c, r.add(1))
-    .sub(at(c, r.sub(1)))
-    .div(select(inZ, float(2), float(1)).mul(hm.cellZ));
+  let dx: ReturnType<typeof float>;
+  let dz: ReturnType<typeof float>;
+  if (edges) {
+    // 有邊外面一格的高度（相鄰區塊的，沒有時是往外延伸的）：每一點都用兩邊的差，區塊的接縫光影接得上
+    const edge = (side: number, i: unknown) =>
+      edges.load(ivec2(clamp(i, int(0), int(Math.max(cols, rows) - 1)), int(side))).r as ReturnType<typeof float>;
+    const left = select(c.equal(int(0)), edge(0, r), at(c.sub(1), r));
+    const right = select(c.equal(int(cols - 1)), edge(1, r), at(c.add(1), r));
+    const top = select(r.equal(int(0)), edge(2, c), at(c, r.sub(1)));
+    const bottom = select(r.equal(int(rows - 1)), edge(3, c), at(c, r.add(1)));
+    dx = right.sub(left).div(2 * hm.cellX);
+    dz = bottom.sub(top).div(2 * hm.cellZ);
+  } else {
+    // 邊上的格點：用單邊的差（和 normalAt 一樣）
+    const inX = c.greaterThan(int(0)).and(c.lessThan(int(cols - 1)));
+    const inZ = r.greaterThan(int(0)).and(r.lessThan(int(rows - 1)));
+    dx = at(c.add(1), r)
+      .sub(at(c.sub(1), r))
+      .div(select(inX, float(2), float(1)).mul(hm.cellX));
+    dz = at(c, r.add(1))
+      .sub(at(c, r.sub(1)))
+      .div(select(inZ, float(2), float(1)).mul(hm.cellZ));
+  }
   const normal = vertexStage(normalize(vec3(dx.negate(), 1, dz.negate())));
-  return { position, normal };
+  // 片段著色器用的高度（側面投影貼圖的縱向座標；不含裙邊往下垂的部分）
+  const height = vertexStage(at(c, r));
+  return { position, normal, height };
 }
 
 /** 裙邊往下垂多深：最粗的網格（每 8 格一個頂點）可能差的高度，至少 1 公尺 */
@@ -345,8 +439,38 @@ export function intersectTerrain(
   ray: LocalRay,
   far = Number.POSITIVE_INFINITY,
 ): { distance: number; point: THREE.Vector3 } | null {
+  const hit = intersectWithin(hm, ray, far, cachedRange(hm, false));
+  // 快取的範圍可能舊了（剛畫高的山）：從地面下面開始時用最新的範圍再試一次
+  if (hit !== BELOW) return hit;
+  const again = intersectWithin(hm, ray, far, cachedRange(hm, true));
+  return again === BELOW ? null : again;
+}
+
+const BELOW = Symbol('below');
+/** 高度範圍的快取：滑鼠每次移動都要點選，每次掃整張高度圖（1025² 是一百萬個點）太慢 */
+const ranges = new WeakMap<Heightmap, { lo: number; hi: number; at: number }>();
+
+/** 高度範圍（最多 0.3 秒前算的，上下多留一點；fresh 時重新算） */
+function cachedRange(hm: Heightmap, fresh: boolean): [number, number] {
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  let c = ranges.get(hm);
+  if (fresh || !c || now - c.at > 300) {
+    const [lo, hi] = hm.range();
+    c = { lo, hi, at: now };
+    ranges.set(hm, c);
+  }
+  if (fresh) return [c.lo, c.hi];
+  const margin = (c.hi - c.lo) * 0.1 + 1;
+  return [c.lo - margin, c.hi + margin];
+}
+
+function intersectWithin(
+  hm: Heightmap,
+  ray: LocalRay,
+  far: number,
+  [lo, hi]: [number, number],
+): { distance: number; point: THREE.Vector3 } | null | typeof BELOW {
   const { origin: o, direction: d } = ray;
-  const [lo, hi] = hm.range();
   const box = new THREE.Box3(
     new THREE.Vector3(-hm.sizeX / 2, lo - 0.01, -hm.sizeZ / 2),
     new THREE.Vector3(hm.sizeX / 2, hi + 0.01, hm.sizeZ / 2),
@@ -357,7 +481,7 @@ export function intersectTerrain(
   let t0 = enter.distanceTo(o);
   const step = Math.min(hm.cellX, hm.cellZ) * 0.5;
   const above = (t: number) => o.y + d.y * t - hm.sample(o.x + d.x * t, o.z + d.z * t);
-  if (above(t0) < 0) return null; // 從地面下面看
+  if (above(t0) < 0) return BELOW; // 從地面下面看（或範圍舊了）
   const end = Math.min(far, t0 + Math.hypot(hm.sizeX, hm.sizeZ, hi - lo) + step);
   for (let t1 = t0 + step; t1 <= end + step; t1 += step) {
     if (above(t1) <= 0) {
@@ -384,8 +508,15 @@ const _inv = new THREE.Matrix4();
  * 地形網格的射線檢測（取代 three.js 的三角形檢測：網格是平的，高度在貼圖裡）
  * @param mesh 地形網格
  * @param heights 取得目前的高度圖
+ * @param holes 取得目前的洞（打到洞裡時不算）
  */
-export function terrainRaycast(mesh: THREE.Mesh, heights: () => Heightmap | null): THREE.Mesh['raycast'] {
+export function terrainRaycast(
+  mesh: THREE.Mesh,
+  heights: () => Heightmap | null,
+  holes: () => {
+    sample(x: number, z: number, channel: number): number;
+  } | null = () => null,
+): THREE.Mesh['raycast'] {
   return (raycaster, intersects) => {
     const hm = heights();
     if (!hm) return;
@@ -397,6 +528,7 @@ export function terrainRaycast(mesh: THREE.Mesh, heights: () => Heightmap | null
     direction.divideScalar(scale);
     const hit = intersectTerrain(hm, { origin, direction }, raycaster.far * scale);
     if (!hit) return;
+    if ((holes()?.sample(hit.point.x, hit.point.z, 0) ?? 0) >= 0.5) return;
     const point = hit.point.clone().applyMatrix4(mesh.matrixWorld);
     const distance = raycaster.ray.origin.distanceTo(point);
     if (distance < raycaster.near || distance > raycaster.far) return;
@@ -445,10 +577,74 @@ export interface TerrainMaterial {
   splat: THREE.DataTexture;
   /** 第 5～8 層的貼圖混合（4 層以內時 null） */
   splat2: THREE.DataTexture | null;
+  /** 洞（沒有洞時 null；第一個通道 ≥ 0.5 的地方不畫） */
+  holes: THREE.DataTexture | null;
+  /** 洞的貼圖節點（有洞時；換 value 就換貼圖，不用重新編譯著色器） */
+  holesNode: {
+    /** 現在用的洞貼圖 */
+    value: THREE.Texture;
+  } | null;
   /** 高度貼圖（頂點的高度、法線從這裡讀） */
   heights: THREE.DataTexture;
+  /** 邊外面一格的高度（createEdgeTexture；有給時） */
+  edges: THREE.DataTexture | null;
   /** 著色器讀高度的貼圖節點（GPU 筆刷畫的時候把 value 換成 GPU 上的那一張） */
   heightNode: HeightNode;
+  /** 疊加顯示（編輯器用；改了馬上生效）：見 setTerrainOverlay */
+  overlay: TerrainOverlayUniforms;
+}
+
+/** 疊加顯示的種類：none 不顯示、slope 坡度（綠→黃→紅）、contour 等高線、walkable 能走（綠）與不能走（紅） */
+export type TerrainOverlayMode = 'none' | 'slope' | 'contour' | 'walkable';
+
+/** 疊加顯示的設定 */
+export interface TerrainOverlay {
+  /** 種類 */
+  mode: TerrainOverlayMode;
+  /** walkable：最大坡度（度），slope：這個坡度顯示成紅色 */
+  maxSlope?: number;
+  /** contour：等高線的間距（公尺） */
+  step?: number;
+  /** walkable：水位（比這個低的地方不能走；沒有水時省略） */
+  water?: number;
+}
+
+const OVERLAY_MODES: TerrainOverlayMode[] = ['none', 'slope', 'contour', 'walkable'];
+
+/** 疊加顯示的 uniform（setTerrainOverlay 設定） */
+export interface TerrainOverlayUniforms {
+  /** 顯示什麼（0 不疊加、1 坡度、2 等高線、3 能不能走） */
+  mode: {
+    /** 數值 */
+    value: number;
+  };
+  /** 能走的最大坡度（度） */
+  maxSlope: {
+    /** 數值 */
+    value: number;
+  };
+  /** 等高線的間距（公尺） */
+  step: {
+    /** 數值 */
+    value: number;
+  };
+  /** 水位（能不能走：水面下不能走；沒有水時很低） */
+  water: {
+    /** 數值 */
+    value: number;
+  };
+}
+
+/**
+ * 設定地形的疊加顯示（馬上生效，不用重建材質）
+ * @param m 地形材質
+ * @param overlay 設定
+ */
+export function setTerrainOverlay(m: TerrainMaterial, overlay: TerrainOverlay): void {
+  m.overlay.mode.value = Math.max(0, OVERLAY_MODES.indexOf(overlay.mode));
+  m.overlay.maxSlope.value = overlay.maxSlope ?? 35;
+  m.overlay.step.value = Math.max(0.01, overlay.step ?? 2);
+  m.overlay.water.value = overlay.water ?? -1e9;
 }
 
 /** 讀高度的貼圖節點（地形、水面共用；value 可以換） */
@@ -477,13 +673,20 @@ export function heightTextureNode(tex: THREE.Texture): HeightNode {
  * @param textures 每層的貼圖（沒有貼圖的層是 null；貼圖要設定成重複）
  * @param heights 高度貼圖與高度圖（頂點的高度、法線從貼圖讀）
  * @param splat2 第 5～8 層的貼圖混合（超過 4 層時）
+ * @param holes 洞（createSplatTexture 建立；沒有洞時省略）
  */
 export function createTerrainMaterial(
   layers: readonly TerrainLayerDef[],
   splat: THREE.DataTexture,
   textures: readonly (THREE.Texture | null)[],
-  heights: { texture: THREE.DataTexture; heightmap: Heightmap; node?: HeightNode },
+  heights: {
+    texture: THREE.DataTexture;
+    heightmap: Heightmap;
+    node?: HeightNode;
+    edges?: THREE.DataTexture | null;
+  },
   splat2: THREE.DataTexture | null = null,
+  holes: THREE.DataTexture | null = null,
 ): TerrainMaterial {
   const { texture, uv, vec2, vec3, uniform, max, float } = tsl;
   const w = splat.image.width as number;
@@ -506,6 +709,12 @@ export function createTerrainMaterial(
   const world = uv().mul(vec2(hm.sizeX, hm.sizeZ));
   const macro = mx_noise_float(world.mul(0.025)).mul(0.5).add(0.5);
   const detail = mx_noise_float(world.mul(0.11)).mul(0.5).add(0.5);
+  const heightNode = heights.node ?? heightTextureNode(heights.texture);
+  const hn = heightNodes(heightNode, hm, heights.edges ? (texture(heights.edges) as unknown as HeightNode) : null);
+  // 三個方向投影貼圖（triplanar）的權重：平地只用從上往下的投影；陡坡、懸崖改用側面的投影，貼圖不會被拉長
+  const { abs, pow } = tsl;
+  const an = pow(abs(hn.normal), vec3(4, 4, 4));
+  const tw = an.div(max(an.x.add(an.y).add(an.z), float(1e-4)));
   // 每一層：顏色、表面的高度（地表貼圖的 A；圖片用亮度）、依高度混合的強度
   const layerColors: unknown[] = [];
   const values: ReturnType<typeof float>[] = [];
@@ -520,10 +729,20 @@ export function createTerrainMaterial(
     let hgt: ReturnType<typeof float>;
     if (tex) {
       const tuv = uv().mul(tu);
-      // 兩個尺度取樣、依雜訊混合：重複的花紋被打散
+      // 從上往下：兩個尺度取樣、依雜訊混合，重複的花紋被打散
       const near = texture(tex, tuv);
       const far = texture(tex, tuv.mul(0.31).add(vec2(0.37, 0.71)));
-      const sample = mix(near, far, detail.mul(0.6));
+      const top = mix(near, far, detail.mul(0.6));
+      // 側面：沿著 X（用 z、高度）、沿著 Z（用 x、高度）投影，每公尺的重複次數和上面一樣；
+      // 和上面一樣兩個尺度混合（懸崖很大一面時，只有一個尺度的重複花紋很明顯）
+      const side = hn.height.mul(tu);
+      const sideUvX = vec2(tuv.y, side.div(hm.sizeZ));
+      const sideUvZ = vec2(tuv.x, side.div(hm.sizeX));
+      const sideMix = (p: ReturnType<typeof vec2>) =>
+        mix(texture(tex, p), texture(tex, p.mul(0.31).add(vec2(0.61, 0.23))), detail.mul(0.6));
+      const sideX = sideMix(sideUvX);
+      const sideZ = sideMix(sideUvZ);
+      const sample = top.mul(tw.y).add(sideX.mul(tw.x)).add(sideZ.mul(tw.z));
       // 地表：貼圖 × 顏色 ÷ 平均（顏色就是整體的顏色，明暗細節保留）；圖片、只用顏色：貼圖 × 顏色
       const avg = layer.surface && !layer.texture ? surfaceAverage(layer.surface, layer.surfaceSeed ?? 1).linear : null;
       c = (avg ? sample.rgb.mul(cu).div(vec3(...avg.map((v) => Math.max(v, 1e-3)))) : sample.rgb.mul(cu)) as ReturnType<
@@ -550,26 +769,85 @@ export function createTerrainMaterial(
     total = total.add(b);
   });
   const blended = sum.div(max(total, float(1e-4))).mul(clamp(macro.mul(0.24).add(0.88), 0.7, 1.2));
-  const material = new MeshStandardNodeMaterial({ roughness: 0.95, metalness: 0 });
-  material.colorNode = blended;
-  const heightNode = heights.node ?? heightTextureNode(heights.texture);
-  const hn = heightNodes(heightNode, heights.heightmap);
+  const material = new MeshStandardNodeMaterial({
+    roughness: 0.95,
+    metalness: 0,
+  });
+  // 疊加顯示（編輯器）：坡度、等高線、能不能走
+  const overlayMode = uniform(0, 'int');
+  const overlay: TerrainOverlayUniforms = {
+    mode: overlayMode,
+    maxSlope: uniform(35),
+    step: uniform(2),
+    water: uniform(-1e9),
+  };
+  const { acos, fwidth, select, smoothstep } = tsl;
+  const slopeDeg = acos(clamp(hn.normal.y, 0, 1)).mul(180 / Math.PI);
+  const ov = overlay as unknown as Record<'maxSlope' | 'step' | 'water', ReturnType<typeof float>>;
+  const slopeT = clamp(slopeDeg.div(max(ov.maxSlope, float(1))), 0, 1);
+  const slopeColor = mix(
+    mix(vec3(0.15, 0.75, 0.2), vec3(0.95, 0.85, 0.1), clamp(slopeT.mul(2), 0, 1)),
+    vec3(0.9, 0.12, 0.08),
+    clamp(slopeT.mul(2).sub(1), 0, 1),
+  );
+  const hs = hn.height.div(ov.step);
+  // 等高線：每 step 公尺一條細線（螢幕上大約 1.5 像素寬），每 5 條粗一點
+  const line = (v: ReturnType<typeof float>, width: number) =>
+    float(1).sub(smoothstep(0, width, abs(v.sub(v.round())).div(max(fwidth(v), float(1e-5)))));
+  const contour = max(line(hs, 1.5), line(hs.div(5), 2.5));
+  const walk = slopeDeg.lessThanEqual(ov.maxSlope).and(hn.height.greaterThanEqual(ov.water));
+  const walkColor = select(walk, vec3(0.2, 0.85, 0.3), vec3(0.95, 0.15, 0.1));
+  const m = overlayMode;
+  material.colorNode = select(
+    m.equal(1),
+    mix(blended, slopeColor, 0.55),
+    select(
+      m.equal(2),
+      mix(blended, vec3(0.05, 0.05, 0.05), contour.mul(0.85)),
+      select(m.equal(3), mix(blended, walkColor, 0.45), blended),
+    ),
+  );
   material.positionNode = hn.position;
   material.normalNode = tsl.transformNormalToView(hn.normal);
+  // 洞：那裡不畫（陰影也一樣）
+  const holesNode = holes ? texture(holes, sUv) : null;
+  if (holesNode) {
+    material.maskNode = holesNode.x.lessThan(0.5);
+    // 洞的邊緣：越靠近洞越暗（像洞口的陰影，不是一刀切開的邊）
+    const rim = mix(float(1), float(0.3), smoothstep(0.2, 0.5, holesNode.x));
+    material.colorNode = (material.colorNode as ReturnType<typeof vec3>).mul(rim);
+  }
   material.name = 'terrain';
-  return { material, colors, tiles, splat, splat2, heights: heights.texture, heightNode };
+  return {
+    material,
+    colors,
+    tiles,
+    splat,
+    splat2,
+    holes,
+    holesNode: holesNode as unknown as { value: THREE.Texture } | null,
+    heights: heights.texture,
+    edges: heights.edges ?? null,
+    heightNode,
+    overlay,
+  };
 }
 
 /**
  * 水面：一片水平的網格放在水位，顏色依水深（水位減地面的高度，從高度貼圖算，不用深度緩衝）
  * 從淺水漸變到深水、越深越不透明，岸邊有一圈白色的浪；波紋是幾組正弦波疊起來的法線（隨時間移動）。
+ * swell 大於 0 時水面真的上下起伏（海浪，淺水的地方變小，不會淹上岸）；斜著看時反射天空的顏色（菲涅耳）。
  * 改了高度（筆刷）水深跟著變，不用重建
  * @param water 水面的設定
  * @param heights 地形的高度貼圖與高度圖
  */
 export function createWaterMesh(
   water: TerrainWaterDef,
-  heights: { texture: THREE.DataTexture; heightmap: Heightmap; node?: HeightNode },
+  heights: {
+    texture: THREE.DataTexture;
+    heightmap: Heightmap;
+    node?: HeightNode;
+  },
 ): THREE.Mesh {
   const hm = heights.heightmap;
   const base = heights.node ?? heightTextureNode(heights.texture);
@@ -584,9 +862,15 @@ export function createWaterMesh(
     positionLocal,
     normalize,
     cos,
+    sin,
     time,
     transformNormalToView,
     uniform,
+    positionWorld,
+    cameraPosition,
+    dot,
+    pow,
+    max,
   } = tsl;
   const cols = hm.cols;
   const rows = hm.rows;
@@ -602,7 +886,26 @@ export function createWaterMesh(
   const v = fr.fract();
   const ground = mix(mix(at(c0, r0), at(c1, r0), u), mix(at(c0, r1), at(c1, r1), u), v);
   const level = uniform(water.level);
-  const depth = level.sub(ground);
+  // 海浪：幾組長波長的正弦波（水深 2 公尺以內慢慢變小）
+  const swell = water.swell ?? 0;
+  const calm = smoothstep(0, 2, level.sub(ground));
+  let wave = float(0);
+  let wdx = float(0);
+  let wdz = float(0);
+  if (swell > 0)
+    for (const [kx, kz, speed, a] of [
+      [0.16, 0.05, 0.9, 0.5],
+      [-0.07, 0.19, 0.75, 0.3],
+      [0.23, -0.17, 1.2, 0.2],
+    ]) {
+      const phase = positionLocal.x.mul(kx).add(positionLocal.z.mul(kz)).add(time.mul(speed));
+      wave = wave.add(sin(phase).mul(swell * a));
+      const k = cos(phase).mul(swell * a);
+      wdx = wdx.add(k.mul(kx));
+      wdz = wdz.add(k.mul(kz));
+    }
+  wave = wave.mul(calm);
+  const depth = level.add(wave).sub(ground);
   const t = clamp(depth.div(water.depth), 0, 1);
   const shallow = uniform(new THREE.Color(water.color));
   const deep = uniform(new THREE.Color(water.deepColor));
@@ -627,18 +930,28 @@ export function createWaterMesh(
     dx = dx.add(k.mul(kx));
     dz = dz.add(k.mul(kz));
   }
-  const normal = normalize(vec3(dx.negate(), 1, dz.negate()));
+  const normal = normalize(vec3(dx.add(wdx.mul(calm)).negate(), 1, dz.add(wdz.mul(calm)).negate()));
+  // 反射天空：越斜著看越像天空的顏色、越不透明（菲涅耳）
+  const reflection = water.reflection ?? 0.6;
+  const sky = uniform(new THREE.Color(water.sky ?? '#9cc7f0'));
+  const view = normalize(cameraPosition.sub(positionWorld));
+  const fresnel = pow(float(1).sub(clamp(dot(normal, view), 0, 1)), 4).mul(reflection);
   const material = new MeshStandardNodeMaterial({
     transparent: true,
     depthWrite: false,
     roughness: 0.08,
     metalness: 0,
   });
-  material.colorNode = color;
-  material.opacityNode = alpha;
+  material.colorNode = mix(color, sky, fresnel);
+  material.opacityNode = clamp(max(alpha, fresnel), 0, 1);
   material.normalNode = transformNormalToView(normal);
+  if (swell > 0) material.positionNode = positionLocal.add(vec3(0, wave, 0));
+  // 從水面下往上看也看得到水面
+  if (water.underwater !== false) material.side = THREE.DoubleSide;
   material.name = 'water';
-  const geometry = new THREE.PlaneGeometry(hm.sizeX, hm.sizeZ, 1, 1);
+  // 有海浪時水面要分成小格子才能起伏（每 2 公尺左右一格，最多 256 × 256）
+  const seg = (n: number) => (swell > 0 ? Math.max(1, Math.min(256, Math.ceil(n / 2))) : 1);
+  const geometry = new THREE.PlaneGeometry(hm.sizeX, hm.sizeZ, seg(hm.sizeX), seg(hm.sizeZ));
   geometry.rotateX(-Math.PI / 2);
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'water';
@@ -647,7 +960,7 @@ export function createWaterMesh(
   mesh.receiveShadow = true;
   mesh.raycast = () => {}; // 點選穿過水面打到地面
   // 編輯器即時調整：水位、顏色（不用重建著色器）
-  mesh.userData.water = { level, shallow, deep };
+  mesh.userData.water = { level, shallow, deep, sky };
   return mesh;
 }
 
@@ -658,11 +971,17 @@ export function createWaterMesh(
  */
 export function updateWaterMesh(mesh: THREE.Mesh, water: TerrainWaterDef): void {
   const u = mesh.userData.water as
-    | { level: { value: number }; shallow: { value: THREE.Color }; deep: { value: THREE.Color } }
+    | {
+        level: { value: number };
+        shallow: { value: THREE.Color };
+        deep: { value: THREE.Color };
+        sky?: { value: THREE.Color };
+      }
     | undefined;
   if (!u) return;
   u.level.value = water.level;
   u.shallow.value.set(water.color);
   u.deep.value.set(water.deepColor);
+  u.sky?.value.set(water.sky ?? '#9cc7f0');
   mesh.position.y = water.level;
 }
