@@ -840,6 +840,7 @@ export function createTerrainMaterial(
  * 改了高度（筆刷）水深跟著變，不用重建
  * @param water 水面的設定
  * @param heights 地形的高度貼圖與高度圖
+ * @param rect 只畫這個範圍 [x0, z0, x1, z1]（地形的區域座標；湖、池塘）；不給時整塊地形
  */
 export function createWaterMesh(
   water: TerrainWaterDef,
@@ -848,6 +849,7 @@ export function createWaterMesh(
     heightmap: Heightmap;
     node?: HeightNode;
   },
+  rect?: readonly [number, number, number, number] | null,
 ): THREE.Mesh {
   const hm = heights.heightmap;
   const base = heights.node ?? heightTextureNode(heights.texture);
@@ -951,8 +953,16 @@ export function createWaterMesh(
   material.name = 'water';
   // 有海浪時水面要分成小格子才能起伏（每 2 公尺左右一格，最多 256 × 256）
   const seg = (n: number) => (swell > 0 ? Math.max(1, Math.min(256, Math.ceil(n / 2))) : 1);
-  const geometry = new THREE.PlaneGeometry(hm.sizeX, hm.sizeZ, seg(hm.sizeX), seg(hm.sizeZ));
+  // 湖：範圍裁到地形裡（網格的頂點就是地形的區域座標，著色器用它找地面的高度）
+  const x0 = rect ? Math.max(-hm.sizeX / 2, rect[0]) : -hm.sizeX / 2;
+  const z0 = rect ? Math.max(-hm.sizeZ / 2, rect[1]) : -hm.sizeZ / 2;
+  const x1 = rect ? Math.min(hm.sizeX / 2, rect[2]) : hm.sizeX / 2;
+  const z1 = rect ? Math.min(hm.sizeZ / 2, rect[3]) : hm.sizeZ / 2;
+  const w = Math.max(0.01, x1 - x0);
+  const d = Math.max(0.01, z1 - z0);
+  const geometry = new THREE.PlaneGeometry(w, d, seg(w), seg(d));
   geometry.rotateX(-Math.PI / 2);
+  geometry.translate((x0 + x1) / 2, 0, (z0 + z1) / 2);
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'water';
   mesh.position.y = water.level;

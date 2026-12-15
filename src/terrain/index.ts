@@ -20,10 +20,12 @@ export {
   paintLayer,
   fillNoise,
   hydraulicErosion,
+  planeHeight,
   terrace,
   thermalErosion,
 } from './brushes';
 export type {
+  BrushPlane,
   BrushStamp,
   TerrainBrush,
   HeightTool,
@@ -36,8 +38,11 @@ export type {
 export { BRUSH_SHAPES, BRUSH_SHAPE_KINDS, brushMask, brushShape, stampFromImage } from './brushShapes';
 export type { BrushMaskOptions, BrushShapeKind } from './brushShapes';
 export { applyPath, createRiverMesh, samplePath } from './paths';
+export { createRoadObject } from './roads';
+export { bakeGeometry, flattenFootprint, footprintHeight, propFootprint, propMatrix } from './props';
+export type { PropFootprint } from './props';
 export type { PathSample } from './paths';
-export { parseTerrainFile, stringifyTerrainFile } from './terrainFile';
+export { parseTerrainFile, stringifyTerrainFile, waterLevelAt } from './terrainFile';
 export type {
   TerrainFile,
   TerrainLayerDef,
@@ -47,6 +52,8 @@ export type {
   TerrainPathDef,
   TerrainEdges,
   TerrainWaterDef,
+  TerrainLakeDef,
+  TerrainPropDef,
 } from './terrainFile';
 export { scatterFoliage } from './foliage';
 export { generateFoliageShape } from './foliageShapes';

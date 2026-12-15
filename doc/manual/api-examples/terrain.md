@@ -1029,3 +1029,149 @@ engine.timers.after(0.2, () => {
 ```ts
 for (const d of [10, 90, 250]) console.log(`${d} 公尺：`, foliageLod(d, 80, 200));
 ```
+
+## planeHeight
+斜面在 (x, z) 的高度：斜面通過兩點，和兩點連線垂直的方向是水平的（兩點外面照樣延伸）。斜面整平筆刷（`plane`）整平到這個高度。
+
+```ts
+const plane = { x0: -10, z0: 0, y0: 0, x1: 10, z1: 0, y1: 5 };
+console.log(planeHeight(plane, 0, 3)); // 2.5
+console.log(planeHeight(plane, 20, 0)); // 7.5（連線外面照樣延伸）
+```
+
+## BrushPlane
+斜面：兩點 (x0, y0, z0)、(x1, y1, z1)。給高度筆刷 `plane` 用（`options.plane`）。
+
+```ts
+const hm = new Heightmap(65, 65, 64, 64);
+const plane: BrushPlane = { x0: -20, z0: 0, y0: 0, x1: 20, z1: 0, y1: 8 };
+// 整平到斜面：每次畫一點，接近斜面的高度
+for (let i = 0; i < 30; i++)
+  applyHeightBrush(hm, 'plane', { x: 0, z: 0, radius: 10, strength: 3, falloff: 0.5 }, 1 / 30, { plane });
+console.log(hm.sample(0, 0).toFixed(2)); // 接近 4
+```
+
+## waterLevelAt
+(x, z) 的水位：涵蓋這一點的湖（`lakes`）與水面（`water`）裡最高的那個；沒有水時 null。角色要不要游泳、攝影機在不在水裡用它判斷。
+
+```ts
+const file = parseTerrainFile({
+  format: 'hero-terrain',
+  version: 1,
+  size: [100, 100],
+  height: [0, 30],
+  layers: [],
+  water: { level: 1, color: '#3fa7b8', deepColor: '#0d3550', depth: 6, opacity: 0.85, waves: 0.5 },
+  lakes: [{ name: '山上的湖', rect: [-10, -10, 10, 10], level: 12 }],
+});
+console.log(waterLevelAt(file, 0, 0)); // 12（湖）
+console.log(waterLevelAt(file, 40, 40)); // 1（海）
+```
+
+## TerrainLakeDef
+另外的水面（湖、池塘）：範圍 `rect` 裡、水位 `level` 以下的地方有水；顏色等沒寫的設定和水面一樣。地形編輯器「水面」面板的「＋ 湖」新增。
+
+```ts
+const lake: TerrainLakeDef = { name: '山上的湖', rect: [-15, -10, 15, 10], level: 12, color: '#336699' };
+const file = parseTerrainFile({
+  format: 'hero-terrain',
+  version: 1,
+  size: [100, 100],
+  height: [0, 30],
+  layers: [],
+  lakes: [lake],
+});
+console.log(file.lakes?.[0].level);
+```
+
+## TerrainPropDef
+擺在地形上的模型（建築、道具）：位置貼著地面（地面改了跟著移動），轉向（度）、大小、離地高度；有物理時有三角網格的碰撞體（`collider: false` 不要）。地形編輯器的「物件」模式擺放。
+
+```ts
+const house: TerrainPropDef = { model: 'models/house.glb', x: 12, z: -4, rot: 90, scale: 1.5 };
+const file = parseTerrainFile({
+  format: 'hero-terrain',
+  version: 1,
+  size: [100, 100],
+  height: [0, 30],
+  layers: [],
+  props: [house, { model: 'models/rock.glb', x: -8, z: 3, collider: false }],
+});
+console.log(file.props?.length);
+```
+
+## propMatrix
+模型在地形的區域座標裡的矩陣：位置是 (x, 地面 + y, z)，再轉向、縮放。
+
+```ts
+const hm = new Heightmap(65, 65, 64, 64);
+hm.data.fill(3);
+const m = propMatrix({ model: 'models/house.glb', x: 5, z: 5, rot: 45, y: 0.5 }, hm);
+console.log(new THREE.Vector3().setFromMatrixPosition(m)); // (5, 3.5, 5)
+```
+
+## propFootprint
+模型底下的長方形（地形座標）：模型的外框乘上大小、轉向。整平地基用。
+
+```ts
+const box = new THREE.Box3(new THREE.Vector3(-3, 0, -2), new THREE.Vector3(3, 4, 2));
+const fp = propFootprint({ model: 'models/house.glb', x: 10, z: 0, rot: 90, scale: 2 }, box);
+console.log(fp.halfX, fp.halfZ, fp.angle); // 6、4、π/2
+```
+
+## PropFootprint
+模型底下的長方形：中心 (x, z)、半寬 `halfX`、半深 `halfZ`、轉向 `angle`（弧度）。
+
+```ts
+const fp: PropFootprint = { x: 0, z: 0, halfX: 5, halfZ: 3, angle: Math.PI / 6 };
+const hm = new Heightmap(65, 65, 64, 64);
+for (let i = 0; i < hm.data.length; i++) hm.data[i] = (i % 65) * 0.2;
+flattenFootprint(hm, fp, footprintHeight(hm, fp), 3);
+console.log(hm.sample(0, 0).toFixed(2));
+```
+
+## footprintHeight
+長方形裡地面的平均高度（地基的高度）。
+
+```ts
+const hm = new Heightmap(65, 65, 64, 64);
+for (let i = 0; i < hm.data.length; i++) hm.data[i] = (i % 65) * 0.1;
+console.log(footprintHeight(hm, { x: 0, z: 0, halfX: 4, halfZ: 4, angle: 0 }).toFixed(2));
+```
+
+## flattenFootprint
+整平一塊地基：長方形裡整平到某個高度，外面 `margin` 公尺內平順地接回原本的地面。回傳改到的範圍（給 `controller.refresh`）。
+
+```ts
+const hm = new Heightmap(65, 65, 64, 64);
+for (let i = 0; i < hm.data.length; i++) hm.data[i] = Math.sin(i * 0.05) * 2;
+const fp = { x: 0, z: 0, halfX: 6, halfZ: 4, angle: 0 };
+const rect = flattenFootprint(hm, fp, footprintHeight(hm, fp), 3);
+console.log(rect, hm.sample(0, 0).toFixed(2), hm.sample(5, 3).toFixed(2)); // 兩點一樣高
+```
+
+## bakeGeometry
+物件底下所有網格的三角形合成一份（套上矩陣）：給三角網格的碰撞體（`Collider` 的 `trimesh`）用。
+
+```ts
+const group = new THREE.Group();
+group.add(create.mesh({ box: [2, 1, 2] }, '#888888'));
+const g = bakeGeometry(group, new THREE.Matrix4().makeTranslation(0, 5, 0));
+console.log(g?.getAttribute('position').count); // 36（12 個三角形）
+```
+
+## createRoadObject
+一條路的網格：路面（`mesh`，貼著地面、兩側有路緣）、橋（`bridge`，橋面從起點的地面直直拉到終點，有欄杆與橋墩）、隧道口（`tunnel`）。Terrain 依地形檔案的 paths 自動建立；有物理時橋、隧道口有碰撞體。
+
+```ts
+const hm = new Heightmap(65, 65, 64, 64);
+for (let r = 0; r < 65; r++) for (let c = 0; c < 65; c++) hm.data[r * 65 + c] = Math.abs(c - 32) < 8 ? 0 : 8;
+const bridge = createRoadObject(
+  { name: '橋', kind: 'road', points: [[-14, 0], [14, 0]], width: 4, bridge: true },
+  hm,
+);
+if (bridge) world.spawn(Transform, SceneObject.with({ object: bridge }));
+spawn.defaultLights(world);
+spawn.camera(world, { position: [20, 15, 25], target: [0, 5, 0] });
+engine.start();
+```

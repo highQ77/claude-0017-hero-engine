@@ -8,10 +8,18 @@ import * as THREE from 'three';
 import { AssetPlugin } from '../../assets';
 import { Engine } from '../../core';
 import { EcsPlugin, type Entity, type World } from '../../ecs';
-import { Camera, OrbitControl, RenderPlugin, SceneObject, spawn } from '../../render';
+import { Camera, Light, OrbitControl, RenderPlugin, SceneObject, spawn } from '../../render';
 import { ScenePlugin, Transform } from '../../scene';
 import { lookAt } from '../../scene/Transform';
-import { type GridRect, Terrain, type TerrainData, TerrainPlugin } from '../../terrain';
+import {
+  type GridRect,
+  Terrain,
+  type TerrainData,
+  type TerrainLakeDef,
+  TerrainPlugin,
+  waterLevelAt,
+} from '../../terrain';
+import { defaultTerrainWater } from '../../terrain/terrainFile';
 import type { TerrainController as TerrainPluginController } from '../../terrain/Terrain';
 import { intersectTerrain, setTerrainOverlay, type TerrainOverlay, updateWaterMesh } from '../../terrain/mesh';
 import { VIEWPORT_BG } from '../shared/viewport';
@@ -53,8 +61,24 @@ export class TerrainView3D {
   private lastPointer: { x: number; y: number } | null = null;
   /** 滑鼠移到地形上（離開時 null） */
   onHover: ((p: TerrainPoint | null) => void) | null = null;
-  /** 按著左鍵時每幀呼叫（first：這一筆的第一次；pressure：數位板的筆壓 0～1，滑鼠是 1） */
-  onStroke: ((p: TerrainPoint, dt: number, first: boolean, pressure: number) => void) | null = null;
+  /**
+   * 按著左鍵時每幀呼叫（first：這一筆的第一次；pressure：數位板的筆壓 0～1，滑鼠是 1；
+   * mod：按著 ⌘／Ctrl 開始的（modStrokes 回傳 true 時才會有，例如吸取高度、框選）
+   */
+  onStroke: ((p: TerrainPoint, dt: number, first: boolean, pressure: number, mod: boolean) => void) | null = null;
+  /** ⌘／Ctrl＋左鍵也算畫（不給攝影機）：回傳 true 時 */
+  modStrokes: (() => boolean) | null = null;
+  /** 這一筆是按著 ⌘／Ctrl 開始的 */
+  private strokeMod = false;
+  /** 對稱繪製：筆刷的圓也畫在鏡像的位置 */
+  private symmetry: 'none' | 'x' | 'z' | 'xz' = 'none';
+  private readonly mirrorRings: THREE.Line[] = [];
+  /** 對稱軸（貼著地面的線） */
+  private readonly axisLines: THREE.LineSegments;
+  /** 區塊的格線（大地圖） */
+  private readonly tileLines: THREE.LineSegments;
+  private tileXs: number[] = [];
+  private tileZs: number[] = [];
   /** 地形建立好了（換了地形、層數變了…之後；植被的數量這時才有） */
   onBuilt: (() => void) | null = null;
   private lastView: unknown = null;
@@ -77,7 +101,11 @@ export class TerrainView3D {
   /** 曲線的控制點（路／河模式） */
   private readonly markers: THREE.LineSegments;
   private markerPoints: { x: number; z: number }[] = [];
-  private markerSelected = -1;
+  private markerSelected: ReadonlySet<number> = new Set();
+  /** 環境光、太陽（光線預覽改它們） */
+  private readonly lights: { ambient: Entity; sun: Entity };
+  /** 光線預覽之前的設定（第一次改時記下來） */
+  private lightBase: { sun: THREE.Vector3; sunIntensity: number; ambientIntensity: number } | null = null;
   /** 試玩中：角色、按著的鍵、攝影機的角度；離開時恢復的攝影機 */
   private play: {
     walker: Walker;
@@ -201,7 +229,7 @@ export class TerrainView3D {
     // 洞的工具：材質一開始就能挖洞（第一次挖洞不卡）
     this.terrainPlugin.controller.holesReady = true;
     const w = this.world;
-    spawn.defaultLights(w, { shadows: true });
+    this.lights = spawn.defaultLights(w, { shadows: true });
     this.camera = spawn.camera(w, { position: [0, 60, 90], target: [0, 0, 0], fov: 50 });
     w.add(this.camera, OrbitControl, {
       target: new THREE.Vector3(0, 0, 0),
@@ -223,6 +251,35 @@ export class TerrainView3D {
     this.ring.frustumCulled = false;
     this.ring.visible = false;
     w.spawn(Transform, SceneObject.with({ object: this.ring }));
+    for (let k = 0; k < 3; k++) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array((this.ringPoints + 1) * 3), 3));
+      const ring = new THREE.Line(
+        g,
+        new THREE.LineBasicMaterial({ color: 0xffd166, depthTest: false, transparent: true, opacity: 0.55 }),
+      );
+      ring.renderOrder = 999;
+      ring.frustumCulled = false;
+      ring.visible = false;
+      this.mirrorRings.push(ring);
+      w.spawn(Transform, SceneObject.with({ object: ring }));
+    }
+    this.axisLines = new THREE.LineSegments(
+      emptyGeometry(),
+      new THREE.LineBasicMaterial({ color: 0xff8fd0, depthTest: false, transparent: true, opacity: 0.7 }),
+    );
+    this.axisLines.renderOrder = 998;
+    this.axisLines.frustumCulled = false;
+    this.axisLines.visible = false;
+    w.spawn(Transform, SceneObject.with({ object: this.axisLines }));
+    this.tileLines = new THREE.LineSegments(
+      emptyGeometry(),
+      new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true, opacity: 0.35 }),
+    );
+    this.tileLines.renderOrder = 997;
+    this.tileLines.frustumCulled = false;
+    this.tileLines.visible = false;
+    w.spawn(Transform, SceneObject.with({ object: this.tileLines }));
     this.guide = new THREE.Line(
       emptyGeometry(),
       new THREE.LineBasicMaterial({ color: 0x5ee0ff, depthTest: false, transparent: true }),
@@ -260,8 +317,10 @@ export class TerrainView3D {
           this.lastPointer = { x: e.clientX, y: e.clientY };
           return;
         }
-        if (e.button !== 0 || e.altKey || e.shiftKey || e.metaKey || e.ctrlKey) return;
+        const mod = e.metaKey || e.ctrlKey;
+        if (e.button !== 0 || e.altKey || e.shiftKey || (mod && !this.modStrokes?.())) return;
         e.stopPropagation();
+        this.strokeMod = mod;
         container.setPointerCapture(e.pointerId);
         this.lastPointer = { x: e.clientX, y: e.clientY };
         this.pressure = penPressure(e);
@@ -286,6 +345,9 @@ export class TerrainView3D {
     });
     const end = () => {
       if (!this.stroking) return;
+      // 很快的點一下（按下、放開在同一幀裡）：每幀的筆刷還沒跑過，先畫一下（蓋章、放一棵、吸取高度才不會漏掉）
+      if (this.strokeFirst && this.hover) this.onStroke?.(this.hover, 1 / 60, true, this.pressure, this.strokeMod);
+      this.strokeFirst = false;
       this.stroking = false;
       this.onStrokeEnd?.();
     };
@@ -322,7 +384,7 @@ export class TerrainView3D {
         // 攝影機在動時，滑鼠底下的位置也跟著變
         if (this.lastPointer) this.updateHover();
         if (this.stroking && this.hover) {
-          this.onStroke?.(this.hover, Math.min(0.05, t.delta), this.strokeFirst, this.pressure);
+          this.onStroke?.(this.hover, Math.min(0.05, t.delta), this.strokeFirst, this.pressure, this.strokeMod);
           this.strokeFirst = false;
           this.updateRing();
         }
@@ -334,6 +396,10 @@ export class TerrainView3D {
   /** 換成另一塊地形（重新建立網格、材質；第一次時鏡頭對準整塊地形） */
   setData(data: TerrainData, frame: boolean): void {
     this.data = data;
+    this.updateAxis();
+    this.tileXs = [];
+    this.tileZs = [];
+    this.updateTileLines();
     this.world.require(this.entity, Terrain).data = data;
     if (frame) this.frameAll();
   }
@@ -350,6 +416,7 @@ export class TerrainView3D {
   refresh(rect?: GridRect | null): void {
     this.terrainPlugin.controller.refresh(this.entity, rect);
     this.updateRing();
+    if (this.symmetry !== 'none') this.updateAxis();
     this.updateGuide();
     this.updateMarkers();
   }
@@ -366,6 +433,94 @@ export class TerrainView3D {
     const rect = this.terrainPlugin.controller.paintHeights(this.entity, ...args);
     if (rect) this.updateRing();
     return rect;
+  }
+
+  /**
+   * 某一點現在的高度：GPU 筆刷正在畫時從 GPU 讀回（CPU 的高度圖放開滑鼠才更新）
+   * @param x 地形座標的 x
+   * @param z 地形座標的 z
+   */
+  peekHeight(x: number, z: number): Promise<number | null> {
+    return this.terrainPlugin.controller.peekHeight(this.entity, x, z);
+  }
+
+  /** 正在畫（按著左鍵） */
+  get isStroking(): boolean {
+    return this.stroking;
+  }
+
+  /**
+   * 對稱繪製：筆刷的圓也畫在鏡像的位置，畫出對稱軸（地形的中心線）
+   * @param mode none：不對稱；x：左右（對 x = 0 鏡像）；z：前後；xz：四向
+   */
+  setSymmetry(mode: 'none' | 'x' | 'z' | 'xz'): void {
+    this.symmetry = mode;
+    this.updateRing();
+    this.updateAxis();
+  }
+
+  /**
+   * 區塊的格線（大地圖）：x 固定的線與 z 固定的線，貼著地面；都空的時候不畫
+   * @param xs 每一條直線的 x
+   * @param zs 每一條橫線的 z
+   */
+  setTileLines(xs: number[], zs: number[]): void {
+    this.tileXs = xs;
+    this.tileZs = zs;
+    this.updateTileLines();
+  }
+
+  private updateTileLines(): void {
+    const data = this.data;
+    this.tileLines.visible = !!data && (this.tileXs.length > 0 || this.tileZs.length > 0);
+    if (!data || !this.tileLines.visible) return;
+    const hm = data.heights;
+    const out: number[] = [];
+    const step = Math.max(0.5, Math.min(hm.cellX, hm.cellZ) * 2);
+    const line = (fixed: number, alongX: boolean) => {
+      const len = alongX ? hm.sizeX : hm.sizeZ;
+      const n = Math.max(2, Math.ceil(len / step));
+      for (let i = 0; i < n; i++)
+        for (const t of [i / n, (i + 1) / n]) {
+          const a = -len / 2 + t * len;
+          const x = alongX ? a : fixed;
+          const z = alongX ? fixed : a;
+          out.push(x, hm.sample(x, z) + 0.12, z);
+        }
+    };
+    for (const x of this.tileXs) line(x, false);
+    for (const z of this.tileZs) line(z, true);
+    this.tileLines.geometry.dispose();
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(out), 3));
+    this.tileLines.geometry = g;
+  }
+
+  private updateAxis(): void {
+    const data = this.data;
+    const mode = this.symmetry;
+    this.axisLines.visible = !!data && mode !== 'none';
+    if (!data || mode === 'none') return;
+    const hm = data.heights;
+    const out: number[] = [];
+    const line = (horizontal: boolean) => {
+      const len = horizontal ? hm.sizeX : hm.sizeZ;
+      const n = Math.max(2, Math.ceil(len / Math.max(0.5, Math.min(hm.cellX, hm.cellZ))));
+      for (let i = 0; i < n; i++)
+        for (const t of [i / n, (i + 1) / n]) {
+          const a = -len / 2 + t * len;
+          const x = horizontal ? a : 0;
+          const z = horizontal ? 0 : a;
+          out.push(x, hm.sample(x, z) + 0.1, z);
+        }
+    };
+    // 左右鏡像：對稱軸是 x = 0（沿著 z 的線）；前後鏡像：z = 0
+    if (mode === 'x' || mode === 'xz') line(false);
+    if (mode === 'z' || mode === 'xz') line(true);
+    this.axisLines.geometry.dispose();
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(out), 3));
+    this.axisLines.geometry = g;
   }
 
   /** 放開滑鼠：GPU 上畫的高度讀回來，更新碰撞體、植被 */
@@ -386,6 +541,94 @@ export class TerrainView3D {
   /** 每種植被幾棵 */
   foliageCounts(): number[] {
     return this.terrainPlugin.controller.foliageCounts(this.entity);
+  }
+
+  /**
+   * 即時改第 i 個湖的水位、顏色（拖拉滑桿時）
+   * @param i 第幾個湖
+   * @param lake 設定
+   */
+  updateLake(i: number, lake: TerrainLakeDef): void {
+    const v = this.terrainPlugin.controller.viewOf(this.entity);
+    const m = v?.lakes.children[i] as THREE.Mesh | undefined;
+    if (!v || !m) return;
+    const w = v.data.file.water;
+    updateWaterMesh(m, {
+      ...defaultTerrainWater(lake.level),
+      ...(w ?? {}),
+      ...lake,
+    });
+  }
+
+  /** 湖、池塘改了：重建它們的水面 */
+  refreshLakes(): void {
+    this.terrainPlugin.controller.refreshLakes(this.entity);
+  }
+
+  /** 擺在地形上的模型移動、轉向、縮放了（數量、模型沒變）：只重新擺放 */
+  updateProps(): void {
+    this.terrainPlugin.controller.updateProps(this.entity);
+  }
+
+  /** 植被的碰撞體（尋路預覽避開樹幹、石頭） */
+  foliageColliders(): ReturnType<TerrainPluginController['foliageColliders']> {
+    return this.terrainPlugin.controller.foliageColliders(this.entity);
+  }
+
+  /** 擺在地形上的模型改了：重新放上去 */
+  refreshProps(): void {
+    this.terrainPlugin.controller.refreshProps(this.entity);
+  }
+
+  /**
+   * 光線預覽（只在編輯器裡，不存進地形檔案）：太陽的時間與方位、亮度、霧
+   * @param o hour：幾點（0～24，太陽從東邊升起，12 點最高）；azimuth：方位（度，轉動整個太陽的路徑）；
+   *   intensity：亮度倍率；fog：霧的濃度（0：沒有霧）與顏色；null：回到預設的光線
+   */
+  setLighting(o: { hour: number; azimuth: number; intensity: number; fog: number; fogColor: string } | null): void {
+    const w = this.world;
+    const sunT = w.require(this.lights.sun, Transform);
+    const sunL = w.require(this.lights.sun, Light);
+    const ambL = w.require(this.lights.ambient, Light);
+    this.lightBase ??= {
+      sun: sunT.position.clone(),
+      sunIntensity: sunL.intensity,
+      ambientIntensity: ambL.intensity,
+    };
+    const base = this.lightBase;
+    const scene = this.render.scene;
+    if (!o) {
+      sunT.position.copy(base.sun);
+      sunL.intensity = base.sunIntensity;
+      sunL.color = 0xffffff;
+      ambL.intensity = base.ambientIntensity;
+      ambL.color = 0xffffff;
+      scene.fog = null;
+      return;
+    }
+    // 太陽的高度：6 點從地平線升起、12 點最高（70°）、18 點落下
+    const t = (o.hour - 6) / 12;
+    const elev = Math.sin(Math.PI * t) * 70;
+    const day = Math.max(0, Math.min(1, (elev + 4) / 14));
+    // 方位：早上在東（+x）、傍晚在西，中午偏南；azimuth 轉動整條路徑
+    const az = ((o.azimuth + 90 - t * 180) * Math.PI) / 180;
+    const e = (Math.max(-10, elev) * Math.PI) / 180;
+    const dist = base.sun.length() || 10;
+    sunT.position.set(
+      Math.cos(az) * Math.cos(e) * dist,
+      Math.max(0.2, Math.sin(e) * dist),
+      Math.sin(az) * Math.cos(e) * dist,
+    );
+    // 低角度時偏暖色；夜晚是很暗的藍色
+    const warm = 1 - Math.min(1, Math.max(0, elev) / 25);
+    const sun = new THREE.Color(1, 1 - warm * 0.35, 1 - warm * 0.6);
+    sunL.color = sun.getHex();
+    sunL.intensity = base.sunIntensity * o.intensity * day;
+    ambL.color = new THREE.Color()
+      .lerpColors(new THREE.Color(0.35, 0.42, 0.65), new THREE.Color(1, 1, 1), day)
+      .getHex();
+    ambL.intensity = base.ambientIntensity * o.intensity * (0.25 + 0.75 * day);
+    scene.fog = o.fog > 0 ? new THREE.FogExp2(o.fogColor, o.fog * 0.02) : null;
   }
 
   /** 即時改水面的水位、顏色（拖拉滑桿時） */
@@ -489,12 +732,28 @@ export class TerrainView3D {
     const spot = at ?? { x: restore.target[0], z: restore.target[2] };
     const hm = data.heights;
     const holes = () => this.data?.holes;
-    const walker = new Walker(
-      (x, z) => ((holes()?.sample(x, z, 0) ?? 0) >= 0.5 ? Number.NaN : this.data!.heights.sample(x, z)),
-      spot.x,
-      spot.z,
-      { maxSlope, water: data.file.water?.level ?? null, inside: (x, z) => hm.contains(x, z) },
-    );
+    // 站得上去的東西：橋、隧道口、模型（從腳上面一點往下找，比地面高時站在上面）
+    const tv = this.terrainPlugin.controller.viewOf(this.entity);
+    const solids = tv ? [tv.roads, tv.props] : [];
+    const downDir = new THREE.Vector3(0, -1, 0);
+    const from = new THREE.Vector3();
+    const ray = new THREE.Raycaster();
+    let ref: Walker | null = null;
+    const groundAt = (x: number, z: number) => {
+      const g = (holes()?.sample(x, z, 0) ?? 0) >= 0.5 ? Number.NaN : this.data!.heights.sample(x, z);
+      if (!ref || !solids.some((o) => o.children.length)) return g;
+      from.set(x, ref.y + 0.8, z);
+      ray.set(from, downDir);
+      ray.far = 50;
+      const hit = ray.intersectObjects(solids, true)[0];
+      return hit && (!Number.isFinite(g) || hit.point.y > g) ? hit.point.y : g;
+    };
+    const walker = new Walker(groundAt, spot.x, spot.z, {
+      maxSlope,
+      water: (x, z) => (this.data ? waterLevelAt(this.data.file, x, z) : null),
+      inside: (x, z) => hm.contains(x, z),
+    });
+    ref = walker;
     const body = this.playModel?.object ?? this.playBody;
     body.visible = true;
     const bodyEntity = w.spawn(Transform, SceneObject.with({ object: body }));
@@ -769,11 +1028,11 @@ export class TerrainView3D {
   /**
    * 曲線的控制點（小圓圈；選取的那一點是黃色）
    * @param points 地形座標的點
-   * @param selected 選取的是第幾點（-1：沒有）
+   * @param selected 選取的是第幾點（-1：沒有；可以是好幾點）
    */
-  setMarkers(points: { x: number; z: number }[], selected: number): void {
+  setMarkers(points: { x: number; z: number }[], selected: number | ReadonlySet<number>): void {
     this.markerPoints = points;
-    this.markerSelected = selected;
+    this.markerSelected = typeof selected === 'number' ? new Set(selected >= 0 ? [selected] : []) : selected;
     this.updateMarkers();
   }
 
@@ -784,8 +1043,9 @@ export class TerrainView3D {
     if (data) {
       const seg = 16;
       this.markerPoints.forEach((p, k) => {
-        const r = k === this.markerSelected ? 1.1 : 0.8;
-        const [cr, cg, cb] = k === this.markerSelected ? [1, 0.82, 0.4] : [1, 1, 1];
+        const sel = this.markerSelected.has(k);
+        const r = sel ? 1.1 : 0.8;
+        const [cr, cg, cb] = sel ? [1, 0.82, 0.4] : [1, 1, 1];
         for (let i = 0; i < seg; i++) {
           for (const t of [i / seg, (i + 1) / seg]) {
             const x = p.x + Math.cos(t * Math.PI * 2) * r;
@@ -894,10 +1154,36 @@ export class TerrainView3D {
     const p = this.hover;
     const data = this.data;
     this.ring.visible = !!p && !!data;
+    const mirrors: [number, number][] =
+      this.symmetry === 'x'
+        ? [[-1, 1]]
+        : this.symmetry === 'z'
+          ? [[1, -1]]
+          : this.symmetry === 'xz'
+            ? [
+                [-1, 1],
+                [1, -1],
+                [-1, -1],
+              ]
+            : [];
+    this.mirrorRings.forEach((r, k) => {
+      r.visible = !!p && !!data && k < mirrors.length;
+    });
     if (!p || !data) return;
-    const pos = this.ring.geometry.getAttribute('position') as THREE.BufferAttribute;
-    const c = Math.cos(this.brushAngle);
-    const s = Math.sin(this.brushAngle);
+    this.drawRing(this.ring, p.x, p.z, this.brushAngle);
+    mirrors.forEach(([sx, sz], k) => {
+      // 鏡像的形狀：一個方向鏡像時旋轉相反，兩個方向都鏡像時轉 180°
+      const a = sx * sz < 0 ? -this.brushAngle : this.brushAngle + (sx < 0 ? Math.PI : 0);
+      this.drawRing(this.mirrorRings[k], p.x * sx, p.z * sz, a);
+    });
+  }
+
+  private drawRing(ring: THREE.Line, px: number, pz: number, angle: number): void {
+    const data = this.data!;
+    const p = { x: px, z: pz };
+    const pos = ring.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
     for (let i = 0; i <= this.ringPoints; i++) {
       const t = i / this.ringPoints;
       let u: number;

@@ -19,8 +19,9 @@ import { ChannelMap } from './brushes';
 import { Heightmap } from './heightmap';
 import { Terrain } from './Terrain';
 import type { TerrainData } from './terrainData';
-import type { TerrainEdges, TerrainFile, TerrainPathDef } from './terrainFile';
+import type { TerrainEdges, TerrainFile, TerrainLakeDef, TerrainPathDef, TerrainPropDef } from './terrainFile';
 import { riverSurface } from './paths';
+import { bridgeDeck, hasRoadObject, roadLine } from './roads';
 import { type TerrainTileDef, type TerrainTiles, parseTerrainTiles } from './tilesFile';
 
 export { parseTerrainTiles, stringifyTerrainTiles } from './tilesFile';
@@ -55,9 +56,15 @@ export function splitTerrainData(data: TerrainData, n: number): TerrainTilePiece
     throw new Error(`格點數 ${hm.cols}×${hm.rows} 不能平均切成 ${n}×${n} 塊（每邊的格數要能被 ${n} 整除）`);
   const sc = (hm.cols - 1) / n;
   // 河的水面高度：用整張地圖算（每一塊各自算會在接縫差一截）
+  // 路面、橋、隧道口也一樣（橋面的高度用整張地圖算）
   const rivers = (data.file.paths ?? [])
-    .filter((p) => p.kind === 'river' && p.points.length >= 2)
-    .map((p) => ({ path: p, surface: riverSurface(p, hm).map((v) => Math.round(v * 1000) / 1000) }));
+    .filter((p) => (p.kind === 'river' && p.points.length >= 2) || hasRoadObject(p))
+    .map((p) => ({
+      path: p,
+      surface: (p.kind === 'river' ? riverSurface(p, hm) : p.bridge ? bridgeDeck(hm, roadLine(p)) : null)?.map(
+        (v) => Math.round(v * 1000) / 1000,
+      ),
+    }));
   const round = (v: number) => Math.round(v * 1000) / 1000;
   const sr = (hm.rows - 1) / n;
   const tw = hm.sizeX / n;
@@ -97,14 +104,33 @@ export function splitTerrainData(data: TerrainData, n: number): TerrainTilePiece
         const zs = path.points.map((q) => q[1]);
         if (Math.max(...xs) + pad < x0 || Math.min(...xs) - pad > x0 + tw) continue;
         if (Math.max(...zs) + pad < z0 || Math.min(...zs) - pad > z0 + th) continue;
-        paths.push({
+        const piece: TerrainPathDef = {
           ...structuredClone(path),
           points: path.points.map(([x, z]) => [x - cx, z - cz] as [number, number]),
           clip: [-tw / 2, -th / 2, tw / 2, th / 2],
-          surface,
-        });
+        };
+        if (surface) piece.surface = surface;
+        paths.push(piece);
       }
       if (paths.length) file.paths = paths;
+      // 湖：和這一塊重疊的部分（座標換成區塊的）
+      const lakes = (data.file.lakes ?? []).flatMap((l) => {
+        const r: [number, number, number, number] = [
+          Math.max(l.rect[0], x0) - cx,
+          Math.max(l.rect[1], z0) - cz,
+          Math.min(l.rect[2], x0 + tw) - cx,
+          Math.min(l.rect[3], z0 + th) - cz,
+        ];
+        return r[0] < r[2] && r[1] < r[3] ? [{ ...structuredClone(l), rect: r }] : [];
+      });
+      delete file.lakes;
+      if (lakes.length) file.lakes = lakes;
+      // 模型：中心在這一塊裡的
+      const props = (data.file.props ?? [])
+        .filter((p) => p.x >= x0 && p.x < x0 + tw && p.z >= z0 && p.z < z0 + th)
+        .map((p) => ({ ...structuredClone(p), x: p.x - cx, z: p.z - cz }));
+      delete file.props;
+      if (props.length) file.props = props;
       // 相鄰區塊邊上外面一格的高度
       const edges: TerrainEdges = {};
       const c1 = c0 + sc;
@@ -193,6 +219,10 @@ export function mergeTerrainTiles(pieces: { x: number; z: number; data: TerrainD
   file.size = [sizeX, sizeZ];
   delete file.edges;
   delete file.paths;
+  delete file.lakes;
+  delete file.props;
+  const lakes = new Map<string, TerrainLakeDef>();
+  const props: TerrainPropDef[] = [];
   let lo = Number.POSITIVE_INFINITY;
   let hi = Number.NEGATIVE_INFINITY;
   const placed: [number, number, number, number][][] = file.foliage.map(() => []);
@@ -226,6 +256,20 @@ export function mergeTerrainTiles(pieces: { x: number; z: number; data: TerrainD
     p.data.file.foliage.forEach((f, k) => {
       for (const [x, z, a, sc2] of f.placed ?? []) placed[k]?.push([x + ox, z + oz, a, sc2]);
     });
+    // 湖：同一個名字的合回一塊（範圍合起來）
+    for (const l of p.data.file.lakes ?? []) {
+      const r: [number, number, number, number] = [l.rect[0] + ox, l.rect[1] + oz, l.rect[2] + ox, l.rect[3] + oz];
+      const had = lakes.get(l.name);
+      if (had)
+        had.rect = [
+          Math.min(had.rect[0], r[0]),
+          Math.min(had.rect[1], r[1]),
+          Math.max(had.rect[2], r[2]),
+          Math.max(had.rect[3], r[3]),
+        ];
+      else lakes.set(l.name, { ...structuredClone(l), rect: r });
+    }
+    for (const m of p.data.file.props ?? []) props.push({ ...structuredClone(m), x: m.x + ox, z: m.z + oz });
     for (const path of p.data.file.paths ?? []) {
       const key = `${path.kind}:${path.name}`;
       if (rivers.has(key)) continue;
@@ -242,6 +286,8 @@ export function mergeTerrainTiles(pieces: { x: number; z: number; data: TerrainD
     else delete f.placed;
   });
   if (rivers.size) file.paths = [...rivers.values()];
+  if (lakes.size) file.lakes = [...lakes.values()];
+  if (props.length) file.props = props;
   if (maps.holes) file.holes = true;
   else delete file.holes;
   return { data: { file, heights, ...maps }, n, center };

@@ -5,6 +5,7 @@
  *   遊戲裡顯示一條會流動的水（createRiverMesh，Terrain 依地形檔案的 paths 自動建立）
  *
  * 套用是直接改高度、貼圖混合、植被密度（可以復原）；曲線存在地形檔案的 paths，之後還可以改、再套用一次。
+ * 橋（bridge）不改地面（只清掉橋下的植被）；路面、橋、隧道口的網格在 roads.ts。河很陡的地方是瀑布（白色、流得快）。
  */
 import * as THREE from 'three';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
@@ -212,6 +213,12 @@ export function applyPath(
   const hm = target.heights;
   const step = Math.max(0.25, Math.min(1, Math.min(hm.cellX, hm.cellZ)));
   const line = samplePath(path.points, step);
+  if (path.kind === 'road' && path.bridge) {
+    // 橋：地面不變，只清掉橋下的植被
+    if (path.clearFoliage !== false)
+      for (const map of [target.foliage, target.foliage2]) if (map) clearAlong(map, line, path.width / 2 + 0.5);
+    return null;
+  }
   const half = Math.max(0.1, path.width / 2);
   const edge = Math.max(0, path.falloff ?? half);
   const profile = pathProfile(hm, line, path);
@@ -364,8 +371,15 @@ export function createRiverMesh(path: TerrainPathDef, hm: Heightmap): THREE.Mesh
   const across = 6;
   const pos: number[] = [];
   const uv: number[] = [];
+  const fall: number[] = [];
   const index: number[] = [];
   for (let i = 0; i < line.length; i++) {
+    // 瀑布：水面往下的坡度（每公尺掉多少）超過 0.35 開始變白，1 以上完全是瀑布
+    const i0 = Math.max(0, i - 1);
+    const i1 = Math.min(line.length - 1, i + 1);
+    const run = Math.max(1e-3, line[i1].s - line[i0].s);
+    const drop = (surface[i0] - surface[i1]) / run;
+    const f = path.waterfall === false ? 0 : Math.max(0, Math.min(1, (drop - 0.35) / 0.65));
     const a = line[Math.max(0, i - 1)];
     const b = line[Math.min(line.length - 1, i + 1)];
     let tx = b.x - a.x;
@@ -380,6 +394,7 @@ export function createRiverMesh(path: TerrainPathDef, hm: Heightmap): THREE.Mesh
       const v = (k / across) * 2 - 1;
       pos.push(line[i].x + nx * v * half, surface[i], line[i].z + nz * v * half);
       uv.push(line[i].s, v);
+      fall.push(f);
     }
     if (i > 0)
       for (let k = 0; k < across; k++) {
@@ -399,6 +414,7 @@ export function createRiverMesh(path: TerrainPathDef, hm: Heightmap): THREE.Mesh
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setAttribute('fall', new THREE.Float32BufferAttribute(fall, 1));
   g.setIndex(index);
   g.computeVertexNormals();
   g.computeBoundingSphere();
@@ -410,8 +426,24 @@ export function createRiverMesh(path: TerrainPathDef, hm: Heightmap): THREE.Mesh
 
 /** 河的材質：顏色、兩岸淡出、沿著河往下游流動的波紋 */
 function riverMaterial(path: TerrainPathDef): THREE.Material {
-  const { uv, time, float, vec3, sin, cos, abs, clamp, smoothstep, normalize, transformNormalToView, mix, uniform } =
-    tsl;
+  const {
+    uv,
+    time,
+    float,
+    vec3,
+    sin,
+    cos,
+    abs,
+    clamp,
+    smoothstep,
+    normalize,
+    transformNormalToView,
+    mix,
+    uniform,
+    attribute,
+  } = tsl;
+  // 瀑布的程度（0～1，每個頂點一個）
+  const fall = attribute('fall', 'float');
   const speed = path.flow ?? 1.2;
   const u = uv().x;
   const v = uv().y;
@@ -448,9 +480,25 @@ function riverMaterial(path: TerrainPathDef): THREE.Material {
   )
     .pow(8)
     .mul(0.25);
+  // 瀑布：白色的水花，條紋往下流得很快
+  const foam = clamp(
+    sin(
+      u
+        .mul(2.2)
+        .sub(time.mul(speed * 6))
+        .add(v.mul(5)),
+    )
+      .mul(0.5)
+      .add(0.5),
+    0,
+    1,
+  )
+    .mul(0.35)
+    .add(0.65)
+    .mul(fall);
   const m = new MeshStandardNodeMaterial({ transparent: true, depthWrite: false, roughness: 0.08, metalness: 0 });
-  m.colorNode = mix(color, vec3(0.85, 0.92, 0.95), edge.mul(0.35).add(streak));
-  m.opacityNode = clamp(float(0.85).sub(edge.mul(0.75)), 0, 1);
+  m.colorNode = mix(mix(color, vec3(0.85, 0.92, 0.95), edge.mul(0.35).add(streak)), vec3(0.95, 0.97, 1), foam);
+  m.opacityNode = clamp(float(0.85).sub(edge.mul(0.75)).add(fall.mul(0.15)), 0, 1);
   // 帶子是平的（y 朝上），法線在區域座標 x、z 上傾斜（近似：沿著帶子的方向）
   m.normalNode = transformNormalToView(normalize(vec3(du.negate().mul(0.5), 1, dv.negate().mul(0.5))));
   m.name = 'river';

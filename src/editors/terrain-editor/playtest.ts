@@ -18,8 +18,8 @@ export interface WalkerOptions {
   jump?: number;
   /** 重力（預設 20） */
   gravity?: number;
-  /** 水位（null：沒有水）；比膝蓋深時用游的（慢、浮在水面） */
-  water?: number | null;
+  /** 水位（null：沒有水；函式：每個地方的水位，例如湖）；比膝蓋深時用游的（慢、浮在水面） */
+  water?: number | null | ((x: number, z: number) => number | null);
   /** 在不在地形範圍裡（範圍外走不過去） */
   inside: (x: number, z: number) => boolean;
 }
@@ -50,7 +50,9 @@ export class Walker {
   swimming = false;
   /** 掉進洞裡、掉出地圖時回到這裡 */
   private readonly start: { x: number; y: number; z: number };
-  private readonly o: Required<Omit<WalkerOptions, 'water'>> & { water: number | null };
+  private readonly o: Required<Omit<WalkerOptions, 'water'>>;
+  /** (x, z) 的水位（沒有水時 null） */
+  private readonly waterAt: (x: number, z: number) => number | null;
 
   constructor(
     private readonly ground: GroundFn,
@@ -65,14 +67,16 @@ export class Walker {
       jump: 5.5,
       gravity: 20,
       ...options,
-      water: options.water ?? null,
     };
+    const w = options.water ?? null;
+    this.waterAt = typeof w === 'function' ? w : () => w;
     const g = ground(x, z);
     this.x = x;
     this.z = z;
     this.y = Number.isFinite(g) ? g : 0;
     this.grounded = Number.isFinite(g);
-    if (this.o.water !== null) this.y = Math.max(this.y, this.o.water - SWIM_DEPTH);
+    const water = this.waterAt(x, z);
+    if (water !== null) this.y = Math.max(this.y, water - SWIM_DEPTH);
     this.start = { x, y: this.y, z };
   }
 
@@ -124,9 +128,10 @@ export class Walker {
     this.y += this.vy * dt;
     const g = this.ground(this.x, this.z);
     this.swimming = false;
-    if (o.water !== null && this.y < o.water - SWIM_DEPTH && (!Number.isFinite(g) || g < o.water - SWIM_DEPTH)) {
+    const water = this.waterAt(this.x, this.z);
+    if (water !== null && this.y < water - SWIM_DEPTH && (!Number.isFinite(g) || g < water - SWIM_DEPTH)) {
       // 水深：浮在水面
-      this.y = o.water - SWIM_DEPTH;
+      this.y = water - SWIM_DEPTH;
       if (this.vy < 0) this.vy = 0;
       this.swimming = true;
     }

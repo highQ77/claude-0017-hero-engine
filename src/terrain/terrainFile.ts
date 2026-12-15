@@ -25,7 +25,9 @@
  * - layers 最多 8 層；texture 可以省略（只用顏色）；有貼圖時顏色會乘上去（白色是原本的顏色）
  * - autoPaint：自動上色的規則（地形編輯器用；遊戲不會自動套用，結果已經存在 splat.png）
  * - water：水面（省略時沒有水）：水位以下的地方有水，顏色依水深從淺到深
- * - paths：路與河的曲線（套用到地形的結果已經在圖裡；河在遊戲裡顯示流動的水）
+ * - lakes：另外的水面（湖、池塘），每一塊有自己的範圍與水位（山上的湖、不同高度的池塘）
+ * - paths：路與河的曲線（套用到地形的結果已經在圖裡；河在遊戲裡顯示流動的水；路可以有路面網格、橋、隧道口）
+ * - props：擺在地形上的模型（建築、道具；貼著地面，地面改了跟著移動）
  * - editor 只給地形編輯器用
  */
 import { FOLIAGE_SHAPE_KINDS, type FoliageShapeKind, type FoliageShapeParams } from './foliageShapes';
@@ -185,6 +187,71 @@ export interface TerrainPathDef {
   clip?: [number, number, number, number];
   /** 河：水面的高度（沿著河每個取樣點一個；切成區塊時用整張地圖算好，區塊之間的水面接得上） */
   surface?: number[];
+  /** 路：產生路面的網格（貼著套用後的地面，兩側有路緣） */
+  mesh?: boolean;
+  /** 路：路緣的高度（公尺，預設 0.15；0 沒有路緣） */
+  curb?: number;
+  /** 路：路面的顏色（預設 '#55524d'） */
+  roadColor?: string;
+  /** 路：是橋（不壓平地面，橋面從起點的地面直直拉到終點的地面，有欄杆、橋墩；遊戲裡走得上去） */
+  bridge?: boolean;
+  /** 路：隧道口（在起點、終點或兩端放拱門；隧道本身用「洞」工具挖地面、接上模型） */
+  tunnel?: 'start' | 'end' | 'both';
+  /** 河：陡的地方變成瀑布（白色的水、流得快；預設 true） */
+  waterfall?: boolean;
+}
+
+/** 另外的水面（湖、池塘）：只畫在 rect 範圍裡、水位以下的地方；沒寫的設定和水面的預設一樣 */
+export interface TerrainLakeDef {
+  /** 名稱 */
+  name: string;
+  /** 範圍 [x0, z0, x1, z1]（地形的區域座標，x0 < x1、z0 < z1） */
+  rect: [number, number, number, number];
+  /** 水位（公尺） */
+  level: number;
+  /** 淺水的顏色 */
+  color?: string;
+  /** 深水的顏色 */
+  deepColor?: string;
+  /** 多深算深水（公尺） */
+  depth?: number;
+  /** 深水的不透明度（0～1） */
+  opacity?: number;
+  /** 波紋（0～1） */
+  waves?: number;
+}
+
+/** 擺在地形上的模型（建築、道具） */
+export interface TerrainPropDef {
+  /** 模型的網址（相對網站根目錄，例如 'models/house.glb'） */
+  model: string;
+  /** 位置（地形的區域座標） */
+  x: number;
+  /** 位置 */
+  z: number;
+  /** 離地面多高（公尺，預設 0；負數埋進地裡） */
+  y?: number;
+  /** 轉向（度，從上往下看逆時針） */
+  rot?: number;
+  /** 大小（預設 1） */
+  scale?: number;
+  /** 有物理時加上碰撞體（三角網格，預設 true） */
+  collider?: boolean;
+}
+
+/**
+ * (x, z) 的水位：涵蓋這一點的湖、水面裡最高的那個（沒有水時 null）
+ * @param file 地形檔案
+ * @param x 地形座標的 x
+ * @param z 地形座標的 z
+ */
+export function waterLevelAt(file: TerrainFile, x: number, z: number): number | null {
+  let level: number | null = file.water ? file.water.level : null;
+  for (const l of file.lakes ?? []) {
+    const [x0, z0, x1, z1] = l.rect;
+    if (x >= x0 && x <= x1 && z >= z0 && z <= z1 && (level === null || l.level > level)) level = l.level;
+  }
+  return level;
 }
 
 /**
@@ -227,6 +294,10 @@ export interface TerrainFile {
   water?: TerrainWaterDef;
   /** 路與河（省略時沒有） */
   paths?: TerrainPathDef[];
+  /** 另外的水面：湖、池塘（省略時沒有） */
+  lakes?: TerrainLakeDef[];
+  /** 擺在地形上的模型（省略時沒有） */
+  props?: TerrainPropDef[];
   /** 有洞（地形上挖的洞，例如洞穴入口；洞在 holes.png） */
   holes?: boolean;
   /** 切成區塊時：邊外面一格的高度（相鄰區塊的；接縫的光影接得上） */
@@ -435,6 +506,14 @@ export function parseTerrainFile(input: unknown): TerrainFile {
     if (!Array.isArray(data.paths)) throw new Error('paths 要是陣列');
     out.paths = data.paths.map((p, i) => parsePath(i, p, layers.length));
   }
+  if (data.lakes !== undefined) {
+    if (!Array.isArray(data.lakes)) throw new Error('lakes 要是陣列');
+    out.lakes = data.lakes.map((l, i) => parseLake(i, l));
+  }
+  if (data.props !== undefined) {
+    if (!Array.isArray(data.props)) throw new Error('props 要是陣列');
+    out.props = data.props.map((p, i) => parseProp(i, p));
+  }
   if (data.edges !== undefined) {
     if (!isObject(data.edges)) throw new Error('edges 要是物件 { left, right, top, bottom }');
     const edges: TerrainEdges = {};
@@ -493,6 +572,78 @@ function parsePath(i: number, raw: unknown, layers: number): TerrainPathDef {
   if (raw.surface !== undefined) {
     if (!Array.isArray(raw.surface) || !raw.surface.every(isNum)) throw new Error(`${where}的 surface 要是數字的陣列`);
     out.surface = raw.surface as number[];
+  }
+  for (const key of ['mesh', 'bridge', 'waterfall'] as const) {
+    if (raw[key] === undefined) continue;
+    if (typeof raw[key] !== 'boolean') throw new Error(`${where}的 ${key} 要是 true 或 false`);
+    out[key] = raw[key] as boolean;
+  }
+  if (raw.curb !== undefined) {
+    if (!isNum(raw.curb) || raw.curb < 0 || raw.curb > 5) throw new Error(`${where}的 curb 要是 0～5 的數字`);
+    out.curb = raw.curb;
+  }
+  if (raw.roadColor !== undefined) {
+    if (typeof raw.roadColor !== 'string' || !COLOR.test(raw.roadColor))
+      throw new Error(`${where}的 roadColor 要是 #rrggbb`);
+    out.roadColor = raw.roadColor.toLowerCase();
+  }
+  if (raw.tunnel !== undefined) {
+    if (raw.tunnel !== 'start' && raw.tunnel !== 'end' && raw.tunnel !== 'both')
+      throw new Error(`${where}的 tunnel 要是 "start"、"end" 或 "both"`);
+    out.tunnel = raw.tunnel;
+  }
+  return out;
+}
+
+function parseLake(i: number, raw: unknown): TerrainLakeDef {
+  const where = `第 ${i + 1} 個湖`;
+  if (!isObject(raw)) throw new Error(`${where}要是物件 { name, rect, level }`);
+  const r = raw.rect;
+  if (!Array.isArray(r) || r.length !== 4 || !r.every(isNum) || r[0] >= r[2] || r[1] >= r[3])
+    throw new Error(`${where}的 rect 要是 [x0, z0, x1, z1]（x0 < x1、z0 < z1）`);
+  if (!isNum(raw.level)) throw new Error(`${where}的 level 要是數字`);
+  const out: TerrainLakeDef = {
+    name: typeof raw.name === 'string' && raw.name.trim() ? raw.name : `湖 ${i + 1}`,
+    rect: [r[0], r[1], r[2], r[3]],
+    level: raw.level,
+  };
+  for (const key of ['color', 'deepColor'] as const) {
+    const v = raw[key];
+    if (v === undefined) continue;
+    if (typeof v !== 'string' || !COLOR.test(v)) throw new Error(`${where}的 ${key} 要是 #rrggbb`);
+    out[key] = v.toLowerCase();
+  }
+  for (const [key, min, max] of [
+    ['depth', 0.01, 1000],
+    ['opacity', 0, 1],
+    ['waves', 0, 1],
+  ] as const) {
+    const v = raw[key];
+    if (v === undefined) continue;
+    if (!isNum(v) || v < min || v > max) throw new Error(`${where}的 ${key} 要是 ${min}～${max} 的數字`);
+    out[key] = v;
+  }
+  return out;
+}
+
+function parseProp(i: number, raw: unknown): TerrainPropDef {
+  const where = `第 ${i + 1} 個模型（props）`;
+  if (!isObject(raw)) throw new Error(`${where}要是物件 { model, x, z }`);
+  if (typeof raw.model !== 'string' || !raw.model) throw new Error(`${where}的 model 要是模型的網址`);
+  if (!isNum(raw.x) || !isNum(raw.z)) throw new Error(`${where}的 x、z 要是數字`);
+  const out: TerrainPropDef = { model: raw.model, x: raw.x, z: raw.z };
+  for (const key of ['y', 'rot'] as const) {
+    if (raw[key] === undefined) continue;
+    if (!isNum(raw[key])) throw new Error(`${where}的 ${key} 要是數字`);
+    out[key] = raw[key] as number;
+  }
+  if (raw.scale !== undefined) {
+    if (!isNum(raw.scale) || raw.scale <= 0) throw new Error(`${where}的 scale 要是大於 0 的數字`);
+    out.scale = raw.scale;
+  }
+  if (raw.collider !== undefined) {
+    if (typeof raw.collider !== 'boolean') throw new Error(`${where}的 collider 要是 true 或 false`);
+    out.collider = raw.collider;
   }
   return out;
 }
@@ -554,6 +705,8 @@ export function stringifyTerrainFile(file: TerrainFile): string {
   };
   if (file.water) out.water = file.water;
   if (file.paths?.length) out.paths = file.paths;
+  if (file.lakes?.length) out.lakes = file.lakes;
+  if (file.props?.length) out.props = file.props;
   if (file.holes) out.holes = true;
   if (file.edges && Object.keys(file.edges).length) out.edges = file.edges;
   if (file.editor && Object.keys(file.editor).length) out.editor = file.editor;

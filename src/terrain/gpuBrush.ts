@@ -7,7 +7,7 @@
  * 算法和 CPU 的 applyHeightBrush 一樣（升高、降低、平滑、整平）；雜訊筆刷在 CPU 上算。
  * 形狀（stamp）放在一張小貼圖、在著色器裡旋轉取樣；遮罩（mask）在這一筆第一次用到時在 CPU 上算成一張整塊地形的貼圖
  * （這一筆畫的過程中遮罩不變，例如坡度遮罩用的是開始畫時的坡度）。
- * 畫的過程中 CPU 的高度圖還是舊的（筆刷的圓、游標的高度用舊的），放開滑鼠才更新。
+ * 畫的過程中 CPU 的高度圖還是舊的（筆刷的圓用舊的），放開滑鼠才更新；要知道某一點現在的高度用 peek（讀回一格）。
  */
 import * as THREE from 'three';
 import { StorageTexture } from 'three/webgpu';
@@ -247,6 +247,20 @@ export class GpuHeightBrush {
         }
       : rect;
     return rect;
+  }
+
+  /**
+   * 畫的過程中讀回一點現在的高度（離 (x, z) 最近的格點；沒有在畫時 null，用 CPU 的高度圖就好）
+   * @param x 地形座標的 x
+   * @param z 地形座標的 z
+   */
+  async peek(x: number, z: number): Promise<number | null> {
+    if (!this.active) return null;
+    const hm = this.hm;
+    const c = Math.max(0, Math.min(hm.cols - 1, Math.round(hm.colOf(x))));
+    const r = Math.max(0, Math.min(hm.rows - 1, Math.round(hm.rowOf(z))));
+    const data = await this.renderer.backend.copyTextureToBuffer(this.a, c, r, 1, 1, 0);
+    return data[0] ?? null;
   }
 
   /** 換形狀圖（同一個形狀不重新上傳） */

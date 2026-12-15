@@ -59,10 +59,18 @@ import {
 import { type TerrainData, isHole, loadTerrain } from './terrainData';
 import { type FoliageImpostor, type ImpostorRenderer, createFoliageImpostor, foliageLod } from './foliageImpostor';
 import { createRiverMesh } from './paths';
+import { createRoadObject } from './roads';
+import { bakeGeometry, propMatrix } from './props';
 import { setPrebuiltMesh, takePrebuiltMesh } from './meshArrays';
 import { scatterFoliageInWorker, terrainWorkerAvailable } from './terrainWorker';
 import { surfaceTexture } from './surfaceTexture';
-import { normalizeTerrainUrl, type TerrainFoliageDef, type TerrainFoliageShape } from './terrainFile';
+import {
+  defaultTerrainWater,
+  normalizeTerrainUrl,
+  type TerrainFoliageDef,
+  type TerrainFoliageShape,
+  type TerrainWaterDef,
+} from './terrainFile';
 
 const log = createLogger('terrain');
 
@@ -113,6 +121,12 @@ export interface TerrainView {
   water: THREE.Mesh | null;
   /** 河的水面（地形檔案的 paths 裡的河） */
   rivers: THREE.Group;
+  /** 路面、橋、隧道口的網格（地形檔案的 paths 裡的路） */
+  roads: THREE.Group;
+  /** 湖、池塘的水面（地形檔案的 lakes） */
+  lakes: THREE.Group;
+  /** 擺在地形上的模型（地形檔案的 props；第 i 個子物件是第 i 個模型，載入完成前是空的群組） */
+  props: THREE.Group;
   /** 材質與可以即時改的設定 */
   material: TerrainMaterial;
   /** 用到的資料 */
@@ -137,6 +151,8 @@ interface Tracked {
   stroke?: { rect: GridRect | null } | null;
   /** GPU 上的高度筆刷（WebGPU、用到時才建立） */
   gpuBrush?: GpuHeightBrush | null;
+  /** 模型、橋、隧道口的碰撞體（有物理時） */
+  extraColliders?: Entity[];
 }
 
 interface FoliageType {
@@ -262,6 +278,7 @@ export class TerrainController {
         return;
       }
       updateTerrainHeights(view.mesh.geometry, tex, hm, rect, this.copier());
+      this.placeProps(view);
       // 改到邊上：邊外面一格（沒有相鄰區塊的往外延伸）跟著更新
       if (
         view.material.edges &&
@@ -385,7 +402,9 @@ export class TerrainController {
     const view = tr.view;
     if (!rect || !view || this.tracked.get(e) !== tr) return rect;
     fitTerrainBounds(view.mesh, view.data.heights);
+    this.placeProps(view);
     this.rebuildCollider(e);
+    if (view.data.file.props?.length) this.syncExtraColliders(e, tr);
     if (tr.foliage.length) {
       const hm = view.data.heights;
       this.rebuildFoliage(e, tr, {
@@ -396,6 +415,20 @@ export class TerrainController {
       });
     }
     return rect;
+  }
+
+  /**
+   * 畫的過程中某一點現在的高度：WebGPU 筆刷正在畫時從 GPU 讀回一格（CPU 的高度圖要放開滑鼠才更新），
+   * 其他時候用 CPU 的高度圖
+   * @param e 有 Terrain 的實體
+   * @param x 地形座標的 x
+   * @param z 地形座標的 z
+   */
+  async peekHeight(e: Entity, x: number, z: number): Promise<number | null> {
+    const tr = this.tracked.get(e);
+    if (!tr?.view) return null;
+    const v = tr.gpuBrush ? await tr.gpuBrush.peek(x, z) : null;
+    return v ?? tr.view.data.heights.sample(x, z);
   }
 
   /**
@@ -538,11 +571,22 @@ export class TerrainController {
     let hit: { color: string; depth: number } | null = null;
     for (const tr of this.tracked.values()) {
       const v = tr.view;
-      const w = v?.data.file.water;
-      if (!v || !w || w.underwater === false) continue;
+      const file = v?.data.file;
+      const w = file?.water;
+      if (!v || !file || (!w && !file.lakes?.length) || w?.underwater === false) continue;
       v.mesh.updateWorldMatrix(true, false);
       cam.getWorldPosition(this._cam).applyMatrix4(this._inv.copy(v.mesh.matrixWorld).invert());
-      if (this._cam.y < w.level && v.data.heights.contains(this._cam.x, this._cam.z)) {
+      const { x, y, z } = this._cam;
+      if (!v.data.heights.contains(x, z) || y < v.data.heights.sample(x, z)) continue;
+      // 湖：在範圍裡、水位以下
+      const lake = (file.lakes ?? []).find(
+        (l) => y < l.level && x >= l.rect[0] && x <= l.rect[2] && z >= l.rect[1] && z <= l.rect[3],
+      );
+      if (lake) {
+        hit = { color: lake.deepColor ?? w?.deepColor ?? '#0d3550', depth: lake.depth ?? w?.depth ?? 6 };
+        break;
+      }
+      if (w && y < w.level) {
         hit = { color: w.deepColor, depth: w.depth };
         break;
       }
@@ -691,22 +735,162 @@ export class TerrainController {
     const rivers = new THREE.Group();
     rivers.name = 'rivers';
     mesh.add(rivers);
-    tr.view = { mesh, foliage, material, data, water, rivers };
+    const roads = new THREE.Group();
+    roads.name = 'roads';
+    mesh.add(roads);
+    const lakes = new THREE.Group();
+    lakes.name = 'lakes';
+    mesh.add(lakes);
+    const props = new THREE.Group();
+    props.name = 'props';
+    mesh.add(props);
+    tr.view = { mesh, foliage, material, data, water, rivers, roads, lakes, props };
     this.buildRivers(tr.view);
+    this.buildLakes(tr.view);
     this.world.add(e, SceneObject).object = mesh;
     this.rebuildCollider(e);
     this.buildFoliage(e, tr);
+    this.buildProps(e, tr);
   }
 
-  /** 河的水面（依地形檔案的 paths 重建） */
+  /** 湖、池塘的水面（依地形檔案的 lakes 重建） */
+  private buildLakes(view: TerrainView): void {
+    for (const m of [...view.lakes.children] as THREE.Mesh[]) {
+      m.removeFromParent();
+      m.geometry.dispose();
+      (m.material as THREE.Material).dispose();
+    }
+    for (const lake of view.data.file.lakes ?? []) {
+      const def: TerrainWaterDef = { ...defaultTerrainWater(lake.level), ...(view.data.file.water ?? {}), ...lake };
+      def.swell = 0;
+      const m = createWaterMesh(
+        def,
+        { texture: view.material.heights, heightmap: view.data.heights, node: view.material.heightNode },
+        lake.rect,
+      );
+      m.name = `lake:${lake.name}`;
+      view.lakes.add(m);
+    }
+  }
+
+  /**
+   * 湖、池塘改了（地形檔案的 lakes）：重建它們的水面
+   * @param e 有 Terrain 的實體
+   */
+  refreshLakes(e: Entity): void {
+    const view = this.tracked.get(e)?.view;
+    if (view) this.buildLakes(view);
+  }
+
+  /** 模型（同一個網址只載入一次） */
+  private readonly propModels = new Map<string, Promise<THREE.Object3D>>();
+
+  /** 擺在地形上的模型：依地形檔案的 props 重建（模型載入完成後放上去） */
+  private buildProps(e: Entity, tr: Tracked): void {
+    const view = tr.view;
+    if (!view) return;
+    for (const g of [...view.props.children]) g.removeFromParent();
+    const defs = view.data.file.props ?? [];
+    const assets = this.world.getResource(AssetsKey) as AssetManager | undefined;
+    if (defs.length && !assets) log.warn('地形上的模型（props）需要安裝 AssetPlugin');
+    let pending = 0;
+    defs.forEach((def, i) => {
+      const holder = new THREE.Group();
+      holder.name = `prop:${i}`;
+      holder.matrixAutoUpdate = false;
+      propMatrix(def, view.data.heights, holder.matrix);
+      view.props.add(holder);
+      if (!assets) return;
+      let p = this.propModels.get(def.model);
+      if (!p) {
+        p = assets.load(def.model, 'gltf').then((g) => g.scene as THREE.Object3D);
+        this.propModels.set(def.model, p);
+        p.catch(() => this.propModels.delete(def.model));
+      }
+      pending++;
+      p.then(
+        (scene) =>
+          this.results.push(() => {
+            if (tr.view !== view || holder.parent !== view.props) return;
+            const obj = scene.clone(true);
+            obj.traverse((o) => {
+              const m = o as THREE.Mesh;
+              if (m.isMesh) m.castShadow = m.receiveShadow = true;
+            });
+            holder.add(obj);
+            if (--pending === 0) this.syncExtraColliders(e, tr);
+          }),
+        (error: Error) => {
+          log.warn(`地形上的模型 ${def.model} 載入失敗：${error.message}`);
+          if (--pending === 0) this.results.push(() => this.syncExtraColliders(e, tr));
+        },
+      );
+    });
+    if (!pending) this.syncExtraColliders(e, tr);
+  }
+
+  /**
+   * 擺在地形上的模型改了（地形檔案的 props：新增、刪掉、移動、換模型）：重新放上去
+   * @param e 有 Terrain 的實體
+   */
+  refreshProps(e: Entity): void {
+    const tr = this.tracked.get(e);
+    if (tr?.view) this.buildProps(e, tr);
+  }
+
+  /**
+   * 模型的位置、轉向、大小改了（地形檔案的 props；數量、模型沒變）：只重新擺放，不重新載入
+   * @param e 有 Terrain 的實體
+   */
+  updateProps(e: Entity): void {
+    const view = this.tracked.get(e)?.view;
+    if (view) this.placeProps(view);
+  }
+
+  /** 地面改了：模型跟著地面的高度 */
+  private placeProps(view: TerrainView): void {
+    const defs = view.data.file.props ?? [];
+    view.props.children.forEach((g, i) => {
+      if (defs[i]) propMatrix(defs[i], view.data.heights, g.matrix);
+    });
+  }
+
+  /** 模型、橋、隧道口的碰撞體（有物理時；三角網格，固定的） */
+  private syncExtraColliders(e: Entity, tr: Tracked): void {
+    for (const c of tr.extraColliders ?? []) if (this.world.isAlive(c)) this.world.destroy(c);
+    tr.extraColliders = [];
+    const view = tr.view;
+    if (!view || !this.world.getResource(PhysicsKey)) return;
+    const world = this.world.get(e, Transform)?.worldMatrix ?? new THREE.Matrix4();
+    const add = (obj: THREE.Object3D, matrix: THREE.Matrix4) => {
+      const g = bakeGeometry(obj, matrix);
+      if (!g) return;
+      const c = this.world.spawn(Transform, Collider);
+      Object.assign(this.world.get(c, Collider)!, { shape: 'trimesh', geometry: g, events: false });
+      tr.extraColliders!.push(c);
+    };
+    const defs = view.data.file.props ?? [];
+    view.props.children.forEach((holder, i) => {
+      if (defs[i]?.collider === false || !holder.children.length) return;
+      add(holder.children[0], new THREE.Matrix4().multiplyMatrices(world, holder.matrix));
+    });
+    for (const road of view.roads.children) for (const m of road.children) if (m.userData.collide) add(m, world);
+  }
+
+  /** 河的水面、路面、橋、隧道口（依地形檔案的 paths 重建） */
   private buildRivers(view: TerrainView): void {
     for (const m of [...view.rivers.children] as THREE.Mesh[]) {
       m.removeFromParent();
       m.geometry.dispose();
       (m.material as THREE.Material).dispose();
     }
+    disposeTree(view.roads);
     for (const p of view.data.file.paths ?? []) {
-      if (p.kind !== 'river') continue;
+      if (p.kind === 'road') {
+        const g = createRoadObject(p, view.data.heights);
+        if (g) view.roads.add(g);
+        continue;
+      }
       const m = createRiverMesh(p, view.data.heights);
       if (m) view.rivers.add(m);
     }
@@ -717,8 +901,11 @@ export class TerrainController {
    * @param e 有 Terrain 的實體
    */
   refreshPaths(e: Entity): void {
-    const view = this.tracked.get(e)?.view;
-    if (view) this.buildRivers(view);
+    const tr = this.tracked.get(e);
+    const view = tr?.view;
+    if (!tr || !view) return;
+    this.buildRivers(view);
+    this.syncExtraColliders(e, tr);
   }
 
   // ───────── 植被 ─────────
@@ -1166,6 +1353,13 @@ export class TerrainController {
       m.geometry.dispose();
       (m.material as THREE.Material).dispose();
     }
+    disposeTree(tr.view.roads);
+    for (const m of tr.view.lakes.children as THREE.Mesh[]) {
+      m.geometry.dispose();
+      (m.material as THREE.Material).dispose();
+    }
+    for (const c of tr.extraColliders ?? []) if (this.world.isAlive(c)) this.world.destroy(c);
+    tr.extraColliders = [];
     tr.view.material.material.dispose();
     tr.view.material.splat.dispose();
     tr.view.material.splat2?.dispose();
@@ -1318,4 +1512,17 @@ function mergeRect(a: GridRect | null, b: GridRect): GridRect {
 /** 整張高度圖的範圍 */
 function fullRect(hm: { cols: number; rows: number }): GridRect {
   return { c0: 0, r0: 0, c1: hm.cols - 1, r1: hm.rows - 1 };
+}
+
+/** 釋放群組底下所有網格的幾何與材質，拿掉子物件 */
+function disposeTree(group: THREE.Object3D): void {
+  for (const child of [...group.children]) {
+    child.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      m.geometry.dispose();
+      for (const mat of Array.isArray(m.material) ? m.material : [m.material]) mat.dispose();
+    });
+    child.removeFromParent();
+  }
 }

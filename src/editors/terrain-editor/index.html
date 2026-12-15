@@ -56,6 +56,15 @@
       .lib-preview { width: 100%; aspect-ratio: 4 / 3; border-radius: 10px; margin: 10px 0 8px; display: block; cursor: grab; border: 1px solid var(--line); }
       .lib-params .row input[type=range] { flex: 1; min-width: 0; }
       .lib-params .val { font: 11px var(--mono); color: var(--text2); min-width: 36px; text-align: right; }
+      .tile-grid { display: grid; gap: 2px; margin: 4px 0; max-width: 220px; }
+      .tile-grid .tile { height: 18px; min-width: 0; padding: 0; font-size: 9px; line-height: 1; }
+      .tile-grid .tile.in { border-color: var(--accent); background: var(--accent-a40); }
+      .tile-grid .tile.changed { color: #ffb347; }
+      .history { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; }
+      .history .hist { text-align: left; height: auto; padding: 3px 8px; font-size: 11.5px; background: transparent; border-color: transparent; }
+      .history .hist.current { border-color: var(--accent); font-weight: 600; }
+      .history .hist.future { opacity: 0.45; }
+      #exportSel { max-width: 110px; }
       .shape-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
       .shape-grid button { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 3px; height: auto; font-size: 10.5px; }
       .shape-grid button.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-a40); }
@@ -107,6 +116,14 @@
       .side { display: flex; flex-direction: column; min-height: 0; overflow: auto; border-left: 1px solid var(--line); }
       .sec { padding: 10px 14px 12px; border-bottom: 1px solid var(--line); }
       .sec h2 { margin: 0 0 8px; }
+      .sec > .panel-title { cursor: pointer; user-select: none; display: flex; align-items: center; gap: 6px; }
+      .sec > .panel-title::before { content: '▾'; font-size: 10px; color: var(--muted, #888); width: 10px; transition: transform 0.12s; }
+      .sec > .panel-title:hover { color: var(--accent, inherit); }
+      .sec > .panel-title:focus-visible { outline: 1px solid var(--line-hi); outline-offset: 2px; }
+      .sec.collapsed { padding-bottom: 10px; }
+      .sec.collapsed > .panel-title { margin-bottom: 0; }
+      .sec.collapsed > .panel-title::before { transform: rotate(-90deg); }
+      .sec.collapsed > :not(.panel-title) { display: none !important; }
       .row { display: grid; grid-template-columns: 82px minmax(0, 1fr); align-items: center; gap: 6px 8px; margin-bottom: 6px; font-size: 12px; }
       .row > label { color: var(--text2); }
       .pair { display: flex; gap: 5px; align-items: center; }
@@ -160,6 +177,11 @@
           <button data-mode="foliage" title="畫植被：樹、草、石頭（3）">植被</button>
           <button data-mode="path" title="路與河：點出曲線，套用到地形（P）">路／河</button>
           <button data-mode="select" title="選取範圍：拖曳框出一塊，複製、搬移、旋轉、鏡像、存成印章（B）">選取</button>
+          <button data-mode="props" title="物件：擺放建築、道具（專案的 .glb），整平地基（C）">物件</button>
+          <button data-mode="measure" title="量測：距離、高度差、坡度；尋路預覽（N）">量測</button>
+        </div>
+        <div class="seg" id="measureSeg" aria-label="量測" hidden>
+          <label class="brush" title="放開時用 A* 找走得過去的路線（坡度上限和疊加的「能不能走」一樣；水深、洞、植被的碰撞體走不過去）"><input id="measurePath" type="checkbox" />尋路</label>
         </div>
         <div class="seg" id="selectSeg" aria-label="選取範圍" hidden>
           <button id="selCopyBtn" title="複製選取的範圍（⌘/Ctrl+C）">複製</button>
@@ -185,6 +207,9 @@
           <button data-tool="stamp" title="蓋章：點一下印上筆刷形狀（高度在右邊「筆刷」設定）（I）">蓋章</button>
           <button data-tool="erode" title="侵蝕：在筆刷範圍裡模擬雨水沖刷，出現溝壑（O）">侵蝕</button>
           <button data-tool="hole" title="洞：在地形上挖洞（接上模型做的洞穴入口）；「擦掉」（X）把洞補回去（H）">洞</button>
+          <button data-tool="plane" title="斜面整平：先拖曳一條線設定斜面，再拖曳把地面整平到斜面；⌘/Ctrl＋拖曳重新設定（J）">斜面</button>
+          <button data-tool="smudge" title="推移：拖曳把地形往移動的方向推（K）">推移</button>
+          <button data-tool="pinch" title="收縮：拖曳把地形往筆刷中心收，稜線變尖（L）">收縮</button>
         </div>
         <div class="seg" id="layerSeg" aria-label="要畫的貼圖層" hidden></div>
         <div class="seg" id="foliageSeg" aria-label="要畫的植被" hidden></div>
@@ -249,8 +274,11 @@
           </div></div>
           <div class="row"><label>梯田每階</label><div class="pair"><input id="terraceStep" type="number" min="0.1" step="0.5" title="每一階的高度（公尺）" /><span class="hint" style="margin:0">m</span></div></div>
           <div class="row"><label>蓋章高度</label><div class="pair"><input id="stampHeight" type="number" step="0.5" title="印上去的高度（公尺；負數往下挖），從點的地方的高度開始算" /><span class="hint" style="margin:0">m</span></div></div>
+          <div class="row"><label>整平高度</label><div class="pair"><label class="hint" style="margin:0;white-space:nowrap" title="整平到固定的高度（不勾：按下的地方的高度）；整平工具 ⌘/Ctrl＋點一下吸取地面的高度"><input id="flattenFixed" type="checkbox" /> 固定</label><input id="flattenHeight" type="number" step="0.1" title="整平到的高度（公尺）" /><span class="hint" style="margin:0">m</span></div></div>
+          <div class="row"><label>斜面</label><div class="pair"><span id="planeInfo" class="hint" style="margin:0"></span><button id="planeResetBtn" class="ghost" title="清掉斜面，重新拖曳設定">重設</button></div></div>
+          <div class="row"><label>對稱</label><select id="symmetry" title="對稱繪製：高度、貼圖、植被、洞同時畫在鏡像的位置（對地形的中心線）"><option value="none">不對稱</option><option value="x">左右（x）</option><option value="z">前後（z）</option><option value="xz">四向</option></select></div>
           <div class="row"><label>數位板</label><div class="pair"><label class="hint" style="margin:0" title="筆壓控制強度"><input id="pressureStrength" type="checkbox" /> 壓感→強度</label><label class="hint" style="margin:0" title="筆壓控制大小"><input id="pressureSize" type="checkbox" /> 壓感→大小</label></div></div>
-          <p class="hint">形狀：點一下換筆刷形狀（「＋」匯入灰階圖，白色是最強）；圓形以外的形狀在 CPU 上算。「只畫在」對高度、貼圖、植被都有效，例如只在坡度 30° 以上畫岩石、草只長在草地上。</p>
+          <p class="hint">形狀：點一下換筆刷形狀（「＋」匯入灰階圖，白色是最強）。WebGPU 時升高、降低、平滑、整平（含形狀與遮罩）在 GPU 上算，其他筆刷在 CPU 上算。「只畫在」對高度、貼圖、植被都有效，例如只在坡度 30° 以上畫岩石、草只長在草地上。</p>
           <input id="shapeFile" type="file" accept="image/*" hidden />
         </section>
         <section class="sec">
@@ -261,9 +289,16 @@
           <div class="btns">
             <button id="importBtn" title="匯入高度圖：16 位元灰階的 PNG，或 r16（.r16、.raw：沒有檔頭的 16 位元、正方形；World Machine、Gaea、Unity 等匯出的）">匯入高度圖</button>
             <input id="importFile" type="file" accept="image/png,.png,.r16,.raw,.hgt" hidden />
+ <select id="exportSel" title="匯出：高度圖、貼圖混合、植被密度給別的軟體（Gaea、World Machine、Blender…）改，或網格（glb）"><option value="">匯出…</option><option value="height-png">高度圖（16 位元 PNG）</option><option value="height-r16">高度圖（r16）</option><option value="splat">貼圖混合（PNG）</option><option value="foliage">植被密度（PNG）</option><option value="holes">洞（PNG）</option><option value="glb">網格（glb，含 LOD）</option></select>
             <button id="splitBtn" title="很大的地圖：切成 N×N 塊各自存檔，加上區塊清單（<名稱>.tiles.json），遊戲用 TerrainStreamer 走到附近才載入">切成區塊</button>
           </div>
           <p class="hint">匯入也接受真實的地形：Terrarium 編碼的 PNG（彩色的高程圖磚）、SRTM 的 .hgt。</p>
+          <div id="tileBox" hidden>
+            <div class="row" style="margin-top:10px"><label>大地圖</label><span id="tileInfo" class="hint" style="margin:0"></span></div>
+            <div class="row"><label>一次載入</label><select id="tileWindowSel" title="很大的地圖只載入攝影機附近的幾塊來編輯（筆刷跨得過這幾塊之間的接縫；和外面區塊的接縫存檔時自動接上）"><option value="0">自動</option><option value="1">1×1 塊</option><option value="2">2×2 塊</option><option value="3">3×3 塊</option><option value="4">4×4 塊</option><option value="99">全部</option></select></div>
+            <div id="tileGrid" class="tile-grid"></div>
+            <p class="hint">框起來的是載入中的區塊（3D 畫面的白線是區塊的邊），● 是改過還沒存的。點一下別的區塊把載入的範圍移過去（改過的留著）；存檔時只寫回改過的區塊。</p>
+          </div>
           <div class="row" style="margin-top:10px"><label>產生起伏</label><div class="pair"><input id="noiseHeight" type="number" min="0" step="1" title="最高的起伏（公尺）" /><input id="noiseScale" type="number" min="1" step="1" title="一個山丘大約多寬（公尺）" /><input id="noiseSeed" type="number" min="0" step="1" title="種子" /></div></div>
           <div class="btns"><button id="noiseBtn" title="整塊地形換成雜訊產生的起伏（可以復原）">產生</button><button id="flatBtn" title="整塊地形變成平地（可以復原）">變平</button></div>
           <p class="hint">產生起伏：最高起伏、山丘大小（公尺）、種子。</p>
@@ -298,6 +333,17 @@
           <p class="hint">樹、草、石頭：在「植被」模式畫上密度，依密度散佈（同一個種子位置固定）。坡度、高度範圍以外不長。草很多時設「顯示距離」。規則：「跟著貼圖」時長在那一層上（不看畫的密度，畫貼圖時自動更新）；「避開路」離路、河的邊緣幾公尺內不長；「長在附近」只長在另一種植被附近（例如樹下長灌木）。「單棵」：一棵一棵擺放。</p>
         </section>
         <section class="sec">
+          <h2 class="panel-title">物件</h2>
+          <div class="row"><label>要放的模型</label><select id="propModelSel" title="物件模式（C）點一下放這個模型"></select></div>
+          <div class="row"><label>數量</label><span id="propCount" class="hint" style="margin:0"></span></div>
+          <div id="propDetail"></div>
+          <div class="btns">
+            <button id="propFlattenBtn" title="選取的物件底下整平成一塊地基（平均高度），四周平順地接回原本的地面；物件貼回地面（可以復原）">整平地基</button>
+            <button id="propDeleteBtn" class="danger" title="刪掉選取的物件（Delete）">刪除</button>
+          </div>
+          <p class="hint">「物件」模式（C）：點一下放選的模型，點在物件上選它、拖曳移動，⌘/Ctrl＋點一下加選、⌘/Ctrl＋拖曳框選；, . 旋轉、- = 大小。物件貼著地面（改了地面跟著移動），遊戲裡有碰撞體（三角網格）；試玩時站得上去。</p>
+        </section>
+        <section class="sec">
           <h2 class="panel-title">路與河</h2>
           <div id="paths"></div>
           <div class="btns">
@@ -321,6 +367,9 @@
             <div class="row"><label>水面下</label><label class="hint" style="margin:0"><input id="waterUnder" type="checkbox" /> 攝影機在水裡時有霧氣、水的顏色</label></div>
           </div>
           <p class="hint">水位以下的地方有水，顏色依水深從淺水漸變到深水，岸邊有一圈白色的浪；筆刷改了地面，水深跟著變。</p>
+          <div class="row" style="margin-top:10px"><label>湖、池塘</label><span class="hint" style="margin:0">各自的範圍與水位（山上的湖、不同高度的池塘）</span></div>
+          <div id="lakes"></div>
+          <div class="btns"><button id="addLakeBtn" title="新增一個湖：範圍是「選取」模式框的範圍（沒有時用攝影機看的地方附近 40 公尺），水位是範圍裡最低的地方往上 2 公尺">＋ 湖</button></div>
         </section>
         <section class="sec">
           <h2 class="panel-title">自動上色</h2>
@@ -330,6 +379,21 @@
             <button id="autoPaintBtn" class="primary" title="依規則重新畫整張貼圖混合（可以復原）">套用</button>
           </div>
           <p class="hint">從第一層開始，符合高度、坡度範圍的地方畫上那一層，後面的規則蓋過前面的。套用後還可以用筆刷修。</p>
+        </section>
+        <section class="sec">
+          <h2 class="panel-title">光線預覽</h2>
+          <div class="row"><label>光線</label><label class="hint" style="margin:0"><input id="lightOn" type="checkbox" /> 調太陽、霧（只在編輯器裡，不存進地形）</label></div>
+          <div id="lightBox">
+            <div class="row"><label>時間</label><div class="pair"><input id="lightHour" type="range" min="0" max="24" step="0.25" /><span class="val" id="lightHourVal"></span></div></div>
+            <div class="row"><label>方位</label><div class="pair"><input id="lightAzimuth" type="range" min="0" max="360" step="5" title="轉動太陽的路徑" /><span class="val" id="lightAzimuthVal"></span></div></div>
+            <div class="row"><label>亮度</label><input id="lightIntensity" type="range" min="0" max="2" step="0.05" /></div>
+            <div class="row"><label>霧</label><div class="pair"><input id="lightFog" type="range" min="0" max="1" step="0.02" title="霧的濃度（0：沒有霧）" /><input id="lightFogColor" type="color" title="霧的顏色" /></div></div>
+          </div>
+        </section>
+        <section class="sec">
+          <h2 class="panel-title">歷史</h2>
+          <div id="history" class="history"></div>
+          <p class="hint">每一步的名稱；點一下回到那一步之後（之後的步驟變成重做，灰色）。最多 200 步。</p>
         </section>
         <section class="sec">
           <h2 class="panel-title">在遊戲裡使用</h2>

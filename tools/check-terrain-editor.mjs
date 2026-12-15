@@ -398,6 +398,211 @@ async function main() {
     await sleep(100);
     if (!(await evaluate("document.getElementById('guide').hidden"))) throw new Error('按 Esc 沒有關掉說明');
   });
+  // ───────── 第三輪 ─────────
+  const ctrlDrag = async (x0, y0, x1, y1) => {
+    await mouse('mouseMoved', x0, y0);
+    await send(
+      'Input.dispatchMouseEvent',
+      { type: 'mousePressed', x: x0, y: y0, button: 'left', buttons: 1, clickCount: 1, modifiers: 4 },
+      s,
+    );
+    for (let i = 1; i <= 8; i++) {
+      await send(
+        'Input.dispatchMouseEvent',
+        {
+          type: 'mouseMoved',
+          x: x0 + ((x1 - x0) * i) / 8,
+          y: y0 + ((y1 - y0) * i) / 8,
+          button: 'left',
+          buttons: 1,
+          modifiers: 4,
+        },
+        s,
+      );
+      await sleep(16);
+    }
+    await send(
+      'Input.dispatchMouseEvent',
+      { type: 'mouseReleased', x: x1, y: y1, button: 'left', buttons: 0, clickCount: 1, modifiers: 4 },
+      s,
+    );
+    await sleep(200);
+  };
+  const status = () => evaluate("document.getElementById('statusBar').textContent");
+  await key('Digit1', '1');
+  for (const [code, name] of [
+    ['KeyK', '推移'],
+    ['KeyL', '收縮'],
+  ])
+    await step(
+      `高度：${name}`,
+      async () => {
+        await key(code, code.slice(3).toLowerCase());
+        await drag();
+      },
+      { timing: true },
+    );
+  await step('高度：斜面整平（設定斜面、再畫）', async () => {
+    await key('KeyJ', 'j');
+    await drag(300);
+    if (!/斜面設好了/.test(await status())) throw new Error(`拖曳之後提示列是「${await status()}」`);
+    await drag(400);
+    await ctrlDrag(380, 480, 620, 520);
+  });
+  await step('整平：⌘/Ctrl＋點一下吸取高度', async () => {
+    await key('KeyR', 'r');
+    await ctrlDrag(500, 500, 500, 500);
+    if (!(await evaluate("document.getElementById('flattenFixed').checked"))) throw new Error('吸取之後「固定」沒有勾');
+    await evaluate("(()=>{document.getElementById('flattenFixed').click();return true})()");
+  });
+  await step(
+    '對稱繪製（四向）',
+    async () => {
+      await evaluate(
+        "(()=>{const s=document.getElementById('symmetry');s.value='xz';s.dispatchEvent(new Event('change'));return true})()",
+      );
+      await key('KeyQ', 'q');
+      await drag(400);
+      await key('Digit2', '2');
+      await drag(300);
+      await evaluate(
+        "(()=>{const s=document.getElementById('symmetry');s.value='none';s.dispatchEvent(new Event('change'));return true})()",
+      );
+    },
+    { timing: true },
+  );
+  await step('Tab 換貼圖層', async () => {
+    await key('Digit2', '2');
+    const before = await evaluate("document.querySelector('#layerSeg button.active')?.textContent");
+    await key('Tab', 'Tab');
+    const after = await evaluate("document.querySelector('#layerSeg button.active')?.textContent");
+    if (before === after) throw new Error(`按 Tab 沒有換層（還是 ${after}）`);
+  });
+  await step('單棵擺放：⌘/Ctrl＋拖曳框選', async () => {
+    await key('Digit3', '3');
+    await key('KeyG', 'g');
+    for (const [x, y] of [
+      [460, 480],
+      [520, 500],
+    ]) {
+      await mouse('mousePressed', x, y, 1);
+      await mouse('mouseReleased', x, y);
+      await sleep(150);
+    }
+    await ctrlDrag(330, 400, 660, 600);
+    for (let i = 0; i < 10 && !/選了 \d+ 棵/.test(await status()); i++) await sleep(100);
+    if (!/選了 \d+ 棵/.test(await status())) throw new Error(`框選之後提示列是「${await status()}」`);
+    await key('Period', '.');
+    await key('Escape', 'Escape');
+    await key('KeyG', 'g');
+  });
+  await step('物件：放模型、整平地基', async () => {
+    await key('KeyC', 'c');
+    const model = await evaluate(
+      "(()=>{const s=document.getElementById('propModelSel');const o=[...s.options].find(o=>o.value);if(!o)return '';s.value=o.value;s.dispatchEvent(new Event('change'));return o.value})()",
+    );
+    if (!model) {
+      console.log('    （專案沒有 .glb，略過放模型）');
+      return;
+    }
+    await mouse('mouseMoved', 500, 500);
+    await mouse('mousePressed', 500, 500, 1);
+    await mouse('mouseReleased', 500, 500);
+    await sleep(500);
+    const n = await evaluate("document.getElementById('propCount').textContent");
+    if (!/^1 個/.test(n)) throw new Error(`放了一個之後數量是「${n}」`);
+    await click('#propFlattenBtn');
+    await sleep(1500);
+    await key('Period', '.');
+  });
+  await step('量測與尋路', async () => {
+    await key('KeyN', 'n');
+    await evaluate("(()=>{const c=document.getElementById('measurePath');if(!c.checked)c.click();return true})()");
+    await drag(300);
+    const t = await status();
+    if (!/水平 .* m/.test(t) || !/尋路/.test(t)) throw new Error(`量測之後提示列是「${t}」`);
+  });
+  await step('湖', async () => {
+    await click('#addLakeBtn');
+    await sleep(300);
+    const n = await evaluate("document.querySelectorAll('#lakes .layer').length");
+    if (n < 1) throw new Error('按「＋ 湖」沒有新增');
+    await evaluate(
+      "(()=>{const r=document.querySelector('#lakes input[type=range]');r.value=String(Number(r.value)+1);r.dispatchEvent(new Event('input'));r.dispatchEvent(new Event('change'));return true})()",
+    );
+  });
+  await step('路：橋、路面、隧道口', async () => {
+    await key('KeyP', 'p');
+    await evaluate(
+      "(()=>{const row=document.querySelector('#paths .layer');const boxes=[...row.querySelectorAll('label')].filter(l=>/路面|橋/.test(l.textContent));for(const l of boxes)l.querySelector('input').click();return true})()",
+    );
+    await sleep(300);
+  });
+  await step('光線預覽', async () => {
+    await evaluate("(()=>{document.getElementById('lightOn').click();return true})()");
+    for (const h of ['6', '18', '22']) {
+      await evaluate(
+        `(()=>{const r=document.getElementById('lightHour');r.value='${h}';r.dispatchEvent(new Event('input'));return true})()`,
+      );
+      await sleep(150);
+    }
+    await evaluate("(()=>{document.getElementById('lightOn').click();return true})()");
+  });
+  await step('歷史面板：點一下回到之前', async () => {
+    const n = await evaluate("document.querySelectorAll('#history .hist').length");
+    if (n < 3) throw new Error(`歷史只有 ${n} 列`);
+    await evaluate("(()=>{document.querySelectorAll('#history .hist')[1].click();return true})()");
+    await sleep(500);
+    const future = await evaluate("document.querySelectorAll('#history .hist.future').length");
+    if (!future) throw new Error('回到之前之後沒有可以重做的步驟');
+    await evaluate(
+      "(()=>{const l=[...document.querySelectorAll('#history .hist')];l[l.length-1].click();return true})()",
+    );
+    await sleep(500);
+  });
+  await step('面板收合：點標題收起來、展開，Alt＋點一下只展開一個', async () => {
+    const title = (t) =>
+      `[...document.querySelectorAll('.side > .sec')].find(s=>s.querySelector('.panel-title').textContent.trim()==='${t}')`;
+    const collapsed = (t) => evaluate(`${title(t)}.classList.contains('collapsed')`);
+    await realClick('.side > .sec:nth-child(1) > .panel-title');
+    if (!(await collapsed('筆刷'))) throw new Error('點「筆刷」標題沒有收起來');
+    const h = await evaluate(`${title('筆刷')}.getBoundingClientRect().height`);
+    if (h > 60) throw new Error(`收起來的「筆刷」還有 ${h}px 高`);
+    await realClick('.side > .sec:nth-child(1) > .panel-title');
+    if (await collapsed('筆刷')) throw new Error('再點一下沒有展開');
+    await evaluate(
+      `(()=>{${title('地表')}.querySelector('.panel-title').dispatchEvent(new MouseEvent('click',{altKey:true,bubbles:true}));return true})()`,
+    );
+    const open = await evaluate(
+      "[...document.querySelectorAll('.side > .sec:not(.collapsed)')].map(s=>s.querySelector('.panel-title').textContent.trim()).join(',')",
+    );
+    if (open !== '地表') throw new Error(`Alt＋點「地表」之後展開的是：${open}`);
+    // 重新整理之後還記得
+    const saved = await evaluate(
+      "localStorage.getItem('hero-terrain-editor') ?? Object.keys(localStorage).map(k=>localStorage.getItem(k)).find(v=>v&&v.includes('collapsed'))",
+    );
+    if (!saved || !saved.includes('collapsed')) throw new Error('收合的狀態沒有存起來');
+    // 全部展開回來（後面的步驟要用）
+    await evaluate(
+      "(()=>{for(const s of document.querySelectorAll('.side > .sec.collapsed'))s.querySelector('.panel-title').click();return true})()",
+    );
+    if (await evaluate("document.querySelectorAll('.side > .sec.collapsed').length")) throw new Error('沒有全部展開');
+  });
+  await step('匯出（高度圖、網格）', async () => {
+    for (const v of ['height-png', 'glb']) {
+      await evaluate(
+        `(()=>{const s=document.getElementById('exportSel');s.value='${v}';s.dispatchEvent(new Event('change'));return true})()`,
+      );
+      let ok = false;
+      for (let i = 0; i < 40 && !ok; i++) {
+        await sleep(250);
+        ok = await evaluate("[...document.querySelectorAll('.dlg-message')].some(e=>/匯出了/.test(e.textContent))");
+      }
+      if (!ok) throw new Error(`匯出 ${v} 之後沒有出現說明`);
+      await evaluate("(()=>{document.querySelector('.dlg button').click();return true})()");
+      await sleep(200);
+    }
+  });
   await step(
     '試玩',
     async () => {

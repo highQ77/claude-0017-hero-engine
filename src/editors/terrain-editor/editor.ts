@@ -10,6 +10,7 @@
  */
 import { ChannelMap, Heightmap, fillNoise, paintChannel, type HeightTool } from '../../terrain';
 import {
+  type BrushPlane,
   type BrushStamp,
   type RampPoint,
   type TerrainBrush,
@@ -30,7 +31,15 @@ import {
   stampFromImage,
 } from '../../terrain/brushShapes';
 import { decodePng } from '../../terrain/png';
-import { autoPaint, createTerrainData, decodeR16, fitHeightRange, heightmapFromPng } from '../../terrain/terrainData';
+import {
+  autoPaint,
+  channelMapToPng,
+  createTerrainData,
+  decodeR16,
+  fitHeightRange,
+  heightmapFromPng,
+  heightmapToPng,
+} from '../../terrain/terrainData';
 import { FOLIAGE_SHAPE_COLORS } from '../../terrain/foliage';
 import {
   MAX_TERRAIN_FOLIAGE,
@@ -42,7 +51,9 @@ import {
   type TerrainFoliageDef,
   type TerrainFoliageShape,
   type TerrainPathDef,
+  type TerrainPropDef,
   defaultTerrainWater,
+  waterLevelAt,
 } from '../../terrain/terrainFile';
 import type { TerrainData } from '../../terrain';
 import { showAlert, showConfirm, showPrompt, dialogOpen } from '../shared/dialog';
@@ -63,6 +74,9 @@ import {
   writeTilesManifest,
 } from './files';
 import { HeightLayers } from './heightLayers';
+import { type TileSlot, stitchTiles, tileFingerprint, tileSlots } from './tileWindow';
+import { type PathfindResult, findPath } from './pathfind';
+import { flattenFootprint, footprintHeight, propFootprint } from '../../terrain/props';
 import { deleteBackup, loadBackup, makeBackup, readBackup, writeBackup } from './autosave';
 import {
   type ClipParts,
@@ -136,7 +150,7 @@ const LAYER_NAMES = ['草', '岩石', '沙', '雪'];
 
 // ───────── 狀態 ─────────
 
-type Mode = 'height' | 'paint' | 'foliage' | 'path' | 'select';
+type Mode = 'height' | 'paint' | 'foliage' | 'path' | 'select' | 'props' | 'measure';
 /** 高度模式的工具：引擎的高度筆刷，加上坡道（拖曳兩點）、洞 */
 type Tool = HeightTool | 'ramp' | 'hole';
 
@@ -155,6 +169,8 @@ interface Snapshot {
   layers?: Uint8Array | null;
   /** 還是整份、等著縮小成改到的那一塊 */
   pending: boolean;
+  /** 這一步的名稱（歷史面板） */
+  label?: string;
 }
 
 const prefs = preferences('hero-terrain-editor', {
@@ -201,7 +217,24 @@ const prefs = preferences('hero-terrain-editor', {
   playModel: '',
   /** 自己存的筆刷預設 */
   presets: [] as BrushPreset[],
+  /** 對稱繪製：x 左右、z 前後、xz 四向（對地形的中心線鏡像） */
+  symmetry: 'none' as Symmetry,
+  /** 整平到固定的高度（⌘/Ctrl＋點一下吸取），不勾時整平到按下的地方的高度 */
+  flattenFixed: false,
+  flattenHeight: 0,
+  /** 物件模式要放的模型 */
+  propModel: '',
+  /** 量測模式：放開時找走得過去的路線 */
+  measurePath: false,
+  /** 大地圖一次載入幾塊（每邊；0：自動） */
+  tileWindow: 0,
+  /** 光線預覽（只在編輯器裡） */
+  lighting: { on: false, hour: 10, azimuth: 0, intensity: 1, fog: 0, fogColor: '#c8d6e5' },
+  /** 右邊收起來的面板（標題） */
+  collapsed: [] as string[],
 });
+
+type Symmetry = 'none' | 'x' | 'z' | 'xz';
 
 /** 筆刷預設：工具、半徑、強度、形狀、只畫在… */
 interface BrushPreset {
@@ -427,7 +460,8 @@ function trimUndo(): void {
 }
 
 /** 改之前呼叫（記錄改之前的樣子） */
-function pushUndo(s: Snapshot = snapshot()): void {
+function pushUndo(s: Snapshot = snapshot(), label?: string): void {
+  s.label = label ?? s.label ?? eventLabel() ?? '修改';
   undoStack.push(s);
   redoStack.length = 0;
   scheduleCompress();
@@ -506,6 +540,7 @@ function undo(): void {
   const s = undoStack.pop();
   if (!s || !data) return;
   const cur = snapshot(s.layers !== undefined);
+  cur.label = s.label;
   restore(s);
   // 重做的紀錄：和還原後的狀態比較，只留改到的那一塊
   compress(cur, currentState()!);
@@ -517,6 +552,7 @@ function redo(): void {
   const s = redoStack.pop();
   if (!s || !data) return;
   const cur = snapshot(s.layers !== undefined);
+  cur.label = s.label;
   restore(s);
   compress(cur, currentState()!);
   undoStack.push(cur);
@@ -526,6 +562,8 @@ function redo(): void {
 
 function markDirty(): void {
   dirty = true;
+  renderHistory();
+  if (tiled) refreshTileMarks();
   mapVersion++;
   editVersion++;
   renderHeader();
@@ -653,6 +691,8 @@ let layerLoading: Promise<void> = Promise.resolve();
 /** 沒存的修改備份到這台電腦（每 20 秒、切到別的分頁、關掉分頁時） */
 function backupNow(): void {
   if (!dirty || !file || !data || !fileName || backupBusy || editVersion === backupVersion || view.playing) return;
+  // 大地圖只載入一部分時不備份（備份的是那一部分，恢復時對不上）
+  if (tiled && tiled.k < tiled.n) return;
   backupBusy = true;
   const version = editVersion;
   const layers = currentHeightLayers();
@@ -741,10 +781,13 @@ async function save(): Promise<void> {
   const layers = currentHeightLayers();
   layers?.sync(layerSource(data));
   try {
-    // 大地圖：重新切開存回每一塊（大小、位置和原本一樣）
-    if (tiled) await writeTiles(tiled.base, tiled.n, tiled.center);
-    else await writeTerrain(fileName, file, data);
-    if (layers || hadLayerFile) await writeLayerBytes(layerFileOf(fileName), layers?.toBytes() ?? null);
+    // 大地圖：切開放回每一塊，只寫回改了的區塊
+    if (tiled) {
+      const n = await saveTiles();
+      setStatus(n ? `存好了：寫回 ${n} 塊改了的區塊` : '存好了：沒有區塊改過', true);
+    } else await writeTerrain(fileName, file, data);
+    if ((layers || hadLayerFile) && !(tiled && tiled.k < tiled.n))
+      await writeLayerBytes(layerFileOf(fileName), layers?.toBytes() ?? null);
     hadLayerFile = !!layers;
     dirty = false;
     void deleteBackup(fileName);
@@ -832,11 +875,123 @@ function brushAt(p: TerrainPoint, pressure = 1): TerrainBrush {
 let rampStart: RampPoint | null = null;
 let rampEnd: RampPoint | null = null;
 
+/** 斜面整平的斜面（⌘/Ctrl＋拖曳兩點設定；還沒設定時第一筆拖曳就是設定） */
+let planeDef: BrushPlane | null = null;
+/** 正在設定斜面：按下的點 */
+let planeStart: RampPoint | null = null;
+/** 推移：上一下的位置 */
+let lastStrokePoint: { x: number; z: number } | null = null;
+
+/** 對稱繪製：這一點與鏡像的點（sx、sz 是 -1 時那個方向鏡像） */
+function mirrorsOf(x: number, z: number): { x: number; z: number; sx: number; sz: number }[] {
+  const out = [{ x, z, sx: 1, sz: 1 }];
+  const m = prefs.get('symmetry');
+  if (m === 'x' || m === 'xz') out.push({ x: -x, z, sx: -1, sz: 1 });
+  if (m === 'z' || m === 'xz') out.push({ x, z: -z, sx: 1, sz: -1 });
+  if (m === 'xz') out.push({ x: -x, z: -z, sx: -1, sz: -1 });
+  return out;
+}
+
+/** 左右或前後翻過來的形狀圖（快取：同一個形狀每次拿到同一張，GPU 不用重新上傳） */
+const flippedStamps = new WeakMap<BrushStamp, { x?: BrushStamp; z?: BrushStamp }>();
+function flipStamp(stamp: BrushStamp, axis: 'x' | 'z'): BrushStamp {
+  let cache = flippedStamps.get(stamp);
+  if (!cache) flippedStamps.set(stamp, (cache = {}));
+  const hit = cache[axis];
+  if (hit) return hit;
+  const n = stamp.size;
+  const data = new Float32Array(n * n);
+  for (let y = 0; y < n; y++)
+    for (let x = 0; x < n; x++)
+      data[y * n + x] = axis === 'x' ? stamp.data[y * n + (n - 1 - x)] : stamp.data[(n - 1 - y) * n + x];
+  return (cache[axis] = { size: n, data });
+}
+
+/**
+ * 筆刷換到鏡像的位置：位置、形狀（一個方向鏡像時翻過來、旋轉相反；兩個方向都鏡像時轉 180°）
+ * @param b 原本的筆刷
+ * @param m 鏡像
+ */
+function mirrorBrush(b: TerrainBrush, m: { x: number; z: number; sx: number; sz: number }): TerrainBrush {
+  if (m.sx > 0 && m.sz > 0) return b;
+  const angle = b.angle ?? 0;
+  if (m.sx < 0 && m.sz < 0) return { ...b, x: m.x, z: m.z, angle: angle + Math.PI };
+  return {
+    ...b,
+    x: m.x,
+    z: m.z,
+    angle: -angle,
+    stamp: b.stamp ? flipStamp(b.stamp, m.sx < 0 ? 'x' : 'z') : b.stamp,
+  };
+}
+
+/** 斜面鏡像 */
+function mirrorPlane(p: BrushPlane, sx: number, sz: number): BrushPlane {
+  return { x0: p.x0 * sx, z0: p.z0 * sz, y0: p.y0, x1: p.x1 * sx, z1: p.z1 * sz, y1: p.y1 };
+}
+
+/** 斜面整平：畫出斜面的兩點（設定中的、或設定好的） */
+function showPlaneGuide(): void {
+  if (prefs.get('mode') !== 'height' || prefs.get('tool') !== 'plane') return;
+  const p = planeDef;
+  view.setGuide(
+    p
+      ? [
+          { x: p.x0, z: p.z0 },
+          { x: p.x1, z: p.z1 },
+        ]
+      : null,
+    0xff8fd0,
+  );
+  view.setMarkers(
+    p
+      ? [
+          { x: p.x0, z: p.z0 },
+          { x: p.x1, z: p.z1 },
+        ]
+      : [],
+    -1,
+  );
+}
+
+/** 畫的時候游標的高度從 GPU 讀回（WebGPU 筆刷畫的時候 CPU 的高度圖是舊的） */
+let peekAt = 0;
+let peeking = false;
+function peekHover(p: TerrainPoint): void {
+  const now = performance.now();
+  if (peeking || now - peekAt < 120) return;
+  peekAt = now;
+  peeking = true;
+  void view
+    .peekHeight(p.x, p.z)
+    .then((y) => {
+      if (y !== null && view.isStroking) showHoverInfo({ ...p, y });
+    })
+    .finally(() => (peeking = false));
+}
+
 /** 上一筆還在讀回 GPU 上畫的高度：這一筆不畫（復原要用正確的高度） */
 let strokeEnding: Promise<unknown> | null = null;
 let skipStroke = false;
 
-view.onStroke = (p, dt, first, pressure) => {
+view.modStrokes = () => {
+  const mode = prefs.get('mode');
+  const tool = prefs.get('tool');
+  return (
+    (mode === 'height' && (tool === 'flatten' || tool === 'plane')) ||
+    (mode === 'foliage' && prefs.get('place')) ||
+    mode === 'props'
+  );
+};
+
+view.onStroke = (p, dt, first, pressure, mod) => {
+  const before = first ? strokeBefore : null;
+  strokeTo(p, dt, first, pressure, mod);
+  // 這一筆的名稱（歷史面板）
+  if (first && strokeBefore && strokeBefore !== before) strokeBefore.label = strokeLabel();
+};
+
+function strokeTo(p: TerrainPoint, dt: number, first: boolean, pressure: number, mod: boolean): void {
   if (!data || !file) return;
   if (first && statusSticky) {
     statusSticky = false;
@@ -845,16 +1000,38 @@ view.onStroke = (p, dt, first, pressure) => {
   }
   if (prefs.get('mode') === 'path') return strokePath(p, first);
   if (prefs.get('mode') === 'select') return strokeSelect(p, first);
-  if (prefs.get('mode') === 'foliage' && prefs.get('place')) return strokePlace(p, first);
+  if (prefs.get('mode') === 'foliage' && prefs.get('place')) return strokePlace(p, first, mod);
+  if (prefs.get('mode') === 'props') return strokeProps(p, first, mod);
+  if (prefs.get('mode') === 'measure') return strokeMeasure(p, first);
   const tool = prefs.get('tool');
   const height = prefs.get('mode') === 'height';
+  // 吸取高度：⌘/Ctrl＋點一下（整平）
+  if (height && mod && tool === 'flatten') {
+    if (first) {
+      prefs.set('flattenFixed', true);
+      prefs.set('flattenHeight', Math.round(p.y * 100) / 100);
+      renderBrush();
+      setStatus(`整平高度設成 ${p.y.toFixed(2)} m（吸取）；右邊「筆刷」取消「固定」回到按下的地方的高度`, true);
+    }
+    return;
+  }
+  // 斜面整平：⌘/Ctrl＋拖曳（或還沒有斜面時的第一筆）設定斜面的兩點
+  if (height && tool === 'plane' && (mod || !planeDef || planeStart)) {
+    if (first) planeStart = { x: p.x, z: p.z, y: p.y };
+    if (planeStart) {
+      planeDef = { x0: planeStart.x, z0: planeStart.z, y0: planeStart.y, x1: p.x, z1: p.z, y1: p.y };
+      showPlaneGuide();
+    }
+    return;
+  }
   if (first) {
     skipStroke = !!strokeEnding;
     if (skipStroke) return;
     // 上一個動作的紀錄先縮小（這一筆開始改資料之前）
     compressPending(undoStack);
     strokeBefore = snapshot();
-    flattenTarget = p.y;
+    flattenTarget = prefs.get('flattenFixed') ? prefs.get('flattenHeight') : p.y;
+    lastStrokePoint = { x: p.x, z: p.z };
     strokeAngle = (prefs.get('angle') * Math.PI) / 180;
     view.beginStroke();
     if (height && tool === 'ramp') rampStart = { x: p.x, z: p.z, y: p.y };
@@ -863,19 +1040,24 @@ view.onStroke = (p, dt, first, pressure) => {
   // 隨機旋轉：每一下換一個角度（不規則的筆觸）
   if (prefs.get('randomAngle') && !first) strokeAngle = Math.random() * Math.PI * 2;
   const b = brushAt(p, pressure);
+  const mirrors = mirrorsOf(p.x, p.z);
   if (height) {
+    peekHover(p);
     if (tool === 'hole') {
       // 洞：畫在洞的通道圖（擦掉時補回去）
       if (!data.holes) data.holes = new ChannelMap(data.heights.cols, data.heights.rows, file.size[0], file.size[1]);
       file.holes = true;
-      const rect = paintChannel(
-        data.holes,
-        0,
-        { ...b, strength: b.strength * 6 * (prefs.get('erase') ? -1 : 1) },
-        dt,
-        false,
-      );
-      if (rect) view.refreshHoles();
+      let changed = false;
+      for (const m of mirrors)
+        changed =
+          !!paintChannel(
+            data.holes,
+            0,
+            { ...mirrorBrush(b, m), strength: b.strength * 6 * (prefs.get('erase') ? -1 : 1) },
+            dt,
+            false,
+          ) || changed;
+      if (changed) view.refreshHoles();
       return;
     }
     if (tool === 'ramp') {
@@ -889,30 +1071,44 @@ view.onStroke = (p, dt, first, pressure) => {
     // 強度 0～1 換成每秒的量：升高、降低、雜訊和半徑成比例（大筆刷改得多），平滑、整平、梯田是每秒接近幾成
     const k = b.strength;
     const strength =
-      tool === 'smooth' || tool === 'flatten' || tool === 'terrace'
+      tool === 'smooth' || tool === 'flatten' || tool === 'terrace' || tool === 'plane' || tool === 'pinch'
         ? k * 3
         : tool === 'erode'
           ? k * 12
-          : k * Math.max(1, b.radius) * 0.8;
+          : tool === 'smudge'
+            ? k
+            : k * Math.max(1, b.radius) * 0.8;
+    // 推移：這一下游標移動了多少
+    const dx = lastStrokePoint ? p.x - lastStrokePoint.x : 0;
+    const dz = lastStrokePoint ? p.z - lastStrokePoint.z : 0;
+    lastStrokePoint = { x: p.x, z: p.z };
     // WebGPU 時圓形筆刷在 GPU 上算（放開滑鼠才讀回）；碰撞體、植被放開滑鼠才更新
-    view.paintHeights(tool, { ...b, strength }, dt, {
-      target: flattenTarget,
-      noiseScale: Math.max(2, b.radius / 2),
-      seed: tool === 'erode' ? Math.floor(Math.random() * 1e9) : 7,
-      step: prefs.get('terraceStep'),
-      amount: prefs.get('stampHeight') * (pressure < 1 && prefs.get('pressureStrength') ? pressure : 1),
-    });
+    for (const m of mirrors)
+      view.paintHeights(tool, { ...mirrorBrush(b, m), strength }, dt, {
+        target: flattenTarget,
+        noiseScale: Math.max(2, b.radius / 2),
+        seed: tool === 'erode' ? Math.floor(Math.random() * 1e9) : 7,
+        step: prefs.get('terraceStep'),
+        amount: prefs.get('stampHeight') * (pressure < 1 && prefs.get('pressureStrength') ? pressure : 1),
+        plane: planeDef ? mirrorPlane(planeDef, m.sx, m.sz) : null,
+        dx: dx * m.sx,
+        dz: dz * m.sz,
+      });
   } else if (prefs.get('mode') === 'paint') {
-    const rect = paintLayerWeights(
-      data.splat,
-      data.splat2 ?? null,
-      paintLayer,
-      {
-        ...b,
-        strength: b.strength * 4,
-      },
-      dt,
-    );
+    let rect: GridRect | null = null;
+    for (const m of mirrors) {
+      const r = paintLayerWeights(
+        data.splat,
+        data.splat2 ?? null,
+        paintLayer,
+        {
+          ...mirrorBrush(b, m),
+          strength: b.strength * 4,
+        },
+        dt,
+      );
+      if (r) rect = rect ? unionRect(rect, r) : r;
+    }
     if (rect) {
       view.refresh(null);
       // 跟著貼圖層長的植被：這一塊跟著更新
@@ -925,10 +1121,17 @@ view.onStroke = (p, dt, first, pressure) => {
     const k = b.strength * 4 * (prefs.get('erase') ? -1 : 1);
     // 第 5～8 種的密度在 foliage2
     const map = ensureFoliageMap(paintFoliage);
-    const rect = paintChannel(map, paintFoliage % 4, { ...b, strength: k }, dt, false);
-    if (rect) view.refreshFoliage(rect);
+    for (const m of mirrors) {
+      const rect = paintChannel(map, paintFoliage % 4, { ...mirrorBrush(b, m), strength: k }, dt, false);
+      if (rect) view.refreshFoliage(rect);
+    }
   }
-};
+}
+
+/** 兩個格點範圍合起來 */
+function unionRect(a: GridRect, b: GridRect): GridRect {
+  return { c0: Math.min(a.c0, b.c0), r0: Math.min(a.r0, b.r0), c1: Math.max(a.c1, b.c1), r1: Math.max(a.r1, b.r1) };
+}
 
 view.onStrokeEnd = () => {
   if (skipStroke) {
@@ -937,17 +1140,36 @@ view.onStrokeEnd = () => {
   }
   const before = strokeBefore;
   strokeBefore = null;
-  // 坡道：從按下的點到放開的點
+  lastStrokePoint = null;
+  if (planeStart) {
+    planeStart = null;
+    if (planeDef) {
+      const slope =
+        (Math.atan2(planeDef.y1 - planeDef.y0, Math.hypot(planeDef.x1 - planeDef.x0, planeDef.z1 - planeDef.z0)) *
+          180) /
+        Math.PI;
+      setStatus(
+        `斜面設好了（${planeDef.y0.toFixed(1)} m → ${planeDef.y1.toFixed(1)} m，坡度 ${Math.abs(slope).toFixed(1)}°）：拖曳把地面整平到這個斜面；⌘/Ctrl＋拖曳重新設定`,
+        true,
+      );
+    }
+    return;
+  }
+  if (prefs.get('mode') === 'measure') return endMeasure();
+  if (prefs.get('mode') === 'props') return endProps(before);
+  // 坡道：從按下的點到放開的點（對稱時鏡像的位置也拉一條）
   if (rampStart && rampEnd && data && prefs.get('mode') === 'height' && prefs.get('tool') === 'ramp') {
-    const rect = applyRamp(
-      data.heights,
-      rampStart,
-      rampEnd,
-      prefs.get('radius') * 2,
-      prefs.get('falloff'),
-      currentMask(),
-    );
-    if (rect) view.refresh(rect);
+    for (const m of mirrorsOf(rampStart.x, rampStart.z)) {
+      const rect = applyRamp(
+        data.heights,
+        { ...rampStart, x: m.x, z: m.z },
+        { ...rampEnd, x: rampEnd.x * m.sx, z: rampEnd.z * m.sz },
+        prefs.get('radius') * 2,
+        prefs.get('falloff'),
+        currentMask(),
+      );
+      if (rect) view.refresh(rect);
+    }
   }
   rampStart = rampEnd = null;
   if (prefs.get('mode') === 'select') {
@@ -956,6 +1178,7 @@ view.onStrokeEnd = () => {
     return;
   }
   if (prefs.get('mode') === 'foliage' && prefs.get('place')) {
+    endPlace();
     if (before && placeMoved) pushUndo(before);
     placeMoved = false;
     renderFoliage();
@@ -984,6 +1207,11 @@ view.onBuilt = () => renderFoliageCounts();
 view.onHover = (p) => {
   if (pasting && clipboard && prefs.get('mode') === 'select')
     showRect(p ? pasteRect(clipboard.clip, clipTransform, p.x, p.z) : null, 0xffd166);
+  showHoverInfo(p);
+};
+
+/** 工具列右邊：滑鼠下的位置、高度、坡度、貼圖與植被的比例 */
+function showHoverInfo(p: TerrainPoint | null): void {
   const el = $('hoverInfo');
   if (!p || !data) {
     el.textContent = '';
@@ -997,7 +1225,7 @@ view.onHover = (p) => {
     Math.round(((k < 4 ? data!.foliage : data!.foliage2)?.sample(p.x, p.z, k % 4) ?? 0) * 100),
   );
   el.textContent = `x ${p.x.toFixed(1)}  z ${p.z.toFixed(1)}  高 ${p.y.toFixed(2)}  坡 ${slope.toFixed(0)}°  層 ${w.join('/')}${f.length ? `  植被 ${f.join('/')}` : ''}`;
-};
+}
 
 // ───────── 畫面 ─────────
 
@@ -1017,8 +1245,13 @@ function renderTools(): void {
     b.classList.toggle('active', b.dataset.mode === mode);
   $('toolSeg').hidden = mode !== 'height';
   $('selectSeg').hidden = mode !== 'select';
+  $('measureSeg').hidden = mode !== 'measure';
+  $<HTMLInputElement>('measurePath').checked = prefs.get('measurePath');
   renderSelect();
   showPathGuide();
+  showPlaneGuide();
+  showMeasure();
+  showProps();
   $('layerSeg').hidden = mode !== 'paint';
   $('foliageSeg').hidden = mode !== 'foliage';
   $('eraseBtn').hidden =
@@ -1030,7 +1263,7 @@ function renderTools(): void {
   fseg.replaceChildren();
   if (!file?.foliage.length) fseg.append(el('span', { class: 'hint', style: 'margin:0 6px' }, '右邊「植被」先加一種'));
   file?.foliage.forEach((f, i) => {
-    const b = el('button', { title: `畫「${f.name}」（${i + 4}）` }, f.name);
+    const b = el('button', { title: `畫「${f.name}」（${slotKey(i)}）` }, f.name);
     b.classList.toggle('active', i === paintFoliage);
     b.onclick = () => selectFoliage(i);
     fseg.append(b);
@@ -1043,7 +1276,7 @@ function renderTools(): void {
   file?.layers.forEach((l, i) => {
     const b = el(
       'button',
-      { title: `畫「${l.name}」（${i + 4}）` },
+      { title: `畫「${l.name}」（${slotKey(i)}）` },
       el('span', { class: 'sw', style: `background:${l.color}` }),
       l.name,
     );
@@ -1060,8 +1293,13 @@ function renderTools(): void {
   renderStatus();
 }
 
+/** 第 i 層（種）的快速鍵 */
+function slotKey(i: number): string {
+  return i < 6 ? `${i + 4}；Tab 換下一個` : 'Tab 換下一個';
+}
+
 function selectFoliage(i: number): void {
-  if (i !== paintFoliage) selectedPlaced = -1;
+  if (i !== paintFoliage) placedSel = new Set();
   paintFoliage = i;
   library.refreshTarget();
   prefs.set('mode', 'foliage');
@@ -1090,6 +1328,9 @@ function renderTerrainInfo(): void {
     'noiseSeed',
   ])
     ($(id) as HTMLInputElement).disabled = !has;
+  // 大地圖：每一塊的大小、格點數固定（存檔時照原本的區塊切開）
+  for (const id of ['sizeX', 'sizeZ', 'resolution']) if (tiled) ($(id) as HTMLInputElement).disabled = true;
+  renderTileGrid();
   if (!data || !file) return;
   $<HTMLInputElement>('sizeX').value = String(file.size[0]);
   $<HTMLInputElement>('sizeZ').value = String(file.size[1]);
@@ -1529,7 +1770,7 @@ function renderCode(): void {
     $('codeBox').textContent = [
       '// 很大的地圖：依攝影機的位置載入附近的區塊',
       "import { TerrainStreamer } from '@engine/terrain';",
-      `world.spawn(Transform, TerrainStreamer.with({ src: 'terrain/${tiled.base}.tiles.json', loadDistance: ${Math.round(file!.size[0] / tiled.n)} }));`,
+      `world.spawn(Transform, TerrainStreamer.with({ src: 'terrain/${tiled.base}.tiles.json', loadDistance: ${Math.round(tiled.tileSize[0])} }));`,
     ].join('\n');
     return;
   }
@@ -1603,6 +1844,9 @@ function renderAll(): void {
   renderCode();
   renderHeightLayers();
   renderPresets();
+  renderProps();
+  renderLakes();
+  renderHistory();
 }
 
 // ───────── 高度圖層 ─────────
@@ -1614,6 +1858,8 @@ let hadLayerFile = false;
 
 async function loadHeightLayers(name: string, d: TerrainData): Promise<void> {
   hadLayerFile = false;
+  // 大地圖只載入一部分時沒有編輯圖層（圖層是整張地圖的）
+  if (tiled && tiled.k < tiled.n) return;
   const bytes = await readLayerBytes(layerFileOf(name)).catch(() => null);
   if (fileName !== name || data !== d || !bytes) return;
   hadLayerFile = true;
@@ -1798,8 +2044,296 @@ async function writeTiles(base: string, n: number, center: [number, number]): Pr
 
 /** 大地圖在檔案選單裡的值：'tiles:<名稱>' */
 const TILED = 'tiles:';
-/** 正在改的大地圖（打開的是一般的地形時 null） */
-let tiled: { base: string; n: number; center: [number, number] } | null = null;
+/**
+ * 正在改的大地圖（打開的是一般的地形時 null）：n × n 塊，現在載入的是從 (i0, j0) 開始的 k × k 塊（視窗）。
+ * 改過的區塊放在 cache（換視窗時先切開放回去），存檔時只寫回和載入時不一樣的區塊
+ */
+let tiled: {
+  base: string;
+  n: number;
+  k: number;
+  i0: number;
+  j0: number;
+  slots: TileSlot[];
+  tileSize: [number, number];
+  /** 'i_j' → 區塊的資料（讀過的、改過的） */
+  cache: Map<string, TerrainData>;
+  /** 'i_j' → 讀進來（或上次存檔）時的指紋 */
+  orig: Map<string, string>;
+  /** 'i_j' → 現在的指紋（視窗裡的區塊，停下來一下才算；小地圖、區塊格子標出改過的） */
+  marks: Map<string, string>;
+  /** 打開時的整體設定（貼圖層、植被種類…；改了要套到每一塊） */
+  global: string;
+} | null = null;
+
+const tileKey = (i: number, j: number) => `${i}_${j}`;
+
+/** 每一塊共用的設定（貼圖層、自動上色、植被種類、水面） */
+function globalSig(f: TerrainFile): string {
+  return JSON.stringify({
+    layers: f.layers,
+    autoPaint: f.autoPaint,
+    foliage: f.foliage.map((x) => ({ ...x, placed: undefined })),
+    water: f.water,
+  });
+}
+
+/** 讀一塊（讀過就用讀過的） */
+async function loadTile(i: number, j: number): Promise<TerrainData | null> {
+  const t = tiled;
+  if (!t) return null;
+  const key = tileKey(i, j);
+  const had = t.cache.get(key);
+  if (had) return had;
+  const slot = t.slots.find((s) => s.i === i && s.j === j);
+  if (!slot) return null;
+  const d = await readTerrain(slot.file);
+  if (tiled !== t) return null;
+  if (!t.cache.has(key)) {
+    t.cache.set(key, d);
+    t.orig.set(key, tileFingerprint(d));
+  }
+  return t.cache.get(key)!;
+}
+
+/** 一次載入幾塊（每邊）：自動時讓合起來每邊最多 1025 格點左右 */
+function windowSize(n: number, tileCells: number): number {
+  const want = prefs.get('tileWindow');
+  if (want > 0) return Math.min(n, want);
+  return Math.max(1, Math.min(n, Math.floor(1024 / Math.max(1, tileCells))));
+}
+
+/** 打開大地圖：讀攝影機附近的 k × k 塊（地圖不大時全部）、合成一整張 */
+async function openTiled(base: string, center?: { i: number; j: number }): Promise<void> {
+  const manifest = parseTerrainTiles(await readTilesManifest(base));
+  const { n, slots } = tileSlots(manifest);
+  tiled = {
+    base,
+    n,
+    k: n,
+    i0: 0,
+    j0: 0,
+    slots,
+    tileSize: [manifest.tileSize[0], manifest.tileSize[1]],
+    cache: new Map(),
+    orig: new Map(),
+    marks: new Map(),
+    global: '',
+  };
+  const first = await loadTile(0, 0);
+  if (!first || !tiled) return;
+  tiled.global = globalSig(first.file);
+  tiled.k = windowSize(n, first.heights.cols - 1);
+  const c = center ?? { i: Math.floor(n / 2), j: Math.floor(n / 2) };
+  await loadWindow(c.i, c.j);
+}
+
+/** 載入以 (ci, cj) 為中心的 k × k 塊、合成一整張來編輯 */
+async function loadWindow(ci: number, cj: number): Promise<void> {
+  const t = tiled;
+  if (!t) return;
+  const i0 = Math.max(0, Math.min(t.n - t.k, ci - Math.floor(t.k / 2)));
+  const j0 = Math.max(0, Math.min(t.n - t.k, cj - Math.floor(t.k / 2)));
+  $('viewMsg').hidden = false;
+  $('viewMsg').textContent = `讀取 ${t.k * t.k} 塊…`;
+  const pieces: { x: number; z: number; data: TerrainData }[] = [];
+  for (let j = j0; j < j0 + t.k; j++)
+    for (let i = i0; i < i0 + t.k; i++) {
+      const d = await loadTile(i, j);
+      const slot = t.slots.find((s) => s.i === i && s.j === j);
+      if (!d || !slot) throw new Error(`讀不到第 ${i}、${j} 塊`);
+      // 合起來的時候會改到資料：用複本
+      pieces.push({ x: slot.x, z: slot.z, data: cloneTile(d) });
+    }
+  if (tiled !== t) return;
+  const merged = mergeTerrainTiles(pieces);
+  t.i0 = i0;
+  t.j0 = j0;
+  // 還有沒存的區塊：維持「沒存」
+  const pending = [...t.cache.entries()].some(([key, d]) => tileFingerprint(d) !== t.orig.get(key));
+  setTerrain(TILED + t.base, merged.data.file, merged.data, !pending);
+  refreshTileMarks();
+  renderAll();
+  if (t.k < t.n)
+    setStatus(
+      `大地圖 ${t.n}×${t.n} 塊：現在載入第 ${i0 + 1}～${i0 + t.k} 欄、第 ${j0 + 1}～${j0 + t.k} 列（右邊「地形」的區塊格子點一下換地方；改過的會留著，存檔時一起寫回）`,
+      true,
+    );
+}
+
+/** 區塊資料的複本（合成時不改到快取） */
+function cloneTile(d: TerrainData): TerrainData {
+  return {
+    file: structuredClone(d.file),
+    heights: d.heights.clone(),
+    splat: d.splat.clone(),
+    splat2: d.splat2?.clone() ?? null,
+    foliage: d.foliage?.clone() ?? null,
+    foliage2: d.foliage2?.clone() ?? null,
+    holes: d.holes?.clone() ?? null,
+  };
+}
+
+/** 現在編輯的這一張切開放回區塊（視窗邊上的區塊與外面相鄰的區塊接起來） */
+async function commitWindow(): Promise<void> {
+  const t = tiled;
+  if (!t || !file || !data) return;
+  currentHeightLayers()?.sync(layerSource(data));
+  data.file = file;
+  const pieces = splitTerrainData(data, t.k);
+  for (const p of pieces) t.cache.set(tileKey(t.i0 + p.i, t.j0 + p.j), p.data);
+  if (t.k === t.n) return;
+  // 視窗外面相鄰的區塊：共用的那一排跟著改、edges 重算
+  const sides = [
+    ['left', -1, 0],
+    ['right', 1, 0],
+    ['top', 0, -1],
+    ['bottom', 0, 1],
+  ] as const;
+  for (const p of pieces) {
+    const i = t.i0 + p.i;
+    const j = t.j0 + p.j;
+    for (const [side, di, dj] of sides) {
+      const ni = i + di;
+      const nj = j + dj;
+      const inside = ni >= t.i0 && ni < t.i0 + t.k && nj >= t.j0 && nj < t.j0 + t.k;
+      if (inside || ni < 0 || nj < 0 || ni >= t.n || nj >= t.n) continue;
+      const nd = await loadTile(ni, nj);
+      if (nd) stitchTiles(p.data, nd, side);
+    }
+  }
+}
+
+/** 存大地圖：切開放回區塊，只寫回改了的；共用的設定改了時每一塊都要寫 */
+async function saveTiles(): Promise<number> {
+  const t = tiled!;
+  const f = file!;
+  if (t.k < t.n) {
+    const first = t.cache.get(tileKey(0, 0)) ?? (await loadTile(0, 0));
+    if (first && (first.file.layers.length !== f.layers.length || first.file.foliage.length !== f.foliage.length))
+      throw new Error(
+        '大地圖只載入一部分時不能增減貼圖層或植被種類（其他區塊的貼圖混合、植被密度會對不上）：把「一次載入」換成「全部」再改',
+      );
+  }
+  await commitWindow();
+  // 共用的設定改了：每一塊都換成新的設定
+  const g = globalSig(f);
+  if (g !== t.global)
+    for (const slot of t.slots) {
+      const d = await loadTile(slot.i, slot.j);
+      if (!d) continue;
+      d.file.layers = structuredClone(f.layers);
+      d.file.autoPaint = structuredClone(f.autoPaint);
+      d.file.foliage = f.foliage.map((def, k) => ({ ...structuredClone(def), placed: d.file.foliage[k]?.placed }));
+      for (const def of d.file.foliage) if (!def.placed) delete def.placed;
+      if (f.water) d.file.water = structuredClone(f.water);
+      else delete d.file.water;
+    }
+  let written = 0;
+  for (const [key, d] of t.cache) {
+    const fp = tileFingerprint(d);
+    if (fp === t.orig.get(key)) continue;
+    const [i, j] = key.split('_').map(Number);
+    const slot = t.slots.find((s) => s.i === i && s.j === j)!;
+    d.file.height = fitHeightRange(d.heights, d.file.height);
+    await writeTerrain(slot.file, d.file, d);
+    t.orig.set(key, fp);
+    written++;
+  }
+  t.global = g;
+  refreshTileMarks();
+  return written;
+}
+
+/** 視窗裡的區塊改了沒（停下來一下才算；小地圖、區塊格子標出改過的） */
+let tileMarkTimer = 0;
+function refreshTileMarks(): void {
+  clearTimeout(tileMarkTimer);
+  tileMarkTimer = window.setTimeout(() => {
+    const t = tiled;
+    if (!t || !data || !file || view.isStroking) return;
+    data.file = file;
+    for (const p of splitTerrainData(data, t.k)) {
+      const key = tileKey(t.i0 + p.i, t.j0 + p.j);
+      // 視窗外面那一邊的 edges：切開時不知道，用區塊原本的（存檔時 stitchTiles 會重算）
+      const had = t.cache.get(key)?.file.edges;
+      if (had)
+        for (const side of ['left', 'right', 'top', 'bottom'] as const)
+          if (!p.data.file.edges?.[side] && had[side]) p.data.file.edges = { ...p.data.file.edges, [side]: had[side] };
+      t.marks.set(key, tileFingerprint(p.data));
+    }
+    renderTileGrid();
+  }, 800);
+}
+
+/** 這一塊和載入時不一樣 */
+function tileChanged(i: number, j: number): boolean {
+  const t = tiled;
+  if (!t) return false;
+  const key = tileKey(i, j);
+  const inWindow = i >= t.i0 && i < t.i0 + t.k && j >= t.j0 && j < t.j0 + t.k;
+  const fp = inWindow ? t.marks.get(key) : t.cache.has(key) ? tileFingerprint(t.cache.get(key)!) : undefined;
+  return fp !== undefined && fp !== t.orig.get(key);
+}
+
+/** 右邊「地形」的區塊格子：載入的區塊（框起來）、改過的（●）；點一下把視窗移過去 */
+function renderTileGrid(): void {
+  const box = $('tileBox');
+  const t = tiled;
+  box.hidden = !t;
+  if (!t) return;
+  $<HTMLSelectElement>('tileWindowSel').value = String(prefs.get('tileWindow'));
+  const grid = $('tileGrid');
+  grid.style.gridTemplateColumns = `repeat(${t.n}, minmax(0, 1fr))`;
+  grid.replaceChildren();
+  for (let j = 0; j < t.n; j++)
+    for (let i = 0; i < t.n; i++) {
+      const inWindow = i >= t.i0 && i < t.i0 + t.k && j >= t.j0 && j < t.j0 + t.k;
+      const changed = tileChanged(i, j);
+      const b = el(
+        'button',
+        {
+          class: `tile${inWindow ? ' in' : ''}${changed ? ' changed' : ''}`,
+          title: `第 ${i + 1} 欄、第 ${j + 1} 列${changed ? '（改過，還沒存）' : ''}${inWindow ? '（載入中）' : '：點一下把載入的範圍移到這裡'}`,
+        },
+        changed ? '●' : '',
+      );
+      b.onclick = () => void moveWindow(i, j);
+      grid.append(b);
+    }
+  const changed = t.slots.filter((s) => tileChanged(s.i, s.j)).length;
+  $('tileInfo').textContent = `${t.n}×${t.n} 塊，載入 ${t.k}×${t.k}${changed ? `，改過 ${changed} 塊` : ''}`;
+  view.setTileLines(
+    Array.from({ length: t.k + 1 }, (_, k) => -file!.size[0] / 2 + (k * file!.size[0]) / t.k),
+    Array.from({ length: t.k + 1 }, (_, k) => -file!.size[1] / 2 + (k * file!.size[1]) / t.k),
+  );
+}
+
+/** 把載入的範圍移到 (i, j) 附近（現在的修改先放回區塊，存檔時一起寫） */
+async function moveWindow(i: number, j: number): Promise<void> {
+  const t = tiled;
+  if (!t || t.k === t.n) return;
+  try {
+    await commitWindow();
+    await loadWindow(i, j);
+  } catch (e) {
+    await showAlert(`換區塊失敗：${(e as Error).message}`);
+  }
+}
+
+$<HTMLSelectElement>('tileWindowSel').onchange = async (e) => {
+  prefs.set('tileWindow', Number((e.target as HTMLSelectElement).value));
+  const t = tiled;
+  if (!t) return;
+  try {
+    await commitWindow();
+    const first = await loadTile(0, 0);
+    t.k = windowSize(t.n, (first?.heights.cols ?? 2) - 1);
+    await loadWindow(t.i0 + Math.floor(t.k / 2), t.j0 + Math.floor(t.k / 2));
+  } catch (err) {
+    await showAlert(`換範圍失敗：${(err as Error).message}`);
+  }
+};
 
 /** 顯示用的名稱 */
 function displayName(name: string): string {
@@ -1809,20 +2343,6 @@ function displayName(name: string): string {
 /** 編輯圖層的檔案（大地圖：<名稱>_tiles.layers.bin） */
 function layerFileOf(name: string): string {
   return name.startsWith(TILED) ? `${name.slice(TILED.length)}_tiles.terrain.json` : name;
-}
-
-/** 打開大地圖：讀所有區塊、合成一整張 */
-async function openTiled(base: string): Promise<void> {
-  const manifest = parseTerrainTiles(await readTilesManifest(base));
-  $('viewMsg').hidden = false;
-  $('viewMsg').textContent = `讀取 ${manifest.tiles.length} 塊…`;
-  const pieces = await Promise.all(
-    manifest.tiles.map(async (t) => ({ x: t.x, z: t.z, data: await readTerrain(t.file.replace(/^.*\//, '')) })),
-  );
-  const merged = mergeTerrainTiles(pieces);
-  setTerrain(TILED + base, merged.data.file, merged.data, true);
-  tiled = { base, n: merged.n, center: merged.center };
-  renderAll();
 }
 
 // ───────── 植被 ─────────
@@ -2068,7 +2588,7 @@ function renderFoliage(): void {
     clearPlaced.onclick = () =>
       editFoliage(() => {
         delete def.placed;
-        selectedPlaced = -1;
+        placedSel = new Set();
       }, true);
 
     const row = el('div', { class: `layer fol${i === paintFoliage ? ' selected' : ''}` }, radio, name, color, del);
@@ -2504,6 +3024,15 @@ function renderBrush(): void {
   layerSel.disabled = !prefs.get('maskLayerOn');
   $<HTMLInputElement>('terraceStep').value = String(prefs.get('terraceStep'));
   $<HTMLInputElement>('stampHeight').value = String(prefs.get('stampHeight'));
+  $<HTMLInputElement>('flattenFixed').checked = prefs.get('flattenFixed');
+  $<HTMLInputElement>('flattenHeight').value = String(prefs.get('flattenHeight'));
+  $<HTMLInputElement>('flattenHeight').disabled = !prefs.get('flattenFixed');
+  $<HTMLSelectElement>('symmetry').value = prefs.get('symmetry');
+  view.setSymmetry(prefs.get('symmetry'));
+  $<HTMLButtonElement>('planeResetBtn').disabled = !planeDef;
+  $('planeInfo').textContent = planeDef
+    ? `${planeDef.y0.toFixed(1)} → ${planeDef.y1.toFixed(1)} m`
+    : '還沒設定（斜面整平工具拖曳一條線）';
   $<HTMLInputElement>('pressureStrength').checked = prefs.get('pressureStrength');
   $<HTMLInputElement>('pressureSize').checked = prefs.get('pressureSize');
   $<HTMLInputElement>('erosionAmount').value = String(prefs.get('erosionAmount'));
@@ -2625,8 +3154,8 @@ function drawMapBase(): void {
   const h = Math.round(hm.sizeZ * scale);
   const img = ctx.createImageData(w, h);
   const colors = file.layers.map((l) => new THREE.Color(l.color));
-  const water = file.water ? new THREE.Color(file.water.deepColor) : null;
-  const shallow = file.water ? new THREE.Color(file.water.color) : null;
+  const water = new THREE.Color(file.water?.deepColor ?? '#0d3550');
+  const shallow = new THREE.Color(file.water?.color ?? '#3fa7b8');
   const n = [0, 0, 0];
   for (let py = 0; py < h; py++)
     for (let px = 0; px < w; px++) {
@@ -2654,8 +3183,10 @@ function drawMapBase(): void {
       g *= shade;
       b *= shade;
       const y = hm.sample(x, z);
-      if (water && shallow && file.water && y < file.water.level) {
-        const t = Math.min(1, (file.water.level - y) / file.water.depth);
+      // 水面、湖：水位以下是水的顏色
+      const level = waterLevelAt(file, x, z);
+      if (level !== null && y < level) {
+        const t = Math.min(1, (level - y) / (file.water?.depth ?? 6));
         r = r * 0.25 + (shallow.r * (1 - t) + water.r * t) * 0.75;
         g = g * 0.25 + (shallow.g * (1 - t) + water.g * t) * 0.75;
         b = b * 0.25 + (shallow.b * (1 - t) + water.b * t) * 0.75;
@@ -2698,6 +3229,23 @@ function drawMap(): void {
   ctx.drawImage(mapBase, 0, 0);
   if (!data) return;
   const { toMap } = mapTransform();
+  // 大地圖：區塊的邊，改過的區塊標成橘色
+  const t = tiled;
+  if (t && file) {
+    const tw = file.size[0] / t.k;
+    const th = file.size[1] / t.k;
+    for (let j = 0; j < t.k; j++)
+      for (let i = 0; i < t.k; i++) {
+        const [x0, y0] = toMap(-file.size[0] / 2 + i * tw, -file.size[1] / 2 + j * th);
+        const [x1, y1] = toMap(-file.size[0] / 2 + (i + 1) * tw, -file.size[1] / 2 + (j + 1) * th);
+        if (tileChanged(t.i0 + i, t.j0 + j)) {
+          ctx.fillStyle = 'rgba(255,179,71,0.25)';
+          ctx.fillRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+        }
+        ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+        ctx.strokeRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+      }
+  }
   // 書籤
   ctx.fillStyle = '#ffd166';
   for (const b of bookmarks()) {
@@ -2798,20 +3346,28 @@ $('addBookmarkBtn').onclick = async () => {
 
 // ───────── 單棵擺放 ─────────
 
-/** 選取的那一棵（選取的植被的 placed 裡第幾個） */
-let selectedPlaced = -1;
+/** 選取的（選取的植被的 placed 裡第幾個；可以好幾棵） */
+let placedSel = new Set<number>();
 let placeMoved = false;
+/** 這一筆：拖曳選取的那幾棵（上一下的位置）、⌘/Ctrl＋拖曳框選（開始的點） */
+let placeDrag: { x: number; z: number } | null = null;
+let placeBox: { x: number; z: number } | null = null;
 
 /** 擺放的植被：畫出每一棵的位置（選取的黃色） */
 function showPlaced(): void {
   if (prefs.get('mode') !== 'foliage' || !prefs.get('place')) {
-    if (prefs.get('mode') !== 'path') view.setMarkers([], -1);
+    if (
+      prefs.get('mode') !== 'path' &&
+      prefs.get('mode') !== 'props' &&
+      !(prefs.get('mode') === 'height' && prefs.get('tool') === 'plane')
+    )
+      view.setMarkers([], -1);
     return;
   }
   const def = file?.foliage[paintFoliage];
   view.setMarkers(
     (def?.placed ?? []).map(([x, z]) => ({ x, z })),
-    selectedPlaced,
+    placedSel,
   );
 }
 
@@ -2821,8 +3377,25 @@ function refreshPlacedAt(x: number, z: number): void {
   view.refreshFoliageArea({ x0: x - r, z0: z - r, x1: x + r, z1: z + r });
 }
 
-/** 點一下：靠近已經擺的就拖它，否則放一棵新的 */
-function strokePlace(p: TerrainPoint, first: boolean): void {
+/** 離 p 最近的一棵（太遠時 -1） */
+function placedNear(list: readonly [number, number, number, number][], p: { x: number; z: number }): number {
+  let best = -1;
+  let bestD = 1.5;
+  list.forEach(([x, z, , k], n) => {
+    const d = Math.hypot(x - p.x, z - p.z);
+    if (d < Math.max(bestD, k * 0.8) && (best < 0 || d < bestD)) {
+      best = n;
+      bestD = d;
+    }
+  });
+  return best;
+}
+
+/**
+ * 點一下：靠近已經擺的就選它（選了好幾棵時一起拖），否則放一棵新的。
+ * ⌘/Ctrl＋點一下：加選、取消選取；⌘/Ctrl＋拖曳：框選
+ */
+function strokePlace(p: TerrainPoint, first: boolean, mod = false): void {
   if (!file || !data) return;
   const def = file.foliage[paintFoliage];
   if (!def) return;
@@ -2830,67 +3403,109 @@ function strokePlace(p: TerrainPoint, first: boolean): void {
     compressPending(undoStack);
     strokeBefore = snapshot();
     placeMoved = false;
+    placeDrag = placeBox = null;
     const list = def.placed ?? [];
-    let best = -1;
-    let bestD = 1.5;
-    list.forEach(([x, z, , k], n) => {
-      const d = Math.hypot(x - p.x, z - p.z);
-      if (d < Math.max(bestD, k * 0.8) && (best < 0 || d < bestD)) {
-        best = n;
-        bestD = d;
-      }
-    });
-    if (best < 0) {
+    const hit = placedNear(list, p);
+    if (mod) {
+      if (hit >= 0) {
+        if (placedSel.has(hit)) placedSel.delete(hit);
+        else placedSel.add(hit);
+      } else placeBox = { x: p.x, z: p.z };
+    } else if (hit < 0) {
       ensureFoliageMap(paintFoliage);
       def.placed = [
         ...list,
         [round2(p.x), round2(p.z), Math.round(Math.random() * 360), round2((def.scale[0] + def.scale[1]) / 2)],
       ];
-      best = def.placed.length - 1;
+      placedSel = new Set([def.placed.length - 1]);
       placeMoved = true;
       refreshPlacedAt(p.x, p.z);
+      placeDrag = { x: p.x, z: p.z };
+    } else {
+      if (!placedSel.has(hit)) placedSel = new Set([hit]);
+      placeDrag = { x: p.x, z: p.z };
     }
-    selectedPlaced = best;
-  } else if (selectedPlaced >= 0 && def.placed?.[selectedPlaced]) {
-    const cur = def.placed[selectedPlaced];
-    if (Math.hypot(cur[0] - p.x, cur[1] - p.z) > 0.05) {
-      const [ox, oz] = cur;
-      def.placed[selectedPlaced] = [round2(p.x), round2(p.z), cur[2], cur[3]];
+  } else if (placeBox) {
+    showRect(rectFrom(placeBox, p, file.size[0], file.size[1]), 0xffd166);
+  } else if (placeDrag && def.placed) {
+    const dx = p.x - placeDrag.x;
+    const dz = p.z - placeDrag.z;
+    if (Math.hypot(dx, dz) > 0.05) {
+      placeDrag = { x: p.x, z: p.z };
+      for (const k of placedSel) {
+        const cur = def.placed[k];
+        if (!cur) continue;
+        const [ox, oz] = cur;
+        def.placed[k] = [round2(ox + dx), round2(oz + dz), cur[2], cur[3]];
+        refreshPlacedAt(ox, oz);
+        refreshPlacedAt(ox + dx, oz + dz);
+      }
       placeMoved = true;
-      refreshPlacedAt(ox, oz);
-      refreshPlacedAt(p.x, p.z);
     }
   }
+  if (first || !placeBox) showPlaced();
+  if (first && placedSel.size > 1)
+    setStatus(`選了 ${placedSel.size} 棵：拖曳一起移動；, . 旋轉、- = 大小、Delete 刪掉`, true);
+}
+
+/** 放開滑鼠：框選的範圍裡的都選起來 */
+function endPlace(): void {
+  const box = placeBox;
+  placeBox = placeDrag = null;
+  const hover = view.hoverPoint;
+  if (!box || !file) return;
+  showRect(null, 0);
+  const def = file.foliage[paintFoliage];
+  if (!def?.placed || !hover) return;
+  const r = rectFrom(box, hover, file.size[0], file.size[1]);
+  def.placed.forEach(([x, z], k) => {
+    if (x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1) placedSel.add(k);
+  });
   showPlaced();
+  setStatus(`選了 ${placedSel.size} 棵：拖曳一起移動；, . 旋轉、- = 大小、Delete 刪掉；Esc 取消選取`, true);
 }
 
 function round2(v: number): number {
   return Math.round(v * 100) / 100;
 }
 
-/** 選取的那一棵：, . 旋轉、- = 大小、Delete 刪掉；有處理時回傳 true */
+/** 選取的那幾棵：, . 旋轉、- = 大小、Delete 刪掉、Esc 取消選取；有處理時回傳 true */
 function placeKey(e: KeyboardEvent): boolean {
   const def = file?.foliage[paintFoliage];
-  const item = def?.placed?.[selectedPlaced];
-  if (!def || !item) return false;
-  const change = (fn: () => void) => {
+  const items = [...placedSel].filter((k) => def?.placed?.[k]);
+  if (!def?.placed || !items.length) return false;
+  const placed = def.placed;
+  if (e.code === 'Escape') {
+    placedSel = new Set();
+    showPlaced();
+    setStatus(null);
+    return true;
+  }
+  const change = (fn: (item: [number, number, number, number]) => void) => {
     pushUndo();
-    fn();
-    refreshPlacedAt(item[0], item[1]);
+    for (const k of items) {
+      fn(placed[k]);
+      refreshPlacedAt(placed[k][0], placed[k][1]);
+    }
     showPlaced();
     renderFoliage();
     return true;
   };
   if (e.code === 'Comma' || e.code === 'Period')
-    return change(() => (item[2] = (((item[2] + (e.code === 'Comma' ? -15 : 15)) % 360) + 360) % 360));
+    return change((item) => (item[2] = (((item[2] + (e.code === 'Comma' ? -15 : 15)) % 360) + 360) % 360));
   if (e.code === 'Minus' || e.code === 'Equal')
-    return change(() => (item[3] = round2(Math.max(0.05, item[3] * (e.code === 'Minus' ? 0.9 : 1.1)))));
-  if (e.code === 'Delete' || e.code === 'Backspace')
-    return change(() => {
-      def.placed!.splice(selectedPlaced, 1);
-      if (!def.placed!.length) delete def.placed;
-      selectedPlaced = -1;
-    });
+    return change((item) => (item[3] = round2(Math.max(0.05, item[3] * (e.code === 'Minus' ? 0.9 : 1.1)))));
+  if (e.code === 'Delete' || e.code === 'Backspace') {
+    pushUndo();
+    const gone = items.map((k) => placed[k]);
+    def.placed = placed.filter((_, k) => !placedSel.has(k));
+    if (!def.placed.length) delete def.placed;
+    placedSel = new Set();
+    for (const [x, z] of gone) refreshPlacedAt(x, z);
+    showPlaced();
+    renderFoliage();
+    return true;
+  }
   return false;
 }
 
@@ -3081,7 +3696,7 @@ function renderPaths(): void {
       const input = el('input', { type: 'number', value: String(value), ...attrs });
       input.onchange = () => {
         const v = Number(input.value);
-        if (Number.isFinite(v)) edit(() => apply(v), path.kind === 'river');
+        if (Number.isFinite(v)) edit(() => apply(v), true);
       };
       return [el('span', {}, label), input];
     };
@@ -3156,7 +3771,74 @@ function renderPaths(): void {
         title: '水的顏色',
       }) as HTMLInputElement;
       color.onchange = () => edit(() => (path.color = color.value), true);
-      grid.append(el('span', {}, '顏色'), color, el('span', {}));
+      const fall = el('input', {
+        type: 'checkbox',
+        title: '河很陡的地方變成瀑布（白色的水、流得快）',
+      }) as HTMLInputElement;
+      fall.checked = path.waterfall !== false;
+      fall.onchange = () =>
+        edit(() => {
+          if (fall.checked) delete path.waterfall;
+          else path.waterfall = false;
+        }, true);
+      grid.append(el('span', {}, '顏色'), color, el('label', { title: '陡的地方變成瀑布' }, fall, '瀑布'));
+    } else {
+      // 路：路面網格、橋、隧道口（改了馬上重建網格；橋不壓平地面）
+      const check = (key: 'mesh' | 'bridge', label: string, title: string) => {
+        const c = el('input', { type: 'checkbox', title }) as HTMLInputElement;
+        c.checked = !!path[key];
+        c.onchange = () =>
+          edit(() => {
+            if (c.checked) path[key] = true;
+            else delete path[key];
+            renderPaths();
+          }, true);
+        return el('label', { title }, c, label);
+      };
+      const tunnel = el('select', {
+        title: '隧道口：在起點、終點或兩端放拱門（隧道用「洞」挖地面、接上模型）',
+      }) as HTMLSelectElement;
+      for (const [v, t] of [
+        ['', '沒有隧道口'],
+        ['start', '起點'],
+        ['end', '終點'],
+        ['both', '兩端'],
+      ])
+        tunnel.append(el('option', { value: v }, t));
+      tunnel.value = path.tunnel ?? '';
+      tunnel.onchange = () =>
+        edit(() => {
+          if (tunnel.value) path.tunnel = tunnel.value as 'start' | 'end' | 'both';
+          else delete path.tunnel;
+        }, true);
+      const roadColor = el('input', {
+        type: 'color',
+        value: path.roadColor ?? (path.bridge ? '#8d8a82' : '#55524d'),
+        title: '路面、橋、隧道口的顏色',
+      }) as HTMLInputElement;
+      roadColor.onchange = () => edit(() => (path.roadColor = roadColor.value), true);
+      grid.append(
+        el('span', {}, '網格'),
+        check('mesh', '路面', '產生路面的網格（貼著地面，兩側有路緣）'),
+        check(
+          'bridge',
+          '橋',
+          '橋：不壓平地面，橋面從起點的地面直直拉到終點的地面，有欄杆、橋墩（試玩、遊戲裡走得上去）',
+        ),
+        el('span', {}, '隧道、顏色'),
+        tunnel,
+        roadColor,
+      );
+      if (path.mesh && !path.bridge)
+        grid.append(
+          ...num(
+            '路緣（m）',
+            path.curb ?? 0.15,
+            { min: '0', max: '5', step: '0.05', title: '路緣的高度（0：沒有路緣）' },
+            (v) => (path.curb = Math.max(0, Math.min(5, v))),
+          ),
+          el('span', {}),
+        );
     }
     const row = el(
       'div',
@@ -3285,6 +3967,7 @@ for (const [id, key] of [
   ['maskLayerOn', 'maskLayerOn'],
   ['pressureStrength', 'pressureStrength'],
   ['pressureSize', 'pressureSize'],
+  ['flattenFixed', 'flattenFixed'],
 ] as const)
   $<HTMLInputElement>(id).onchange = (e) => {
     prefs.set(key, (e.target as HTMLInputElement).checked);
@@ -3310,6 +3993,7 @@ $<HTMLSelectElement>('maskLayer').onchange = (e) => {
 for (const [id, key, min] of [
   ['terraceStep', 'terraceStep', 0.1],
   ['stampHeight', 'stampHeight', Number.NEGATIVE_INFINITY],
+  ['flattenHeight', 'flattenHeight', Number.NEGATIVE_INFINITY],
   ['erosionAmount', 'erosionAmount', 0.1],
   ['talus', 'talus', 5],
 ] as const)
@@ -3318,6 +4002,16 @@ for (const [id, key, min] of [
     if (Number.isFinite(v)) prefs.set(key, Math.max(min, v));
     renderBrush();
   };
+$<HTMLSelectElement>('symmetry').onchange = (e) => {
+  prefs.set('symmetry', (e.target as HTMLSelectElement).value as Symmetry);
+  renderBrush();
+};
+$('planeResetBtn').onclick = () => {
+  planeDef = null;
+  view.setGuide(null);
+  view.setMarkers([], -1);
+  renderBrush();
+};
 $('autoPaintBtn').onclick = applyAutoPaint;
 $<HTMLInputElement>('noiseHeight').value = '12';
 $<HTMLInputElement>('noiseScale').value = '40';
@@ -3334,7 +4028,22 @@ const TOOL_KEYS: Record<string, Tool> = {
   KeyI: 'stamp',
   KeyO: 'erode',
   KeyH: 'hole',
+  KeyJ: 'plane',
+  KeyK: 'smudge',
+  KeyL: 'pinch',
 };
+
+/** 數字鍵 4～9 選第 1～6 層（種）；Tab／Shift+Tab 輪流換（第 7、8 層也換得到） */
+function cycleSlot(delta: number): void {
+  if (!file) return;
+  if (prefs.get('mode') === 'foliage') {
+    const n = file.foliage.length;
+    if (n) selectFoliage((paintFoliage + delta + n) % n);
+  } else {
+    const n = file.layers.length;
+    selectLayer((paintLayer + delta + n) % n);
+  }
+}
 addEventListener('keydown', (e) => {
   if (dialogOpen()) return;
   const mod = e.metaKey || e.ctrlKey;
@@ -3382,6 +4091,11 @@ addEventListener('keydown', (e) => {
     }
   }
   if (mod || e.altKey) return;
+  if (e.code === 'Tab' && e.shiftKey && (prefs.get('mode') === 'paint' || prefs.get('mode') === 'foliage')) {
+    e.preventDefault();
+    cycleSlot(-1);
+    return;
+  }
   if (e.shiftKey && /^Digit[1-9]$/.test(e.code)) {
     const b = bookmarks()[Number(e.code.slice(5)) - 1];
     if (b) view.setCamera(b);
@@ -3391,8 +4105,12 @@ addEventListener('keydown', (e) => {
     prefs.set('mode', (['height', 'paint', 'foliage'] as const)[Number(e.code.slice(5)) - 1]);
     renderTools();
     renderFoliage();
-  } else if (/^Digit[4-7]$/.test(e.code)) {
-    // 4～7：貼圖模式選層、植被模式選植被
+  } else if (e.code === 'Tab' && (prefs.get('mode') === 'paint' || prefs.get('mode') === 'foliage')) {
+    // Tab／Shift+Tab：換下一層（上一層）
+    e.preventDefault();
+    cycleSlot(e.shiftKey ? -1 : 1);
+  } else if (/^Digit[4-9]$/.test(e.code)) {
+    // 4～9：貼圖模式選層、植被模式選植被（第 7、8 個用 Tab）
     const i = Number(e.code.slice(5)) - 4;
     if (prefs.get('mode') === 'foliage') {
       if (file && i < file.foliage.length) selectFoliage(i);
@@ -3404,6 +4122,14 @@ addEventListener('keydown', (e) => {
     renderFoliage();
   } else if (prefs.get('mode') === 'foliage' && prefs.get('place') && placeKey(e)) {
     e.preventDefault();
+  } else if (prefs.get('mode') === 'props' && propsKey(e)) {
+    e.preventDefault();
+  } else if (e.code === 'KeyC') {
+    prefs.set('mode', 'props');
+    renderTools();
+  } else if (e.code === 'KeyN') {
+    prefs.set('mode', 'measure');
+    renderTools();
   } else if (e.code === 'KeyX') {
     prefs.set('erase', !prefs.get('erase'));
     renderTools();
@@ -3515,6 +4241,8 @@ function renderPresets(): void {
 
 // ───────── 提示列、第一次使用的說明 ─────────
 
+const SYMMETRY_NAMES: Record<Symmetry, string> = { none: '不對稱', x: '左右', z: '前後', xz: '四向' };
+
 /** 每個工具的提示 */
 const TOOL_HINTS: Record<Tool, string> = {
   raise: '升高：按住左鍵拖曳，地面往上長。[ ] 調整半徑',
@@ -3527,6 +4255,9 @@ const TOOL_HINTS: Record<Tool, string> = {
   stamp: '蓋章：點一下印上筆刷形狀（右邊「筆刷」選形狀、設高度；「選取」模式可以把地形存成印章）',
   erode: '侵蝕：拖曳模擬雨水沖刷，出現溝壑',
   hole: '洞：拖曳在地形上挖洞；X 切換成「補回去」',
+  plane: '斜面整平：先拖曳一條線（從一點拖到另一點）設定斜面，再拖曳把地面整平到斜面；⌘/Ctrl＋拖曳重新設定',
+  smudge: '推移：拖曳把地形往移動的方向推（推動山脊、山丘）',
+  pinch: '收縮：拖曳把地形往筆刷中心收（稜線、山脊變尖）',
 };
 
 /** 暫時蓋過提示的文字（選取範圍、試玩…）；null：回到工具的提示 */
@@ -3555,18 +4286,29 @@ function renderStatus(): void {
     if (mode !== 'select') statusOverride = null;
     if (mode === 'height')
       text =
-        TOOL_HINTS[prefs.get('tool')] + (prefs.get('erase') && prefs.get('tool') === 'hole' ? '（現在是補回去）' : '');
+        TOOL_HINTS[prefs.get('tool')] +
+        (prefs.get('erase') && prefs.get('tool') === 'hole' ? '（現在是補回去）' : '') +
+        (prefs.get('tool') === 'flatten'
+          ? prefs.get('flattenFixed')
+            ? `（固定高度 ${prefs.get('flattenHeight')} m；⌘/Ctrl＋點一下吸取別的高度）`
+            : '；⌘/Ctrl＋點一下吸取那裡的高度'
+          : '');
     else if (mode === 'paint')
-      text = `貼圖：拖曳畫上「${file?.layers[paintLayer]?.name ?? ''}」。4～7 換層；右邊「地表」換貼圖、顏色`;
+      text = `貼圖：拖曳畫上「${file?.layers[paintLayer]?.name ?? ''}」。4～9 或 Tab 換層；右邊「地表」換貼圖、顏色`;
     else if (mode === 'foliage')
       text = prefs.get('place')
-        ? '單棵：點一下放一棵，拖曳移動；, . 旋轉、- = 大小、Delete 刪掉；G 回到畫密度'
+        ? '單棵：點一下放一棵，拖曳移動；⌘/Ctrl＋點一下加選、⌘/Ctrl＋拖曳框選；, . 旋轉、- = 大小、Delete 刪掉；G 回到畫密度'
         : file?.foliage.length
           ? `植被：拖曳畫「${file.foliage[paintFoliage]?.name ?? ''}」的密度${prefs.get('erase') ? '（現在是擦掉，X 切換）' : '；X 擦掉'}；G 一棵一棵擺放`
           : '植被：右邊「物件庫」或「植被」先加一種';
     else if (mode === 'path')
       text = '路／河：點一下加一點（點在曲線上是插入），拖曳移動點，Delete 刪掉選取的點；右邊按「套用」';
     else if (mode === 'select' && !text) text = '選取：拖曳框出一塊範圍';
+    else if (mode === 'props')
+      text = prefs.get('propModel')
+        ? `物件：點一下放「${prefs.get('propModel').replace(/^.*\//, '')}」，點在物件上選它、拖曳移動；⌘/Ctrl＋點一下加選、⌘/Ctrl＋拖曳框選；, . 旋轉、- = 大小、Delete 刪掉`
+        : '物件：右邊「物件」先選一個模型（專案 public 裡的 .glb），再點地形放上去';
+    else if (mode === 'measure') text = measureText();
   }
   // 只畫在…（遮罩開著時提醒，免得以為筆刷壞了）
   if (mode === 'height' || mode === 'paint' || mode === 'foliage') {
@@ -3576,6 +4318,9 @@ function renderStatus(): void {
     if (prefs.get('maskLayerOn')) masks.push(`貼圖「${file?.layers[prefs.get('maskLayer')]?.name ?? ''}」`);
     if (masks.length && !(mode === 'foliage' && prefs.get('place'))) text += `　・　只畫在：${masks.join('、')}`;
   }
+  const sym = prefs.get('symmetry');
+  if (sym !== 'none' && (mode === 'height' || mode === 'paint' || (mode === 'foliage' && !prefs.get('place'))))
+    text += `　・　對稱：${SYMMETRY_NAMES[sym]}`;
   const layers = currentHeightLayers();
   if (layers?.layers.length && mode !== 'path' && mode !== 'select')
     text += `　・　畫在圖層「${layers.layers[layers.active]?.name ?? '底圖'}」`;
@@ -3837,12 +4582,848 @@ addEventListener('beforeunload', (e) => {
   if (dirty) e.preventDefault();
 });
 
+// ───────── 物件（建築、道具） ─────────
+
+/** 選取的物件（file.props 裡第幾個；可以好幾個） */
+let propSel = new Set<number>();
+/** 這一筆：拖曳選取的物件（上一下的位置）、⌘/Ctrl＋拖曳框選（開始的點） */
+let propDrag: { x: number; z: number } | null = null;
+let propBox: { x: number; z: number } | null = null;
+let propMoved = false;
+
+/** 物件模式：畫出每一個物件的位置（選取的黃色） */
+function showProps(): void {
+  if (prefs.get('mode') !== 'props') return;
+  view.setMarkers(
+    (file?.props ?? []).map((p) => ({ x: p.x, z: p.z })),
+    propSel,
+  );
+}
+
+/** 離 p 最近的物件（3 公尺以內；沒有時 -1） */
+function propNear(list: readonly TerrainPropDef[], p: { x: number; z: number }): number {
+  let best = -1;
+  let bestD = 3;
+  list.forEach((m, k) => {
+    const d = Math.hypot(m.x - p.x, m.z - p.z);
+    if (d < bestD) {
+      best = k;
+      bestD = d;
+    }
+  });
+  return best;
+}
+
+/**
+ * 物件模式：點一下放選的模型（點在物件上是選它，選了好幾個時一起拖）；
+ * ⌘/Ctrl＋點一下加選、取消選取；⌘/Ctrl＋拖曳框選
+ */
+function strokeProps(p: TerrainPoint, first: boolean, mod: boolean): void {
+  if (!file || !data) return;
+  if (first) {
+    compressPending(undoStack);
+    strokeBefore = snapshot();
+    propMoved = false;
+    propDrag = propBox = null;
+    const list = file.props ?? [];
+    const hit = propNear(list, p);
+    if (mod) {
+      if (hit >= 0) {
+        if (propSel.has(hit)) propSel.delete(hit);
+        else propSel.add(hit);
+      } else propBox = { x: p.x, z: p.z };
+    } else if (hit < 0) {
+      const model = prefs.get('propModel');
+      if (!model) {
+        setStatus('物件：右邊「物件」先選一個模型（專案 public 裡的 .glb）', true);
+        return;
+      }
+      file.props = [...list, { model, x: round2(p.x), z: round2(p.z), rot: 0 }];
+      propSel = new Set([file.props.length - 1]);
+      propMoved = true;
+      view.refreshProps();
+      propDrag = { x: p.x, z: p.z };
+    } else {
+      if (!propSel.has(hit)) propSel = new Set([hit]);
+      propDrag = { x: p.x, z: p.z };
+    }
+    renderProps();
+  } else if (propBox) {
+    showRect(rectFrom(propBox, p, file.size[0], file.size[1]), 0xffd166);
+  } else if (propDrag && file.props) {
+    const dx = p.x - propDrag.x;
+    const dz = p.z - propDrag.z;
+    if (Math.hypot(dx, dz) > 0.05) {
+      propDrag = { x: p.x, z: p.z };
+      for (const k of propSel) {
+        const m = file.props[k];
+        if (!m) continue;
+        m.x = round2(m.x + dx);
+        m.z = round2(m.z + dz);
+      }
+      view.updateProps();
+      propMoved = true;
+    }
+  }
+  if (first || !propBox) showProps();
+}
+
+/** 放開滑鼠：框選的範圍裡的都選起來；有改就記錄復原 */
+function endProps(before: Snapshot | null): void {
+  const box = propBox;
+  propBox = propDrag = null;
+  const hover = view.hoverPoint;
+  if (box && file && hover) {
+    showRect(null, 0);
+    const r = rectFrom(box, hover, file.size[0], file.size[1]);
+    (file.props ?? []).forEach((m, k) => {
+      if (m.x >= r.x0 && m.x <= r.x1 && m.z >= r.z0 && m.z <= r.z1) propSel.add(k);
+    });
+  }
+  if (before && propMoved) pushUndo(before);
+  propMoved = false;
+  showProps();
+  renderProps();
+}
+
+/** 模型本身的外框（同一個模型只讀一次） */
+const propBoxes = new Map<string, Promise<THREE.Box3>>();
+/** 已經載入的模型外框（尋路要同步取得） */
+const propBoxReady = new Map<string, THREE.Box3>();
+
+/** 物件當成尋路的障礙物：底下的長方形用一排圓蓋住（模型還沒載入的先略過、同時開始載入） */
+function propObstacles(): { x: number; z: number; r: number }[] {
+  const out: { x: number; z: number; r: number }[] = [];
+  for (const def of file?.props ?? []) {
+    if (def.collider === false) continue;
+    const box = propBoxReady.get(def.model);
+    if (!box) {
+      void propModelBox(def.model).catch(() => {});
+      continue;
+    }
+    const fp = propFootprint(def, box);
+    const long = fp.halfX >= fp.halfZ;
+    const r = Math.min(fp.halfX, fp.halfZ);
+    const half = Math.max(fp.halfX, fp.halfZ) - r;
+    const n = Math.max(1, Math.ceil((half * 2) / Math.max(r, 0.25)) + 1);
+    // 長邊的方向（轉向後的地形座標）
+    const ax = long ? Math.cos(fp.angle) : Math.sin(fp.angle);
+    const az = long ? -Math.sin(fp.angle) : Math.cos(fp.angle);
+    for (let i = 0; i < n; i++) {
+      const t = n === 1 ? 0 : -half + (2 * half * i) / (n - 1);
+      out.push({ x: fp.x + ax * t, z: fp.z + az * t, r: r * Math.SQRT2 });
+    }
+  }
+  return out;
+}
+
+function propModelBox(url: string): Promise<THREE.Box3> {
+  let p = propBoxes.get(url);
+  if (!p) {
+    p = loadGltf(url.startsWith('/') ? url : `/${url}`).then((g) => {
+      const box = new THREE.Box3().setFromObject(g.scene);
+      propBoxReady.set(url, box);
+      return box;
+    });
+    propBoxes.set(url, p);
+    p.catch(() => propBoxes.delete(url));
+  }
+  return p;
+}
+
+/** 整平地基：選取的物件底下整平成它們底下的平均高度，四周平順地接回原本的地面；物件貼回地面 */
+async function flattenUnderProps(): Promise<void> {
+  if (!file?.props || !data) return;
+  const list = [...propSel].filter((k) => file!.props![k]);
+  if (!list.length) return;
+  let boxes: THREE.Box3[];
+  try {
+    boxes = await Promise.all(list.map((k) => propModelBox(file!.props![k].model)));
+  } catch (e) {
+    await showAlert(`讀取模型失敗：${(e as Error).message}`);
+    return;
+  }
+  if (!file.props || !data) return;
+  pushUndo();
+  let rect: GridRect | null = null;
+  list.forEach((k, n) => {
+    const def = file!.props![k];
+    const fp = propFootprint(def, boxes[n]);
+    const target = footprintHeight(data!.heights, fp);
+    const r = flattenFootprint(data!.heights, fp, target, 3);
+    if (r) rect = rect ? unionRect(rect, r) : r;
+    delete def.y;
+  });
+  if (rect) view.refresh(rect);
+  view.updateProps();
+  renderTerrainInfo();
+  renderProps();
+  setStatus(`整平了 ${list.length} 個物件的地基（可以復原）`, true);
+}
+
+/** 選取的物件：, . 旋轉、- = 大小、Delete 刪掉、Esc 取消選取；有處理時回傳 true */
+function propsKey(e: KeyboardEvent): boolean {
+  if (!file?.props) return false;
+  const props = file.props;
+  const items = [...propSel].filter((k) => props[k]);
+  if (!items.length) return false;
+  if (e.code === 'Escape') {
+    propSel = new Set();
+    showProps();
+    renderProps();
+    return true;
+  }
+  const change = (fn: (m: TerrainPropDef) => void) => {
+    pushUndo();
+    for (const k of items) fn(props[k]);
+    view.updateProps();
+    showProps();
+    renderProps();
+    return true;
+  };
+  if (e.code === 'Comma' || e.code === 'Period')
+    return change((m) => (m.rot = ((((m.rot ?? 0) + (e.code === 'Comma' ? -15 : 15)) % 360) + 360) % 360));
+  if (e.code === 'Minus' || e.code === 'Equal')
+    return change((m) => (m.scale = round2(Math.max(0.05, (m.scale ?? 1) * (e.code === 'Minus' ? 0.9 : 1.1)))));
+  if (e.code === 'Delete' || e.code === 'Backspace') {
+    pushUndo();
+    file.props = props.filter((_, k) => !propSel.has(k));
+    if (!file.props.length) delete file.props;
+    propSel = new Set();
+    view.refreshProps();
+    showProps();
+    renderProps();
+    return true;
+  }
+  return false;
+}
+
+/** 右邊「物件」：要放的模型、選取的物件的設定 */
+function renderProps(): void {
+  const sel = $<HTMLSelectElement>('propModelSel');
+  sel.replaceChildren(el('option', { value: '' }, models.length ? '選一個模型…' : '（專案 public 裡沒有 .glb）'));
+  for (const m of models) sel.append(el('option', { value: m }, m.replace(/^.*\//, '')));
+  sel.value = models.includes(prefs.get('propModel')) ? prefs.get('propModel') : '';
+  sel.disabled = !file;
+  const box = $('propDetail');
+  box.replaceChildren();
+  const props = file?.props ?? [];
+  propSel = new Set([...propSel].filter((k) => props[k]));
+  $('propCount').textContent = `${props.length} 個${propSel.size ? `，選了 ${propSel.size} 個` : ''}`;
+  $<HTMLButtonElement>('propFlattenBtn').disabled = !propSel.size;
+  $<HTMLButtonElement>('propDeleteBtn').disabled = !propSel.size;
+  if (propSel.size !== 1 || !file) return;
+  const k = [...propSel][0];
+  const m = props[k];
+  const num = (label: string, value: number, attrs: Record<string, string>, apply: (v: number) => void) => {
+    const input = el('input', { type: 'number', value: String(value), ...attrs }) as HTMLInputElement;
+    input.onchange = () => {
+      const v = Number(input.value);
+      if (!Number.isFinite(v)) return;
+      pushUndo();
+      apply(v);
+      view.updateProps();
+      showProps();
+    };
+    return el('div', { class: 'row' }, el('label', {}, label), input);
+  };
+  const model = el('select', { title: '換模型' }) as HTMLSelectElement;
+  for (const u of models) model.append(el('option', { value: u }, u.replace(/^.*\//, '')));
+  if (!models.includes(m.model)) model.append(el('option', { value: m.model }, m.model));
+  model.value = m.model;
+  model.onchange = () => {
+    pushUndo();
+    m.model = model.value;
+    view.refreshProps();
+  };
+  const collider = el('input', { type: 'checkbox', title: '有物理時加上碰撞體（三角網格）' }) as HTMLInputElement;
+  collider.checked = m.collider !== false;
+  collider.onchange = () => {
+    pushUndo();
+    if (collider.checked) delete m.collider;
+    else m.collider = false;
+  };
+  box.append(
+    el('div', { class: 'row' }, el('label', {}, '模型'), model),
+    num('轉向（度）', m.rot ?? 0, { step: '15' }, (v) => (m.rot = ((v % 360) + 360) % 360)),
+    num('大小', m.scale ?? 1, { step: '0.1', min: '0.05' }, (v) => (m.scale = Math.max(0.05, v))),
+    num('離地（公尺）', m.y ?? 0, { step: '0.1', title: '負數埋進地裡' }, (v) => {
+      if (v) m.y = v;
+      else delete m.y;
+    }),
+    el(
+      'div',
+      { class: 'row' },
+      el('label', {}, '碰撞'),
+      el('label', { class: 'hint', style: 'margin:0' }, collider, ' 遊戲裡有碰撞體'),
+    ),
+  );
+}
+
+$<HTMLSelectElement>('propModelSel').onchange = (e) => {
+  prefs.set('propModel', (e.target as HTMLSelectElement).value);
+  prefs.set('mode', 'props');
+  renderTools();
+};
+$('propFlattenBtn').onclick = () => void flattenUnderProps();
+$('propDeleteBtn').onclick = () => propsKey(new KeyboardEvent('keydown', { code: 'Delete' }));
+
+// ───────── 量測、尋路 ─────────
+
+let measureA: TerrainPoint | null = null;
+let measureB: TerrainPoint | null = null;
+let measureRoute: PathfindResult | null = null;
+
+function strokeMeasure(p: TerrainPoint, first: boolean): void {
+  if (first) {
+    measureA = p;
+    measureRoute = null;
+  }
+  measureB = p;
+  showMeasure();
+  renderStatus();
+}
+
+function endMeasure(): void {
+  if (prefs.get('measurePath')) runPathfind();
+  showMeasure();
+  renderStatus();
+}
+
+/** 尋路：和試玩、「能不能走」一樣的坡度；水深、洞、植被的碰撞體走不過去 */
+function runPathfind(): void {
+  if (!data || !file || !measureA || !measureB) return;
+  const d = data;
+  const f = file;
+  const hm = d.heights;
+  measureRoute = findPath(
+    {
+      sizeX: hm.sizeX,
+      sizeZ: hm.sizeZ,
+      height: (x, z) => ((d.holes?.sample(x, z, 0) ?? 0) >= 0.5 ? Number.NaN : hm.sample(x, z)),
+      water: (x, z) => waterLevelAt(f, x, z),
+    },
+    measureA,
+    measureB,
+    {
+      maxSlope: prefs.get('overlaySlope'),
+      obstacles: [
+        ...view.foliageColliders().map((c) => ({ x: c.position.x, z: c.position.z, r: c.radius })),
+        ...propObstacles(),
+      ],
+    },
+  );
+}
+
+/** 量測模式：畫出量的線（或尋路的路線）與兩端 */
+function showMeasure(): void {
+  if (prefs.get('mode') !== 'measure') return;
+  if (!measureA || !measureB) {
+    view.setGuide(null);
+    view.setMarkers([], -1);
+    return;
+  }
+  const route = measureRoute?.points;
+  view.setGuide(route ?? [measureA, measureB], route ? 0x7dff8a : measureRoute ? 0xff5a5a : 0xffffff);
+  view.setMarkers([measureA, measureB], -1);
+}
+
+/** 提示列：距離、高度差、坡度（與尋路的結果） */
+function measureText(): string {
+  if (!measureA || !measureB || !data)
+    return `量測：按住從一點拖到另一點，量距離、高度差、坡度${prefs.get('measurePath') ? '；放開時找走得過去的路線（坡度上限和「能不能走」一樣）' : '；上面勾「尋路」找走得過去的路線'}`;
+  const hm = data.heights;
+  const a = measureA;
+  const b = measureB;
+  const flat = Math.hypot(b.x - a.x, b.z - a.z);
+  const ya = hm.sample(a.x, a.z);
+  const yb = hm.sample(b.x, b.z);
+  // 沿著地面的長度、最陡的坡（每隔一格取一點）
+  const n = Math.max(1, Math.ceil(flat / Math.max(0.25, Math.min(hm.cellX, hm.cellZ))));
+  let surface = 0;
+  let steep = 0;
+  let prev = ya;
+  for (let k = 1; k <= n; k++) {
+    const y = hm.sample(a.x + ((b.x - a.x) * k) / n, a.z + ((b.z - a.z) * k) / n);
+    const run = flat / n;
+    surface += Math.hypot(run, y - prev);
+    if (run > 0) steep = Math.max(steep, (Math.atan(Math.abs(y - prev) / run) * 180) / Math.PI);
+    prev = y;
+  }
+  const avg = flat > 0 ? (Math.atan((yb - ya) / flat) * 180) / Math.PI : 0;
+  let text = `量測：水平 ${flat.toFixed(2)} m　沿地面 ${surface.toFixed(2)} m　高度差 ${(yb - ya).toFixed(2)} m　平均坡度 ${avg.toFixed(1)}°　最陡 ${steep.toFixed(1)}°`;
+  if (measureRoute)
+    text += measureRoute.points
+      ? `　・　尋路：${measureRoute.length.toFixed(1)} m（綠線）`
+      : '　・　尋路：走不過去（坡太陡、水太深、洞或被植被、物件擋住；紅線）';
+  return text;
+}
+
+$<HTMLInputElement>('measurePath').onchange = (e) => {
+  prefs.set('measurePath', (e.target as HTMLInputElement).checked);
+  measureRoute = null;
+  if (prefs.get('measurePath')) runPathfind();
+  showMeasure();
+  renderStatus();
+};
+
+// ───────── 湖、池塘 ─────────
+
+/** 改湖的設定：拖拉時（live）只即時更新，放開時記錄復原 */
+let lakeBefore: Snapshot | null = null;
+function editLake(fn: () => void, live = false): void {
+  if (!file) return;
+  lakeBefore ??= snapshot();
+  fn();
+  if (live) {
+    (file.lakes ?? []).forEach((l, i) => view.updateLake(i, l));
+    return;
+  }
+  pushUndo(lakeBefore);
+  lakeBefore = null;
+  view.refreshLakes();
+  mapVersion++;
+  renderLakes();
+}
+
+/** 新增一個湖：選取範圍（「選取」模式框的）或攝影機看的地方附近 40 公尺 */
+function addLake(): void {
+  if (!file || !data) return;
+  const hm = data.heights;
+  let r: [number, number, number, number];
+  if (selection) r = [selection.x0, selection.z0, selection.x1, selection.z1];
+  else {
+    const c = view.cameraOnMap();
+    r = [c.tx - 20, c.tz - 20, c.tx + 20, c.tz + 20];
+  }
+  // 水位：範圍裡最低的地方往上 2 公尺
+  let low = Number.POSITIVE_INFINITY;
+  for (let k = 0; k <= 8; k++)
+    for (let j = 0; j <= 8; j++)
+      low = Math.min(low, hm.sample(r[0] + ((r[2] - r[0]) * k) / 8, r[1] + ((r[3] - r[1]) * j) / 8));
+  const n = (file.lakes?.length ?? 0) + 1;
+  editLake(() => {
+    file!.lakes = [
+      ...(file!.lakes ?? []),
+      { name: `湖 ${n}`, rect: r.map((v) => round2(v)) as [number, number, number, number], level: round2(low + 2) },
+    ];
+  });
+  if (!selection)
+    setStatus('新增了一個湖（攝影機看的地方附近 40 公尺）；用「選取」模式框一塊，再按湖的「用選取範圍」換範圍', true);
+}
+
+function renderLakes(): void {
+  const box = $('lakes');
+  box.replaceChildren();
+  $<HTMLButtonElement>('addLakeBtn').disabled = !file;
+  if (!file || !data) return;
+  const [lo, hi] = data.heights.range();
+  (file.lakes ?? []).forEach((l, i) => {
+    const name = el('input', { class: 'name', value: l.name, title: '名稱' }) as HTMLInputElement;
+    name.onchange = () => editLake(() => (l.name = name.value.trim() || l.name));
+    const del = el('button', { class: 'del ghost', title: '刪除這個湖' }, '✕');
+    del.onclick = () =>
+      editLake(() => {
+        file!.lakes!.splice(i, 1);
+        if (!file!.lakes!.length) delete file!.lakes;
+      });
+    const range = el('input', {
+      type: 'range',
+      min: String(Math.floor(Math.min(lo, l.level) - 1)),
+      max: String(Math.ceil(Math.max(hi, l.level) + 1)),
+      step: '0.1',
+      value: String(l.level),
+      title: '水位（公尺）',
+    }) as HTMLInputElement;
+    const level = el('input', {
+      type: 'number',
+      step: '0.1',
+      value: l.level.toFixed(1),
+      style: 'max-width:70px',
+    }) as HTMLInputElement;
+    range.oninput = () => editLake(() => (l.level = Number(range.value)), true);
+    range.onchange = () => editLake(() => (l.level = Number(range.value)));
+    level.onchange = () => {
+      const v = Number(level.value);
+      if (Number.isFinite(v)) editLake(() => (l.level = v));
+    };
+    const color = el('input', {
+      type: 'color',
+      value: l.color ?? file!.water?.color ?? '#3fa7b8',
+      title: '淺水的顏色',
+    }) as HTMLInputElement;
+    const deep = el('input', {
+      type: 'color',
+      value: l.deepColor ?? file!.water?.deepColor ?? '#0d3550',
+      title: '深水的顏色',
+    }) as HTMLInputElement;
+    color.onchange = () => editLake(() => (l.color = color.value));
+    deep.onchange = () => editLake(() => (l.deepColor = deep.value));
+    const useSel = el('button', { title: '範圍換成「選取」模式框的範圍' }, '用選取範圍') as HTMLButtonElement;
+    useSel.disabled = !selection;
+    useSel.onclick = () => {
+      const s = selection;
+      if (s) editLake(() => (l.rect = [round2(s.x0), round2(s.z0), round2(s.x1), round2(s.z1)]));
+    };
+    const show = el('button', { class: 'ghost', title: '畫出範圍、攝影機移過去' }, '看') as HTMLButtonElement;
+    show.onclick = () => {
+      view.jumpTo((l.rect[0] + l.rect[2]) / 2, (l.rect[1] + l.rect[3]) / 2);
+      showRect({ x0: l.rect[0], z0: l.rect[1], x1: l.rect[2], z1: l.rect[3] }, 0x4fc3ff);
+    };
+    const row = el(
+      'div',
+      { class: 'layer fol' },
+      name,
+      el('span', { class: 'count' }, `${Math.round(l.rect[2] - l.rect[0])}×${Math.round(l.rect[3] - l.rect[1])} m`),
+      del,
+    );
+    row.append(
+      el(
+        'div',
+        { class: 'sub', style: 'flex-direction:column;align-items:stretch' },
+        el('div', { class: 'row' }, el('label', {}, '水位'), el('div', { class: 'pair' }, range, level)),
+        el('div', { class: 'row' }, el('label', {}, '顏色'), el('div', { class: 'pair' }, color, deep)),
+        el('div', { class: 'btns' }, useSel, show),
+      ),
+    );
+    box.append(row);
+  });
+}
+$('addLakeBtn').onclick = addLake;
+
+// ───────── 光線預覽 ─────────
+
+function renderLighting(): void {
+  const l = prefs.get('lighting');
+  $<HTMLInputElement>('lightOn').checked = l.on;
+  $('lightBox').hidden = !l.on;
+  $<HTMLInputElement>('lightHour').value = String(l.hour);
+  const h = Math.floor(l.hour);
+  $('lightHourVal').textContent = `${h}:${String(Math.round((l.hour - h) * 60)).padStart(2, '0')}`;
+  $<HTMLInputElement>('lightAzimuth').value = String(l.azimuth);
+  $('lightAzimuthVal').textContent = `${l.azimuth}°`;
+  $<HTMLInputElement>('lightIntensity').value = String(l.intensity);
+  $<HTMLInputElement>('lightFog').value = String(l.fog);
+  $<HTMLInputElement>('lightFogColor').value = l.fogColor;
+  view.setLighting(l.on ? l : null);
+}
+for (const [id, key] of [
+  ['lightHour', 'hour'],
+  ['lightAzimuth', 'azimuth'],
+  ['lightIntensity', 'intensity'],
+  ['lightFog', 'fog'],
+] as const)
+  $<HTMLInputElement>(id).oninput = (e) => {
+    prefs.set('lighting', { ...prefs.get('lighting'), [key]: Number((e.target as HTMLInputElement).value) });
+    renderLighting();
+  };
+$<HTMLInputElement>('lightFogColor').oninput = (e) => {
+  prefs.set('lighting', { ...prefs.get('lighting'), fogColor: (e.target as HTMLInputElement).value });
+  renderLighting();
+};
+$<HTMLInputElement>('lightOn').onchange = (e) => {
+  prefs.set('lighting', { ...prefs.get('lighting'), on: (e.target as HTMLInputElement).checked });
+  renderLighting();
+};
+
+// ───────── 歷史 ─────────
+
+/** 歷史面板：每一步的名稱，點一下回到那一步之後 */
+function renderHistory(): void {
+  const box = $('history');
+  box.replaceChildren();
+  const go = (target: number) => {
+    while (undoStack.length > target && undoStack.length) undo();
+    while (undoStack.length < target && redoStack.length) redo();
+  };
+  const row = (label: string, target: number, kind: 'done' | 'current' | 'future') => {
+    const b = el(
+      'button',
+      { class: `hist ${kind}`, title: kind === 'current' ? '現在在這一步' : '回到這一步之後' },
+      label,
+    );
+    b.onclick = () => go(target);
+    box.append(b);
+  };
+  row(undoStack.length >= UNDO_STEPS ? '（更早的紀錄已經清掉）' : '打開時', 0, undoStack.length ? 'done' : 'current');
+  undoStack.forEach((s, i) => row(s.label ?? '修改', i + 1, i === undoStack.length - 1 ? 'current' : 'done'));
+  for (let k = redoStack.length - 1; k >= 0; k--)
+    row(redoStack[k].label ?? '修改', undoStack.length + (redoStack.length - k), 'future');
+  box.scrollTop = box.scrollHeight;
+}
+
+/** 復原紀錄的名稱：按鈕的字、設定的名稱，或按的鍵 */
+function eventLabel(): string | null {
+  const ev = (globalThis as { event?: Event }).event;
+  if (!ev) return null;
+  if (ev instanceof KeyboardEvent) return `${MODE_NAMES[prefs.get('mode')]}（${ev.key}）`;
+  const t = ev.target as HTMLElement | null;
+  if (!t?.closest) return null;
+  const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim().slice(0, 24);
+  const button = t.closest('button');
+  if (button) {
+    const owner = button.closest('.layer')?.querySelector<HTMLInputElement>('input.name')?.value;
+    return clean(owner ? `${owner}：${button.textContent}` : button.textContent || button.title);
+  }
+  const rowLabel = t.closest('.row')?.querySelector('label')?.textContent;
+  const owner = t.closest('.layer')?.querySelector<HTMLInputElement>('input.name')?.value;
+  const name = clean(rowLabel || (t as HTMLInputElement).title || t.closest('label')?.textContent);
+  return name ? clean(owner && owner !== name ? `${owner}：${name}` : name) : null;
+}
+
+/** 這一筆畫的名稱（歷史面板） */
+function strokeLabel(): string {
+  const mode = prefs.get('mode');
+  if (mode === 'height') return TOOL_NAMES[prefs.get('tool')];
+  if (mode === 'paint') return `貼圖「${file?.layers[paintLayer]?.name ?? ''}」`;
+  if (mode === 'foliage')
+    return prefs.get('place')
+      ? '單棵擺放'
+      : `植被「${file?.foliage[paintFoliage]?.name ?? ''}」${prefs.get('erase') ? '擦掉' : ''}`;
+  if (mode === 'path') return `路／河「${currentPath()?.name ?? ''}」`;
+  return MODE_NAMES[mode];
+}
+
+const MODE_NAMES: Record<Mode, string> = {
+  height: '高度',
+  paint: '貼圖',
+  foliage: '植被',
+  path: '路／河',
+  select: '選取',
+  props: '物件',
+  measure: '量測',
+};
+
+const TOOL_NAMES: Record<Tool, string> = {
+  raise: '升高',
+  lower: '降低',
+  smooth: '平滑',
+  flatten: '整平',
+  noise: '雜訊',
+  terrace: '梯田',
+  ramp: '坡道',
+  stamp: '蓋章',
+  erode: '侵蝕',
+  hole: '洞',
+  plane: '斜面整平',
+  smudge: '推移',
+  pinch: '收縮',
+};
+
+// ───────── 匯出 ─────────
+
+/** 下載檔案 */
+function download(name: string, bytes: Uint8Array | string, type = 'application/octet-stream'): void {
+  const blob = new Blob([bytes as BlobPart], { type });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+/** 匯出：高度圖（16 位元 PNG、r16）、貼圖混合、植被密度、洞、網格（glb） */
+async function exportAs(kind: string): Promise<void> {
+  if (!file || !data) return;
+  const base = displayName(fileName).replace(/（大地圖）$/, '') || 'terrain';
+  const hm = data.heights;
+  try {
+    if (kind === 'height-png' || kind === 'height-r16') {
+      const range = fitHeightRange(hm, file.height);
+      if (kind === 'height-png') download(`${base}.height.png`, await heightmapToPng(hm, range), 'image/png');
+      else {
+        const out = new Uint8Array(hm.cols * hm.rows * 2);
+        const span = range[1] - range[0] || 1;
+        for (let i = 0; i < hm.data.length; i++) {
+          const v = Math.round(Math.max(0, Math.min(1, (hm.data[i] - range[0]) / span)) * 65535);
+          out[i * 2] = v & 255;
+          out[i * 2 + 1] = v >> 8;
+        }
+        download(`${base}_${hm.cols}x${hm.rows}.r16`, out);
+      }
+      await showAlert(
+        `匯出了 ${hm.cols}×${hm.rows} 的高度圖：最黑是 ${range[0].toFixed(2)} m、最白是 ${range[1].toFixed(2)} m，地形 ${file.size[0]}×${file.size[1]} m。用別的軟體改完後用「匯入高度圖」匯回來（輸入同樣的高度範圍）。`,
+      );
+    } else if (kind === 'splat') {
+      download(`${base}.splat.png`, await channelMapToPng(data.splat), 'image/png');
+      if (data.splat2 && file.layers.length > 4)
+        download(`${base}.splat2.png`, await channelMapToPng(data.splat2), 'image/png');
+      await showAlert(
+        `貼圖混合：RGBA 四個通道是第 1～4 層（${file.layers
+          .slice(0, 4)
+          .map((l) => l.name)
+          .join('、')}）的權重${
+          file.layers.length > 4
+            ? `；splat2 是第 5～8 層（${file.layers
+                .slice(4)
+                .map((l) => l.name)
+                .join('、')}）`
+            : ''
+        }。`,
+      );
+    } else if (kind === 'foliage') {
+      if (!data.foliage && !data.foliage2) return void (await showAlert('還沒有植被'));
+      if (data.foliage) download(`${base}.foliage.png`, await channelMapToPng(data.foliage), 'image/png');
+      if (data.foliage2) download(`${base}.foliage2.png`, await channelMapToPng(data.foliage2), 'image/png');
+      await showAlert(
+        `植被密度：RGBA 四個通道是第 1～4 種（${file.foliage
+          .slice(0, 4)
+          .map((f) => f.name)
+          .join('、')}）${file.foliage.length > 4 ? '；foliage2 是第 5～8 種' : ''}。`,
+      );
+    } else if (kind === 'holes') {
+      if (!data.holes) return void (await showAlert('沒有洞'));
+      download(`${base}.holes.png`, await channelMapToPng(data.holes), 'image/png');
+    } else if (kind === 'glb') await exportGlb(base);
+  } catch (e) {
+    await showAlert(`匯出失敗：${(e as Error).message}`);
+  }
+}
+
+/** 網格（glb）：三個 LOD（每 1、2、4 格一個頂點），貼圖是貼圖層的顏色依權重混合；洞的地方沒有三角形 */
+async function exportGlb(base: string): Promise<void> {
+  const d = data!;
+  const f = file!;
+  const hm = d.heights;
+  const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js');
+  // 顏色貼圖：每一層的顏色依權重混合
+  const size = Math.min(1024, Math.max(64, (hm.cols - 1) * 2));
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const colors = f.layers.map((l) => new THREE.Color(l.color));
+  for (let py = 0; py < size; py++)
+    for (let px = 0; px < size; px++) {
+      const x = -hm.sizeX / 2 + ((px + 0.5) / size) * hm.sizeX;
+      const z = -hm.sizeZ / 2 + ((py + 0.5) / size) * hm.sizeZ;
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let total = 0;
+      colors.forEach((c, k) => {
+        const w = layerWeight(x, z, k);
+        r += c.r * w;
+        g += c.g * w;
+        b += c.b * w;
+        total += w;
+      });
+      const i = (py * size + px) * 4;
+      const s = total > 0 ? 1 / total : 0;
+      img.data[i] = Math.min(255, Math.sqrt(r * s) * 255);
+      img.data[i + 1] = Math.min(255, Math.sqrt(g * s) * 255);
+      img.data[i + 2] = Math.min(255, Math.sqrt(b * s) * 255);
+      img.data[i + 3] = 255;
+    }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.flipY = false;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const material = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, metalness: 0 });
+  const scene = new THREE.Scene();
+  const hole = (x: number, z: number) => (d.holes?.sample(x, z, 0) ?? 0) >= 0.5;
+  for (const [lod, step] of [1, 2, 4].entries()) {
+    const cols = Math.floor((hm.cols - 1) / step) + 1;
+    const rows = Math.floor((hm.rows - 1) / step) + 1;
+    if (cols < 2 || rows < 2) break;
+    const pos = new Float32Array(cols * rows * 3);
+    const uv = new Float32Array(cols * rows * 2);
+    for (let r = 0; r < rows; r++)
+      for (let c = 0; c < cols; c++) {
+        const k = r * cols + c;
+        const x = hm.xOf(Math.min(hm.cols - 1, c * step));
+        const z = hm.zOf(Math.min(hm.rows - 1, r * step));
+        pos.set([x, hm.sample(x, z), z], k * 3);
+        uv.set([(x + hm.sizeX / 2) / hm.sizeX, (z + hm.sizeZ / 2) / hm.sizeZ], k * 2);
+      }
+    const index: number[] = [];
+    for (let r = 0; r < rows - 1; r++)
+      for (let c = 0; c < cols - 1; c++) {
+        const a = r * cols + c;
+        if (d.holes && hole(pos[a * 3] + (hm.cellX * step) / 2, pos[a * 3 + 2] + (hm.cellZ * step) / 2)) continue;
+        // 朝上：從上面看是逆時針
+        index.push(a, a + cols, a + 1, a + 1, a + cols, a + cols + 1);
+      }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    g.setIndex(index);
+    g.computeVertexNormals();
+    const mesh = new THREE.Mesh(g, material);
+    mesh.name = `${base}_LOD${lod}`;
+    mesh.visible = lod === 0;
+    scene.add(mesh);
+  }
+  const out = await new GLTFExporter().parseAsync(scene, { binary: true, onlyVisible: false });
+  download(`${base}.glb`, new Uint8Array(out as ArrayBuffer), 'model/gltf-binary');
+  for (const m of scene.children as THREE.Mesh[]) m.geometry.dispose();
+  material.dispose();
+  tex.dispose();
+  await showAlert(
+    `匯出了 ${base}.glb：${scene.children.length} 個 LOD（${scene.children.map((m) => m.name).join('、')}；LOD0 最細），貼圖是貼圖層的顏色依權重混合（${size}×${size}）。`,
+  );
+}
+
+$<HTMLSelectElement>('exportSel').onchange = (e) => {
+  const sel = e.target as HTMLSelectElement;
+  const kind = sel.value;
+  sel.value = '';
+  void exportAs(kind);
+};
+
+// ───────── 面板收合 ─────────
+
+/** 右邊的面板：點標題收起來、展開（記住）；Alt＋點一下只展開這一個 */
+function setupCollapsible(): void {
+  const secs = [...document.querySelectorAll<HTMLElement>('.side > .sec')];
+  const titleOf = (sec: HTMLElement) => sec.querySelector('.panel-title')?.textContent?.trim() ?? '';
+  const apply = () => {
+    const closed = new Set(prefs.get('collapsed'));
+    for (const sec of secs) {
+      const h = sec.querySelector<HTMLElement>('.panel-title');
+      const c = closed.has(titleOf(sec));
+      sec.classList.toggle('collapsed', c);
+      h?.setAttribute('aria-expanded', String(!c));
+    }
+  };
+  for (const sec of secs) {
+    const h = sec.querySelector<HTMLElement>('.panel-title');
+    if (!h) continue;
+    h.tabIndex = 0;
+    h.setAttribute('role', 'button');
+    h.title = '點一下收起來／展開（Alt＋點一下：只展開這一個）';
+    const toggle = (only: boolean) => {
+      const name = titleOf(sec);
+      const closed = new Set(prefs.get('collapsed'));
+      if (only) {
+        for (const other of secs) closed.add(titleOf(other));
+        closed.delete(name);
+      } else if (closed.has(name)) closed.delete(name);
+      else closed.add(name);
+      prefs.set('collapsed', [...closed]);
+      apply();
+    };
+    h.addEventListener('click', (e) => toggle(e.altKey));
+    h.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      e.stopPropagation();
+      toggle(e.altKey);
+    });
+  }
+  apply();
+}
+
+setupCollapsible();
+
 // ───────── 開始 ─────────
 
 void (async () => {
   [textures, models] = await Promise.all([listTextures().catch(() => []), listModels().catch(() => [])]);
   library.setModels(models);
   renderPlayModels();
+  renderProps();
+  renderLighting();
   if (prefs.get('playModel') && models.includes(prefs.get('playModel'))) void usePlayModel(prefs.get('playModel'));
   const names = await refreshFileList();
   const want = new URLSearchParams(location.search).get('file');

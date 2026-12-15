@@ -1,5 +1,6 @@
 /**
- * 地形筆刷：改高度（升高、降低、平滑、整平、雜訊、梯田、蓋章、侵蝕；坡道 applyRamp）與畫通道圖（貼圖混合、植被密度）。
+ * 地形筆刷：改高度（升高、降低、平滑、整平、雜訊、梯田、蓋章、侵蝕、斜面整平、推移、收縮；坡道 applyRamp）
+ * 與畫通道圖（貼圖混合、植被密度）。
  * 筆刷可以是圓形或形狀圖（stamp，可旋轉），再乘上遮罩（mask：只畫在某個坡度、高度、貼圖層上；見 brushShapes.ts）。
  * 整塊地形的侵蝕：hydraulicErosion（水力：溝壑與堆積）、thermalErosion（熱：太陡的地方土石滑下）。
  * 編輯器每幀呼叫一次（滑鼠按著時），回傳改到的範圍（網格、貼圖只更新那裡）；遊戲也可以用（例如爆炸挖坑）。
@@ -36,8 +37,54 @@ export interface BrushStamp {
   data: Float32Array;
 }
 
-/** 高度筆刷的種類（terrace：梯田、stamp：蓋章（一次印上形狀圖）、erode：水力侵蝕） */
-export type HeightTool = 'raise' | 'lower' | 'smooth' | 'flatten' | 'noise' | 'terrace' | 'stamp' | 'erode';
+/**
+ * 高度筆刷的種類（terrace：梯田、stamp：蓋章（一次印上形狀圖）、erode：水力侵蝕、
+ * plane：斜面整平（整平到 options.plane 的斜面）、smudge：推移（地形跟著游標移動的方向推過去）、
+ * pinch：收縮（往筆刷中心收，山脊、稜線變尖））
+ */
+export type HeightTool =
+  | 'raise'
+  | 'lower'
+  | 'smooth'
+  | 'flatten'
+  | 'noise'
+  | 'terrace'
+  | 'stamp'
+  | 'erode'
+  | 'plane'
+  | 'smudge'
+  | 'pinch';
+
+/** 斜面：通過 (x0, y0, z0) 與 (x1, y1, z1)，和這兩點的連線垂直的方向是水平的 */
+export interface BrushPlane {
+  /** 第一點的 x（地形座標，公尺） */
+  x0: number;
+  /** 第一點的 z */
+  z0: number;
+  /** 第一點的高度 */
+  y0: number;
+  /** 第二點的 x */
+  x1: number;
+  /** 第二點的 z */
+  z1: number;
+  /** 第二點的高度 */
+  y1: number;
+}
+
+/**
+ * 斜面在 (x, z) 的高度（兩點的連線外面照樣延伸）
+ * @param p 斜面
+ * @param x 地形座標的 x
+ * @param z 地形座標的 z
+ */
+export function planeHeight(p: BrushPlane, x: number, z: number): number {
+  const dx = p.x1 - p.x0;
+  const dz = p.z1 - p.z0;
+  const len2 = dx * dx + dz * dz;
+  if (len2 < 1e-9) return p.y0;
+  const t = ((x - p.x0) * dx + (z - p.z0) * dz) / len2;
+  return p.y0 + (p.y1 - p.y0) * t;
+}
 
 /** 高度筆刷的額外設定 */
 export interface HeightToolOptions {
@@ -53,6 +100,12 @@ export interface HeightToolOptions {
   sharpness?: number;
   /** stamp：印上去的高度（公尺；負數往下挖）。從 target 開始算，已經比較高（挖的時候比較低）的地方不變 */
   amount?: number;
+  /** plane：整平到的斜面 */
+  plane?: BrushPlane | null;
+  /** smudge：這一下游標移動了多少（地形座標，公尺）；地形往這個方向推 */
+  dx?: number;
+  /** smudge：這一下游標移動了多少（z） */
+  dz?: number;
 }
 
 /**
@@ -168,8 +221,26 @@ export function applyHeightBrush(
     return hydraulicErosion(hm, { droplets: drops, seed: options.seed ?? Math.floor(Math.random() * 1e9), brush: b });
   }
   const { cols, data } = hm;
-  // 平滑要用改之前的值
-  const before = tool === 'smooth' ? data.slice() : data;
+  // 平滑、推移、收縮要用改之前的值
+  const before = tool === 'smooth' || tool === 'smudge' || tool === 'pinch' ? data.slice() : data;
+  // 改之前的高度在 (x, z)（雙線性內插）
+  const sampleBefore = (x: number, z: number) => {
+    const fc = Math.max(0, Math.min(cols - 1, hm.colOf(x)));
+    const fr = Math.max(0, Math.min(hm.rows - 1, hm.rowOf(z)));
+    const c0 = Math.min(cols - 2, Math.floor(fc));
+    const r0 = Math.min(hm.rows - 2, Math.floor(fr));
+    const u = fc - c0;
+    const v = fr - r0;
+    const i = r0 * cols + c0;
+    const top = before[i] * (1 - u) + before[i + 1] * u;
+    const bottom = before[i + cols] * (1 - u) + before[i + cols + 1] * u;
+    return top * (1 - v) + bottom * v;
+  };
+  const plane = options.plane ?? null;
+  const mdx = options.dx ?? 0;
+  const mdz = options.dz ?? 0;
+  if (tool === 'smudge' && Math.hypot(mdx, mdz) < 1e-6) return null;
+  if (tool === 'plane' && !plane) return null;
   const step = Math.max(0.01, options.step ?? 2);
   const sharp = Math.max(0, Math.min(1, options.sharpness ?? 0.8));
   const amount = options.amount ?? 0;
@@ -217,6 +288,21 @@ export function applyHeightBrush(
         case 'terrace':
           data[i] += (terrace(data[i], step, sharp) - data[i]) * Math.min(1, k * w * 4);
           break;
+        case 'plane':
+          data[i] += (planeHeight(plane!, x, z) - data[i]) * Math.min(1, k * w * 4);
+          break;
+        case 'smudge': {
+          // 推移：這一點換成游標移動前在它後面的那一點的高度（筆刷中心推得最多）
+          const f = Math.min(1, Math.max(0, b.strength)) * w;
+          data[i] += (sampleBefore(x - mdx * f, z - mdz * f) - data[i]) * f;
+          break;
+        }
+        case 'pinch': {
+          // 收縮：從離中心比較遠的地方取高度（地形往中心收，稜線變尖）
+          const f = Math.min(0.5, k) * w;
+          data[i] = sampleBefore(x + (x - b.x) * f, z + (z - b.z) * f);
+          break;
+        }
         case 'stamp': {
           // 一次印上去（不看 dt）：比現在高（挖的時候比現在低）才改
           const want = target + amount * w;

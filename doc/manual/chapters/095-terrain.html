@@ -103,6 +103,7 @@ engine.start();
 
 <h2>路、河、洞</h2>
 <p>地形檔案的 <code>paths</code> 是路與河的曲線（地形編輯器的「路與河」）：<code>applyPath</code> 把它畫進高度與貼圖（路壓平、河挖出往下游的河道，清掉上面的植被），河的流動水面由 TerrainPlugin 自動建立（<code>createRiverMesh</code>）。</p>
+<p>路的選項：<code>mesh: true</code> 加上路面的網格與路緣（<code>curb</code> 公尺、<code>roadColor</code>）；<code>bridge: true</code> 是橋（不改地面，橋面從起點的地面直直拉到終點，有欄杆與橋墩）；<code>tunnel</code>（<code>'start'</code>、<code>'end'</code>、<code>'both'</code>）在端點放隧道口。這些網格由 TerrainPlugin 建立（<code>createRoadObject</code>），有物理時橋與隧道口有碰撞體。河很陡的地方水面自動畫成瀑布（白色、流得快；<code>waterfall: false</code> 關掉）。</p>
 <p><code>holes: true</code> 時有 <code>名稱.holes.png</code>：洞的地方不畫地面、<code>heightAt</code> 是 NaN、點選穿過去；有物理時碰撞體改成三角形網格，洞的地方沒有碰撞，東西會掉下去（洞穴入口接上自己的模型）。洞的邊照每個三角形切（斜的邊不是鋸齒），邊緣顏色漸暗。程式裡改了 <code>data.holes</code> 之後呼叫 <code>controller.refreshHoles(地形)</code>。</p>
 
 <h2>很大的地圖</h2>
@@ -113,6 +114,9 @@ engine.start();
 
 <h2>水面</h2>
 <p>地形檔案加上 <code>water</code>（地形編輯器的「水面」）：水位以下的地方有水（湖、海）。顏色依水深（水位減地面的高度）從淺水（<code>color</code>）漸變到深水（<code>deepColor</code>，超過 <code>depth</code> 公尺），越深越不透明（<code>opacity</code>），岸邊有一圈白色的浪，表面有隨時間移動的波紋（<code>waves</code> 0～1）。水深直接從地形的高度算，用筆刷改了地面水深跟著變。<code>swell</code>（公尺）讓水面真的起伏（海浪，淺水的地方變小）；<code>reflection</code>、<code>sky</code> 斜著看時反射天空的顏色；攝影機在水面下時畫面有水的顏色與霧氣（<code>underwater: false</code> 關掉）。點選（<code>render.pick</code>）穿過水面打到地面；水面在 <code>controller.viewOf(地形).water</code>。尋路時不想走進水裡：<code>grid.bakeFromHeights(…, { minHeight: 水位 })</code>。</p>
+<p><code>lakes</code> 是另外的水面（山上的湖、池塘）：每一個有名稱、範圍 <code>rect</code>（<code>[x0, z0, x1, z1]</code>）、水位 <code>level</code>，顏色等沒寫的設定和 <code>water</code> 一樣。某一點的水位（湖與水面裡最高的）用 <code>waterLevelAt(file, x, z)</code>。</p>
+<h2>物件（建築、道具）</h2>
+<p>地形檔案的 <code>props</code> 是擺在地形上的模型（地形編輯器的「物件」模式）：<code>{ model, x, z, y?, rot?, scale?, collider? }</code>。TerrainPlugin 載入模型（AssetPlugin），貼著地面放（<code>y</code> 是離地高度），有物理時加上三角網格的碰撞體（<code>collider: false</code> 不要）。物件都在 <code>controller.viewOf(地形).props</code>。程式整平地基：<code>propFootprint</code>（模型外框 → 底下的長方形）、<code>footprintHeight</code>、<code>flattenFootprint</code>，之後 <code>controller.refresh</code>。</p>
 
 <h2>檔案</h2>
 <ul>
