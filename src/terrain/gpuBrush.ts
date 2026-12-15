@@ -32,8 +32,28 @@ export interface GpuBrushRenderer {
 }
 
 /** GPU 上算得了的筆刷 */
-export const GPU_HEIGHT_TOOLS: readonly HeightTool[] = ['raise', 'lower', 'smooth', 'flatten'];
-const TOOL_ID: Record<string, number> = { raise: 0, lower: 1, smooth: 2, flatten: 3 };
+export const GPU_HEIGHT_TOOLS: readonly HeightTool[] = [
+  'raise',
+  'lower',
+  'smooth',
+  'flatten',
+  'terrace',
+  'plane',
+  'smudge',
+  'pinch',
+  'noise',
+];
+const TOOL_ID: Record<string, number> = {
+  raise: 0,
+  lower: 1,
+  smooth: 2,
+  flatten: 3,
+  terrace: 4,
+  plane: 5,
+  smudge: 6,
+  pinch: 7,
+  noise: 8,
+};
 
 const _region = new THREE.Box2();
 const _pos = new THREE.Vector2();
@@ -68,6 +88,22 @@ export class GpuHeightBrush {
     cosA: tsl.uniform(1),
     sinA: tsl.uniform(0),
     useMask: tsl.uniform(0, 'int'),
+    clip0: tsl.uniform(new THREE.Vector3(0, 0, 0)),
+    clip1: tsl.uniform(new THREE.Vector3(0, 0, 0)),
+    /** 梯田：每階的高度、邊的陡度 */
+    step: tsl.uniform(2),
+    sharp: tsl.uniform(0.8),
+    /** 斜面：第一點 (x0, z0, y0)、第二點 − 第一點 (dx, dz, dy) */
+    plane0: tsl.uniform(new THREE.Vector3(0, 0, 0)),
+    plane1: tsl.uniform(new THREE.Vector3(0, 0, 0)),
+    /** 強度（推移） */
+    strength: tsl.uniform(0),
+    /** 推移：游標移動的距離 */
+    mdx: tsl.uniform(0),
+    mdz: tsl.uniform(0),
+    /** 雜訊：大小（公尺）、種子 */
+    noiseScale: tsl.uniform(10),
+    seed: tsl.uniform(0),
   };
   /** 形狀圖（換形狀時換 value） */
   private readonly stampTex = new THREE.DataTexture(new Float32Array(4), 2, 2, THREE.RedFormat, THREE.FloatType);
@@ -167,8 +203,97 @@ export class GpuHeightBrush {
       const inside = su.abs().lessThan(1).and(sv.abs().lessThan(1));
       const shaped = select(inside, top.mul(float(1).sub(ty)).add(bottom.mul(ty)), float(0));
       const masked = select(u.useMask.equal(1), clamp(this.maskNode.load(ivec2(c, r)).r, 0, 1), float(1));
-      const w = select(u.useStamp.equal(1), shaped, round).mul(masked);
+      // 對稱繪製：只畫在半平面裡（z 分量是開關；和 brushClipAt 一樣，線上一半）
+      const half = (cl: unknown) => {
+        const v = cl as ReturnType<typeof tsl.vec3>;
+        const sd = x.mul(v.x).add(z.mul(v.y));
+        const k = select(sd.greaterThan(1e-6), float(1), select(sd.lessThan(-1e-6), float(0), float(0.5)));
+        return select(v.z.greaterThan(0.5), k, float(1));
+      };
+      const w = select(u.useStamp.equal(1), shaped, round).mul(masked).mul(half(u.clip0)).mul(half(u.clip1));
       const h = at(c, r);
+      // 改之前的高度在 (px, pz)（雙線性內插；推移、收縮用）
+      const before = (px: ReturnType<typeof float>, pz: ReturnType<typeof float>) => {
+        const fc = clamp(px.add(hm.sizeX / 2).div(hm.cellX), 0, cols - 1);
+        const fr = clamp(pz.add(hm.sizeZ / 2).div(hm.cellZ), 0, rows - 1);
+        const ic = min(int(fc.floor()), int(cols - 2));
+        const ir = min(int(fr.floor()), int(rows - 2));
+        const fu = fc.sub(float(ic));
+        const fv = fr.sub(float(ir));
+        const t0 = at(ic, ir)
+          .mul(float(1).sub(fu))
+          .add(at(ic.add(1), ir).mul(fu));
+        const t1 = at(ic, ir.add(1))
+          .mul(float(1).sub(fu))
+          .add(at(ic.add(1), ir.add(1)).mul(fu));
+        return t0.mul(float(1).sub(fv)).add(t1.mul(fv));
+      };
+      // 梯田（和 terrace 一樣）
+      const base = h.div(u.step).floor().mul(u.step);
+      const tt = h.sub(base).div(u.step);
+      const edge = max(float(1).sub(u.sharp), float(1e-3));
+      const uu = max(float(0), tt.sub(float(1).sub(edge)).div(edge));
+      const terraced = base.add(
+        u.step
+          .mul(uu)
+          .mul(uu)
+          .mul(float(3).sub(uu.mul(2))),
+      );
+      // 斜面（和 planeHeight 一樣）
+      const p0 = u.plane0 as unknown as ReturnType<typeof tsl.vec3>;
+      const p1 = u.plane1 as unknown as ReturnType<typeof tsl.vec3>;
+      const len2 = max(p1.x.mul(p1.x).add(p1.y.mul(p1.y)), float(1e-9));
+      const pt = x.sub(p0.x).mul(p1.x).add(z.sub(p0.y).mul(p1.y)).div(len2);
+      const planeH = p0.z.add(p1.z.mul(pt));
+      // 推移：換成游標移動前在它後面的那一點的高度
+      const fs = clamp(u.strength, 0, 1).mul(w);
+      const smudged = h.add(
+        before(x.sub(u.mdx.mul(fs)), z.sub(u.mdz.mul(fs)))
+          .sub(h)
+          .mul(fs),
+      );
+      // 收縮：從離中心比較遠的地方取高度
+      const fp = min(float(0.5), u.k).mul(w);
+      const pinched = before(x.add(x.sub(u.bx).mul(fp)), z.add(z.sub(u.bz).mul(fp)));
+      // 雜訊：數值雜訊疊 4 層（大約 -1～1）
+      const vhash = (ix: ReturnType<typeof float>, iz: ReturnType<typeof float>) =>
+        tsl
+          .sin(ix.mul(127.1).add(iz.mul(311.7)).add(u.seed.mul(74.7)))
+          .mul(43758.5453)
+          .fract()
+          .mul(2)
+          .sub(1);
+      const vnoise = (nx: ReturnType<typeof float>, nz: ReturnType<typeof float>) => {
+        const ix = nx.floor();
+        const iz = nz.floor();
+        const fx = nx.sub(ix);
+        const fz = nz.sub(iz);
+        const sx = fx.mul(fx).mul(float(3).sub(fx.mul(2)));
+        const sz = fz.mul(fz).mul(float(3).sub(fz.mul(2)));
+        const n00 = vhash(ix, iz);
+        const n10 = vhash(ix.add(1), iz);
+        const n01 = vhash(ix, iz.add(1));
+        const n11 = vhash(ix.add(1), iz.add(1));
+        return n00
+          .add(n10.sub(n00).mul(sx))
+          .add(n01.sub(n00).mul(sz))
+          .add(n00.sub(n10).sub(n01).add(n11).mul(sx).mul(sz));
+      };
+      let fbm = float(0);
+      let norm = 0;
+      for (let o = 0, amp = 0.5, freq = 1; o < 4; o++, amp *= 0.5, freq *= 2) {
+        fbm = fbm.add(
+          vnoise(
+            x
+              .div(u.noiseScale)
+              .mul(freq)
+              .add(o * 17.3),
+            z.div(u.noiseScale).mul(freq),
+          ).mul(amp),
+        );
+        norm += amp;
+      }
+      const noised = h.add(fbm.div(norm).mul(u.amount).mul(w));
       let avg = float(0);
       for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) avg = avg.add(at(c.add(dc), r.add(dr)));
       avg = avg.div(9);
@@ -177,10 +302,31 @@ export class GpuHeightBrush {
       const lowered = h.sub(u.amount.mul(w));
       const smoothed = h.add(avg.sub(h).mul(ease));
       const flattened = h.add(u.target.sub(h).mul(ease));
+      const toward = (target: ReturnType<typeof float>) => h.add(target.sub(h).mul(ease));
       const next = select(
         u.tool.equal(0),
         raised,
-        select(u.tool.equal(1), lowered, select(u.tool.equal(2), smoothed, flattened)),
+        select(
+          u.tool.equal(1),
+          lowered,
+          select(
+            u.tool.equal(2),
+            smoothed,
+            select(
+              u.tool.equal(3),
+              flattened,
+              select(
+                u.tool.equal(4),
+                toward(terraced),
+                select(
+                  u.tool.equal(5),
+                  toward(planeH),
+                  select(u.tool.equal(6), smudged, select(u.tool.equal(7), pinched, noised)),
+                ),
+              ),
+            ),
+          ),
+        ),
       );
       textureStore(this.b, uvec2(c, r), vec4(next, 0, 0, 1));
     })().compute(1) as unknown as { count: number | null };
@@ -204,6 +350,9 @@ export class GpuHeightBrush {
    * @returns 改到的格點範圍；在地形外面時 null
    */
   apply(tool: HeightTool, b: TerrainBrush, dt: number, options: HeightToolOptions = {}): GridRect | null {
+    // 推移：游標沒動時不改；斜面整平：沒有斜面時不改（和 applyHeightBrush 一樣）
+    if (tool === 'smudge' && Math.hypot(options.dx ?? 0, options.dz ?? 0) < 1e-6) return null;
+    if (tool === 'plane' && !options.plane) return null;
     const first = !this.active;
     if (!this.active) this.begin();
     const hm = this.hm;
@@ -226,11 +375,26 @@ export class GpuHeightBrush {
     u.bz.value = b.z;
     u.radius.value = b.radius;
     u.inner.value = b.radius * (1 - Math.max(0, Math.min(1, b.falloff)));
+    const clip = b.clip ?? [];
+    u.clip0.value.set(clip[0]?.[0] ?? 0, clip[0]?.[1] ?? 0, clip[0] ? 1 : 0);
+    u.clip1.value.set(clip[1]?.[0] ?? 0, clip[1]?.[1] ?? 0, clip[1] ? 1 : 0);
     u.cosA.value = Math.cos(b.angle ?? 0);
     u.sinA.value = Math.sin(b.angle ?? 0);
     u.amount.value = b.strength * dt;
     u.k.value = Math.min(1, b.strength * dt);
     u.target.value = options.target ?? hm.sample(b.x, b.z);
+    u.step.value = Math.max(0.01, options.step ?? 2);
+    u.sharp.value = Math.max(0, Math.min(1, options.sharpness ?? 0.8));
+    const pl = options.plane;
+    if (pl) {
+      u.plane0.value.set(pl.x0, pl.z0, pl.y0);
+      u.plane1.value.set(pl.x1 - pl.x0, pl.z1 - pl.z0, pl.y1 - pl.y0);
+    }
+    u.strength.value = b.strength;
+    u.mdx.value = options.dx ?? 0;
+    u.mdz.value = options.dz ?? 0;
+    u.noiseScale.value = Math.max(0.01, options.noiseScale ?? b.radius);
+    u.seed.value = ((options.seed ?? 0) % 1000) + 0.5;
     this.node.count = (c1 - c0 + 1) * (r1 - r0 + 1);
     this.renderer.compute(this.node);
     // 改好的那一塊放回 A（下一下、畫面都讀 A）

@@ -15,7 +15,7 @@ import { terrainMeshArrays, type TerrainMeshArrays } from './meshArrays';
 import { decodePng } from './png';
 import { type SurfacePixelsKind, surfacePixels } from './surfaces';
 import { channelMapFromPng, heightmapFromPng } from './terrainData';
-import type { TerrainFile, TerrainFoliageDef, TerrainPathDef } from './terrainFile';
+import type { TerrainFile, TerrainFoliageDef, TerrainPathDef, TerrainPropDef } from './terrainFile';
 
 /** 高度圖（可以傳送的樣子） */
 export interface HeightsMsg {
@@ -62,6 +62,7 @@ export type TerrainRequest =
       splat?: ChannelsMsg | null;
       splat2?: ChannelsMsg | null;
       paths?: TerrainPathDef[] | null;
+      props?: TerrainPropDef[] | null;
       foliage?: TerrainFoliageDef[] | null;
     }
   | { type: 'surface'; id: number; kind: SurfacePixelsKind; seed: number; size: number };
@@ -176,6 +177,7 @@ scope.addEventListener('message', async (e) => {
         splat: map(msg.splat ?? null),
         splat2: map(msg.splat2 ?? null),
         paths: msg.paths ?? null,
+        props: msg.props ?? null,
         foliage: msg.foliage ?? null,
         density,
         density2,

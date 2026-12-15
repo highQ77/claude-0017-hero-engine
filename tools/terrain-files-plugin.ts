@@ -12,6 +12,8 @@
  *   PUT    /__terrain/tiles/<名稱>           區塊清單（<名稱>.tiles.json，格式見 src/terrain/tiles.ts）
  *   PUT    /__terrain/layers/<名稱>          編輯器的高度圖層：{ data: base64 }（<名稱>.layers.bin；遊戲不用）
  *   DELETE /__terrain/layers/<名稱>
+ *   PUT    /__terrain/nav/<名稱>             NPC 的導航網格（<名稱>.nav.json，格式見 src/ai/navGridFile.ts）
+ *   DELETE /__terrain/nav/<名稱>
  *   讀取用一般的網址（/terrain/<名稱>.terrain.json、.height.png…），和遊戲一樣
  *
  * 檔案改了（存檔或手動修改）會送出 Vite 的自訂事件 hero:file-changed { path: 'terrain/island.terrain.json' }，
@@ -21,6 +23,7 @@ import { promises as fs } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import type { Plugin } from 'vite';
 import { parseTerrainFile, stringifyTerrainFile } from '../src/terrain/terrainFile';
+import { parseNavGridFile } from '../src/ai/navGridFile';
 import { parseTerrainTiles, stringifyTerrainTiles } from '../src/terrain/tilesFile';
 import { httpError, listFiles, readBody, sendError, sendJson } from './dev-http';
 
@@ -63,9 +66,10 @@ export function terrainFilesPlugin(): Plugin {
           const path = new URL(req.url ?? '/', 'http://x').pathname;
           if (req.method === 'GET' && path === '/files') return sendJson(res, 200, await list());
           if (req.method === 'GET' && path === '/tiles') return sendJson(res, 200, await listFiles(dir, TILES));
-          const tm = /^\/(tiles|layers)\/([A-Za-z0-9_-]+)$/.exec(path);
+          const tm = /^\/(tiles|layers|nav)\/([A-Za-z0-9_-]+)$/.exec(path);
           if (tm) {
-            const target = join(dir, `${tm[2]}.${tm[1] === 'tiles' ? 'tiles.json' : 'layers.bin'}`);
+            const ext = tm[1] === 'tiles' ? 'tiles.json' : tm[1] === 'nav' ? 'nav.json' : 'layers.bin';
+            const target = join(dir, `${tm[2]}.${ext}`);
             if (req.method === 'DELETE') {
               await fs.rm(target, { force: true });
               return sendJson(res, 200, { ok: true });
@@ -81,6 +85,13 @@ export function terrainFilesPlugin(): Plugin {
                 throw httpError(400, `不是正確的區塊清單：${(error as Error).message}`);
               }
               await fs.writeFile(target, text, 'utf8');
+            } else if (tm[1] === 'nav') {
+              try {
+                parseNavGridFile(raw);
+              } catch (error) {
+                throw httpError(400, `不是正確的導航網格：${(error as Error).message}`);
+              }
+              await fs.writeFile(target, raw, 'utf8');
             } else {
               const body = JSON.parse(raw) as { data?: unknown };
               if (typeof body.data !== 'string') throw httpError(400, 'data 要是 base64');

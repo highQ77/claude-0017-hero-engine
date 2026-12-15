@@ -126,5 +126,14 @@
       "shape": "rock",
       "collider": true
     }
-  ]
+  ],
+  "water": {
+    "level": 0,
+    "color": "#3fa7b8",
+    "deepColor": "#2f6f96",
+    "depth": 6,
+    "opacity": 0.82,
+    "waves": 0.5,
+    "reflection": 0
+  }
 }

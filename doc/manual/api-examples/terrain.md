@@ -1175,3 +1175,239 @@ spawn.defaultLights(world);
 spawn.camera(world, { position: [20, 15, 25], target: [0, 5, 0] });
 engine.start();
 ```
+
+## brushClipAt
+對稱繪製用的「半平面」：`clip` 是幾條線（`[nx, nz]`，經過原點），點在線的正面時是 1、背面是 0、剛好在線上是 0.5。筆刷的 `clip` 設了它，筆刷只畫在正面（對稱軸附近不會畫兩次）。
+
+```ts
+const clip: [number, number][] = [[1, 0]]; // 只畫 x ≥ 0 這一半
+console.log(brushClipAt(clip, 3, 0), brushClipAt(clip, -3, 0), brushClipAt(clip, 0, 5)); // 1 0 0.5
+```
+
+## TerrainLakeMask
+照地形填滿的湖的形狀：範圍 `rect` 切成 `size` 格（欄、列），`bits` 是一格一位元的 base64（逐列排）。地形編輯器「水面」的「＋ 點一下填滿」產生。
+
+```ts
+const mask: TerrainLakeMask = encodeLakeMask(2, 2, (c, r) => c === r);
+const lake: TerrainLakeDef = { name: '斜的湖', rect: [-10, -10, 10, 10], level: 3, mask };
+console.log(lakeContains(lake, -5, -5), lakeContains(lake, 5, -5)); // true false
+```
+
+## encodeLakeMask
+做湖的形狀：範圍切成 cols × rows 格，`has(c, r)` 說那一格有沒有水（存成一格一位元的 base64，逐列排）。
+
+```ts
+const mask = encodeLakeMask(4, 2, (c) => c < 2);
+console.log(mask.size, mask.bits);
+```
+
+## lakeMaskCell
+湖的形狀的第 (c, r) 格有沒有水（沒有 mask 時整個範圍都是）。
+
+```ts
+const lake = { mask: encodeLakeMask(3, 1, (c) => c !== 1) };
+console.log(lakeMaskCell(lake, 0, 0), lakeMaskCell(lake, 1, 0)); // true false
+```
+
+## lakeContains
+點 (x, z) 在不在湖的範圍裡（有 mask 時照形狀）。
+
+```ts
+console.log(lakeContains({ rect: [0, 0, 10, 10] }, 5, 5), lakeContains({ rect: [0, 0, 10, 10] }, 15, 5)); // true false
+```
+
+## resampleLakeMask
+把湖的形狀換到另一個範圍（切區塊、合併時）：`inside(x, z)` 說那一點有沒有水，`cell` 是格子大小。
+
+```ts
+const lake: TerrainLakeDef = { name: '湖', rect: [-10, -10, 10, 10], level: 1 };
+const piece = resampleLakeMask([0, -10, 10, 10], [1, 1], (x, z) => lakeContains(lake, x, z) && x < 5);
+console.log(piece.rect, piece.mask.size);
+```
+
+## lakeCellSize
+湖的形狀的一格多大（公尺；沒有 mask 時 null）。
+
+```ts
+const lake = { rect: [0, 0, 20, 10] as [number, number, number, number], mask: encodeLakeMask(10, 5, () => true) };
+console.log(lakeCellSize(lake)); // [2, 2]
+```
+
+## floodLake
+從 (x, z) 往外找比水位低、連在一起的地方，做成湖的形狀（照地形填滿）。`blocked(c, r)` 可以擋住某些格子（例如洞）；一格水也沒有時 null。
+
+```ts
+const hm = new Heightmap(65, 65, 64, 64);
+for (let r = 0; r < 65; r++) for (let c = 0; c < 65; c++) hm.data[r * 65 + c] = Math.hypot(c - 20, r - 32) * 0.3;
+const lake = floodLake(hm, -12, 0, 3);
+console.log(lake?.rect, lake?.cells);
+```
+
+## refloodLake
+水位改了：從湖裡最低的地方重新填一次（沒有 mask 的湖只回傳原本的範圍）。
+
+```ts
+const hm = new Heightmap(65, 65, 64, 64);
+for (let r = 0; r < 65; r++) for (let c = 0; c < 65; c++) hm.data[r * 65 + c] = Math.hypot(c - 32, r - 32) * 0.3;
+const first = floodLake(hm, 0, 0, 2)!;
+const lake: TerrainLakeDef = { name: '池塘', rect: first.rect, mask: first.mask, level: 4 };
+console.log(refloodLake(hm, lake)?.rect); // 水位高了，範圍變大
+```
+
+## lakeQuads
+湖的形狀合成幾個長方形（畫水面用；沒有 mask 時就是範圍）。
+
+```ts
+const lake = { rect: [0, 0, 4, 4] as [number, number, number, number], mask: encodeLakeMask(2, 2, (c, r) => r === 0 || c === 0) };
+console.log(lakeQuads(lake));
+```
+
+## groundNormal
+地面在 (x, z) 的法線（物件 `tilt` 傾斜時用）。
+
+```ts
+const hm = new Heightmap(33, 33, 32, 32);
+for (let r = 0; r < 33; r++) for (let c = 0; c < 33; c++) hm.data[r * 33 + c] = c * 0.5;
+console.log(groundNormal(hm, 0, 0).toArray().map((v) => v.toFixed(2)));
+```
+
+## propsAlongPath
+沿著路排列物件（路燈、圍欄）：每隔 `spacing` 公尺一個，離路中心 `offset` 公尺，轉向跟著路。
+
+```ts
+const lamps = propsAlongPath([[-20, 0], [0, 10], [20, 0]], { model: 'models/lamp.glb', spacing: 8, offset: 4, side: 'both' });
+console.log(lamps.length, lamps[0]);
+```
+
+## distributeProps
+把幾個物件排成一直線、間距平均（頭尾兩個不動：離最遠的兩個）。
+
+```ts
+const list: TerrainPropDef[] = [
+  { model: 'a.glb', x: 0, z: 0 },
+  { model: 'a.glb', x: 7, z: 1 },
+  { model: 'a.glb', x: 3, z: -2 },
+  { model: 'a.glb', x: 20, z: 0 },
+];
+distributeProps(list);
+console.log(list.map((p) => [p.x, p.z]));
+```
+
+## TerrainDecalDef
+貼花：貼在地表上的圖（輪胎痕、裂縫、泥坑、燒焦、落葉，或專案的圖片），不佔一層貼圖；貼著地面，地面改了跟著變。
+
+```ts
+const file = parseTerrainFile({
+  format: 'hero-terrain', version: 1, size: [40, 40], height: [0, 5], layers: [{ name: '草', color: '#5f7f34' }],
+  decals: [
+    { kind: 'tracks', x: 0, z: 0, size: [2.5, 14], rot: 30 },
+    { kind: 'puddle', x: 6, z: 4, opacity: 0.8 },
+  ],
+});
+world.spawn(Transform, Terrain.with({ data: createTerrainData(file, 65) }));
+spawn.defaultLights(world);
+```
+
+## DecalKind
+內建的貼花種類：`tracks`（輪胎痕）、`crack`（裂縫）、`puddle`（泥坑）、`scorch`（燒焦）、`leaves`（落葉）。
+
+```ts
+const kind: DecalKind = 'scorch';
+console.log(DECALS[kind].label, DECALS[kind].size);
+```
+
+## DECAL_KINDS
+內建的貼花種類（順序和地形編輯器的選單一樣）。
+
+```ts
+console.log(DECAL_KINDS.map((k) => DECALS[k].label).join('、'));
+```
+
+## DECALS
+每種貼花的名稱、預設大小（寬、長，公尺）。
+
+```ts
+for (const k of DECAL_KINDS) console.log(k, DECALS[k].label, DECALS[k].size);
+```
+
+## drawDecal
+用程式畫一張內建的貼花（256×256 的畫布，透明的地方不畫；沒有 document 時 null）。
+
+```ts
+const canvas = drawDecal('crack');
+if (canvas) document.body.append(canvas);
+```
+
+## decalTexture
+貼花的貼圖：內建的種類（畫一次就共用）或 `image` 的網址。
+
+```ts
+const tex = decalTexture({ kind: 'leaves' });
+console.log(tex?.colorSpace);
+```
+
+## decalSize
+貼花的大小（沒寫時用種類的預設）。
+
+```ts
+console.log(decalSize({ kind: 'puddle' }), decalSize({ kind: 'puddle', size: [6, 3] }));
+```
+
+## decalGeometry
+貼著地面的網格（旋轉過的格子，比地面高一點點）；給了舊的網格且格數一樣時沿用。
+
+```ts
+const hm = new Heightmap(33, 33, 32, 32);
+for (let i = 0; i < hm.data.length; i++) hm.data[i] = Math.sin(i * 0.3) * 0.5;
+const g = decalGeometry({ kind: 'crack', x: 0, z: 0, rot: 45 }, hm);
+console.log(g.getAttribute('position').count);
+```
+
+## createDecalMesh
+一個貼花的網格（半透明、不寫深度、蓋在地面上；滑鼠點不到）。Terrain 依地形檔案的 decals 自動建立。
+
+```ts
+const hm = new Heightmap(33, 33, 32, 32);
+const mesh = createDecalMesh({ kind: 'scorch', x: 0, z: 0 }, hm);
+world.spawn(Transform, SceneObject.with({ object: mesh }));
+```
+
+## TerrainHoleRimDef
+洞的邊緣放一圈岩石：大小（倍數）、間距（公尺）、顏色。挖洞、補洞時跟著變。
+
+```ts
+const file = parseTerrainFile({
+  format: 'hero-terrain', version: 1, size: [40, 40], height: [0, 5], layers: [{ name: '草', color: '#5f7f34' }],
+  holes: true, holeRim: { size: 1.2, spacing: 2, color: '#6b665c' },
+});
+console.log(file.holeRim);
+```
+
+## HoleRimPoint
+洞口的一顆石頭：位置、大小、轉向（弧度）。
+
+```ts
+const p: HoleRimPoint = { x: 2, z: -1, scale: 0.9, rot: 1.2 };
+console.log(p);
+```
+
+## holeRimPoints
+洞口旁邊（不是洞、旁邊有洞的格子）的位置，每隔 `spacing` 公尺最多一顆。
+
+```ts
+const holes = new ChannelMap(33, 33, 32, 32);
+for (let r = 12; r < 20; r++) for (let c = 12; c < 20; c++) holes.data[(r * 33 + c) * 4] = 255;
+console.log(holeRimPoints(holes, 1.5).length);
+```
+
+## createHoleRim
+洞口的一圈石頭（InstancedMesh，程式產生的石頭）；Terrain 依地形檔案的 `holeRim` 自動建立。
+
+```ts
+const hm = new Heightmap(33, 33, 32, 32);
+const holes = new ChannelMap(33, 33, 32, 32);
+for (let r = 12; r < 20; r++) for (let c = 12; c < 20; c++) holes.data[(r * 33 + c) * 4] = 255;
+const rim = createHoleRim({ size: 1 }, holes, hm);
+if (rim) world.spawn(Transform, SceneObject.with({ object: rim }));
+spawn.defaultLights(world);
+```

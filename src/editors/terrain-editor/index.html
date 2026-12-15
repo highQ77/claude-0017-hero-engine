@@ -178,10 +178,13 @@
           <button data-mode="path" title="路與河：點出曲線，套用到地形（P）">路／河</button>
           <button data-mode="select" title="選取範圍：拖曳框出一塊，複製、搬移、旋轉、鏡像、存成印章（B）">選取</button>
           <button data-mode="props" title="物件：擺放建築、道具（專案的 .glb），整平地基（C）">物件</button>
+          <button data-mode="decal" title="貼花：輪胎痕、裂縫、泥坑、燒焦、落葉，直接貼在地表上（V）">貼花</button>
           <button data-mode="measure" title="量測：距離、高度差、坡度；尋路預覽（N）">量測</button>
         </div>
         <div class="seg" id="measureSeg" aria-label="量測" hidden>
           <label class="brush" title="放開時用 A* 找走得過去的路線（坡度上限和疊加的「能不能走」一樣；水深、洞、植被的碰撞體走不過去）"><input id="measurePath" type="checkbox" />尋路</label>
+          <button id="navBakeBtn" title="烘焙 NPC 的導航網格：和尋路一樣的規則（坡度、水深、洞、植被的碰撞體、物件），存成 public/terrain/<名稱>.nav.json；遊戲裡用 loadNavGrid 讀進來">烘焙導航網格</button>
+          <input id="navCell" type="number" min="0.25" step="0.25" style="width:52px" title="導航網格的格子大小（公尺）" />
         </div>
         <div class="seg" id="selectSeg" aria-label="選取範圍" hidden>
           <button id="selCopyBtn" title="複製選取的範圍（⌘/Ctrl+C）">複製</button>
@@ -194,6 +197,7 @@
           <label class="brush" title="複製、貼上高度"><input id="selHeights" type="checkbox" />高度</label>
           <label class="brush" title="複製、貼上貼圖"><input id="selSplat" type="checkbox" />貼圖</label>
           <label class="brush" title="複製、貼上植被密度"><input id="selFoliage" type="checkbox" />植被</label>
+          <label class="brush" title="物件、一棵一棵擺放的植被、整條在範圍裡的路與河也一起複製、搬移（跟著旋轉、鏡像）"><input id="selObjects" type="checkbox" />物件</label>
           <label class="brush" title="相對高度：貼上時對齊新位置四周的高度（不勾：原本的高度）"><input id="selRelative" type="checkbox" />相對</label>
         </div>
         <div class="seg" id="toolSeg" aria-label="高度筆刷">
@@ -247,6 +251,7 @@
               <option value="slope">坡度</option>
               <option value="contour">等高線</option>
               <option value="walkable">能不能走</option>
+              <option value="diff">和存檔比較</option>
             </select>
             <input id="overlayValue" type="number" step="1" min="0.1" title="" />
             <label title="畫出植被的碰撞體（設了「碰撞」的植被）"><input id="colliderOn" type="checkbox" />碰撞</label>
@@ -278,7 +283,7 @@
           <div class="row"><label>斜面</label><div class="pair"><span id="planeInfo" class="hint" style="margin:0"></span><button id="planeResetBtn" class="ghost" title="清掉斜面，重新拖曳設定">重設</button></div></div>
           <div class="row"><label>對稱</label><select id="symmetry" title="對稱繪製：高度、貼圖、植被、洞同時畫在鏡像的位置（對地形的中心線）"><option value="none">不對稱</option><option value="x">左右（x）</option><option value="z">前後（z）</option><option value="xz">四向</option></select></div>
           <div class="row"><label>數位板</label><div class="pair"><label class="hint" style="margin:0" title="筆壓控制強度"><input id="pressureStrength" type="checkbox" /> 壓感→強度</label><label class="hint" style="margin:0" title="筆壓控制大小"><input id="pressureSize" type="checkbox" /> 壓感→大小</label></div></div>
-          <p class="hint">形狀：點一下換筆刷形狀（「＋」匯入灰階圖，白色是最強）。WebGPU 時升高、降低、平滑、整平（含形狀與遮罩）在 GPU 上算，其他筆刷在 CPU 上算。「只畫在」對高度、貼圖、植被都有效，例如只在坡度 30° 以上畫岩石、草只長在草地上。</p>
+          <p class="hint">形狀：點一下換筆刷形狀（「＋」匯入灰階圖，白色是最強）。WebGPU 時升高、降低、平滑、整平、梯田、斜面整平、推移、收縮、雜訊（含形狀與遮罩）在 GPU 上算，侵蝕、蓋章、洞在 CPU 上算。「只畫在」對高度、貼圖、植被都有效，例如只在坡度 30° 以上畫岩石、草只長在草地上。</p>
           <input id="shapeFile" type="file" accept="image/*" hidden />
         </section>
         <section class="sec">
@@ -289,7 +294,7 @@
           <div class="btns">
             <button id="importBtn" title="匯入高度圖：16 位元灰階的 PNG，或 r16（.r16、.raw：沒有檔頭的 16 位元、正方形；World Machine、Gaea、Unity 等匯出的）">匯入高度圖</button>
             <input id="importFile" type="file" accept="image/png,.png,.r16,.raw,.hgt" hidden />
- <select id="exportSel" title="匯出：高度圖、貼圖混合、植被密度給別的軟體（Gaea、World Machine、Blender…）改，或網格（glb）"><option value="">匯出…</option><option value="height-png">高度圖（16 位元 PNG）</option><option value="height-r16">高度圖（r16）</option><option value="splat">貼圖混合（PNG）</option><option value="foliage">植被密度（PNG）</option><option value="holes">洞（PNG）</option><option value="glb">網格（glb，含 LOD）</option></select>
+ <select id="exportSel" title="匯出：高度圖、貼圖混合、植被密度給別的軟體（Gaea、World Machine、Blender…）改，或網格（glb）"><option value="">匯出…</option><option value="height-png">高度圖（16 位元 PNG）</option><option value="height-r16">高度圖（r16）</option><option value="splat">貼圖混合（PNG）</option><option value="foliage">植被密度（PNG）</option><option value="holes">洞（PNG）</option><option value="glb">網格（glb，含 LOD）</option><option value="map">俯視圖（PNG，2048）</option></select>
             <button id="splitBtn" title="很大的地圖：切成 N×N 塊各自存檔，加上區塊清單（<名稱>.tiles.json），遊戲用 TerrainStreamer 走到附近才載入">切成區塊</button>
           </div>
           <p class="hint">匯入也接受真實的地形：Terrarium 編碼的 PNG（彩色的高程圖磚）、SRTM 的 .hgt。</p>
@@ -299,6 +304,7 @@
             <div id="tileGrid" class="tile-grid"></div>
             <p class="hint">框起來的是載入中的區塊（3D 畫面的白線是區塊的邊），● 是改過還沒存的。點一下別的區塊把載入的範圍移過去（改過的留著）；存檔時只寫回改過的區塊。</p>
           </div>
+          <div class="row" style="margin-top:10px"><label>洞的邊緣</label><div class="pair"><label class="hint" style="margin:0;white-space:nowrap" title="洞口旁邊自動放一圈岩石（程式產生的石頭；挖洞、補洞時跟著變）"><input id="rimOn" type="checkbox" /> 放岩石</label><input id="rimSize" type="number" min="0.2" step="0.1" title="石頭的大小（倍數）" /><input id="rimColor" type="color" title="石頭的顏色" /></div></div>
           <div class="row" style="margin-top:10px"><label>產生起伏</label><div class="pair"><input id="noiseHeight" type="number" min="0" step="1" title="最高的起伏（公尺）" /><input id="noiseScale" type="number" min="1" step="1" title="一個山丘大約多寬（公尺）" /><input id="noiseSeed" type="number" min="0" step="1" title="種子" /></div></div>
           <div class="btns"><button id="noiseBtn" title="整塊地形換成雜訊產生的起伏（可以復原）">產生</button><button id="flatBtn" title="整塊地形變成平地（可以復原）">變平</button></div>
           <p class="hint">產生起伏：最高起伏、山丘大小（公尺）、種子。</p>
@@ -335,13 +341,29 @@
         <section class="sec">
           <h2 class="panel-title">物件</h2>
           <div class="row"><label>要放的模型</label><select id="propModelSel" title="物件模式（C）點一下放這個模型"></select></div>
+          <div class="row"><label>放的時候</label><div class="pair"><label class="hint" style="margin:0;white-space:nowrap" title="新放的物件清掉附近的植被（模型的大小再多 1 公尺；之後可以在下面改）"><input id="propClearOn" type="checkbox" /> 清掉附近的植被</label></div></div>
+          <div class="row"><label>貼齊格點</label><div class="pair"><input id="propSnap" type="number" min="0" step="0.5" title="放、拖曳時位置貼齊幾公尺一格（0：不貼齊）" /><span class="hint" style="margin:0">m</span></div></div>
           <div class="row"><label>數量</label><span id="propCount" class="hint" style="margin:0"></span></div>
           <div id="propDetail"></div>
           <div class="btns">
             <button id="propFlattenBtn" title="選取的物件底下整平成一塊地基（平均高度），四周平順地接回原本的地面；物件貼回地面（可以復原）">整平地基</button>
+            <button id="propLineBtn" title="選了 3 個以上：照順序平均排在最遠的兩個之間">排成一排</button>
+            <button id="propFaceBtn" title="選了 2 個以上：轉向都和第一個一樣">轉向一致</button>
             <button id="propDeleteBtn" class="danger" title="刪掉選取的物件（Delete）">刪除</button>
           </div>
+          <div class="row" style="margin-top:8px"><label>沿著路排列</label><select id="propAlongPath" title="沿著這條路（或河）放「要放的模型」"></select></div>
+          <div class="row"><label>間距、離中心</label><div class="pair"><input id="propAlongSpacing" type="number" min="0.5" step="0.5" title="每隔幾公尺放一個" /><input id="propAlongOffset" type="number" step="0.5" title="離路中心多遠（公尺）" /><select id="propAlongSide" title="放在哪一邊"><option value="both">兩邊</option><option value="left">左邊</option><option value="right">右邊</option></select></div></div>
+          <div class="btns"><button id="propAlongBtn" title="沿著選的路，每隔「間距」放一個「要放的模型」（路燈、圍欄），轉向跟著路的方向（可以復原）">沿著路排列</button></div>
+          <div class="row" style="margin-top:8px"><label>場景的物件</label><select id="sceneRefSel" title="顯示用到這塊地形的場景（3D 場景編輯器）裡的模型：半透明、唯讀（在 3D 場景編輯器移動）；地形上的物件在 3D 場景編輯器裡也看得到"></select></div>
           <p class="hint">「物件」模式（C）：點一下放選的模型，點在物件上選它、拖曳移動，⌘/Ctrl＋點一下加選、⌘/Ctrl＋拖曳框選；, . 旋轉、- = 大小。物件貼著地面（改了地面跟著移動），遊戲裡有碰撞體（三角網格）；試玩時站得上去。</p>
+        </section>
+        <section class="sec">
+          <h2 class="panel-title">貼花</h2>
+          <div class="row"><label>要貼的</label><select id="decalKindSel" title="貼花模式（V）點一下貼這個"></select></div>
+          <div class="row"><label>數量</label><span id="decalCount" class="hint" style="margin:0"></span></div>
+          <div id="decalDetail"></div>
+          <div class="btns"><button id="decalDeleteBtn" class="danger" title="刪掉選取的貼花（Delete）">刪除</button></div>
+          <p class="hint">「貼花」模式（V）：點一下貼上，點在貼花上選它、拖曳移動，⌘/Ctrl＋點一下加選、⌘/Ctrl＋拖曳框選；, . 旋轉、- = 大小。貼花貼著地面（改了地面跟著變），不佔一層貼圖；也可以用專案的圖片（透明的地方不畫）。</p>
         </section>
         <section class="sec">
           <h2 class="panel-title">路與河</h2>
@@ -369,7 +391,7 @@
           <p class="hint">水位以下的地方有水，顏色依水深從淺水漸變到深水，岸邊有一圈白色的浪；筆刷改了地面，水深跟著變。</p>
           <div class="row" style="margin-top:10px"><label>湖、池塘</label><span class="hint" style="margin:0">各自的範圍與水位（山上的湖、不同高度的池塘）</span></div>
           <div id="lakes"></div>
-          <div class="btns"><button id="addLakeBtn" title="新增一個湖：範圍是「選取」模式框的範圍（沒有時用攝影機看的地方附近 40 公尺），水位是範圍裡最低的地方往上 2 公尺">＋ 湖</button></div>
+          <div class="btns"><button id="addLakeBtn" title="新增一個湖：範圍是「選取」模式框的範圍（沒有時用攝影機看的地方附近 40 公尺），水位是範圍裡最低的地方往上 2 公尺">＋ 湖</button><button id="fillLakeBtn" title="在地形上點一下湖底：和那一點相連、比水位低的地方都變成湖（照地形的形狀，不是長方形）">＋ 點一下填滿</button></div>
         </section>
         <section class="sec">
           <h2 class="panel-title">自動上色</h2>

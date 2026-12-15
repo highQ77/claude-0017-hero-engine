@@ -928,3 +928,56 @@ const ctx = { entity: 'guard', component: 'PathFollower', warn: console.warn };
 console.log(pathFollowerCodec.read({ repathInterval: 0.3 }, ctx));
 console.log(pathFollowerCodec.write({ ...PathFollower.create(), waypointRadius: 0.6 }));
 ```
+
+## NAV_GRID_FORMAT
+導航網格檔案（`.nav.json`）的 `format` 欄位。
+
+```ts
+console.log(NAV_GRID_FORMAT); // hero-navgrid
+```
+
+## NavGridFileData
+`.nav.json` 的內容：和場景檔的 navGrid 一樣（`min`、`max`、`cellSize`、`walkable`），加上每格的成本 `cost`（base64，一格一個位元組，值 ÷ 16）。
+
+```ts
+const data: NavGridFileData = { format: NAV_GRID_FORMAT, version: 1, min: [0, 0], max: [4, 4], cellSize: 1, walkable: [5, 2, 9] };
+console.log(parseNavGridFile(data).isWalkable({ x: 1.5, z: 1.5 })); // false
+```
+
+## NavGridLoadOptions
+讀導航網格的設定：`offset`（地形的實體不在原點時，整張網格移過去）、`ground`（地面高度，路徑點的 y）。
+
+```ts
+const options: NavGridLoadOptions = { offset: { x: 100, z: 0 }, ground: () => 2 };
+const grid = parseNavGridFile({ format: 'hero-navgrid', version: 1, min: [0, 0], max: [4, 4] }, options);
+console.log(grid.min, grid.cellCenter(0, 0).y); // { x: 100, z: 0 } 2
+```
+
+## stringifyNavGridFile
+導航網格 → `.nav.json` 的文字（地形編輯器「量測」的「烘焙導航網格」存的就是這個）。
+
+```ts
+const grid = new NavGrid({ min: { x: 0, z: 0 }, max: { x: 8, z: 8 }, cellSize: 1 });
+grid.setArea(2, 2, 4, 4, false);
+grid.cost[0] = 2.5;
+console.log(stringifyNavGridFile(grid));
+```
+
+## parseNavGridFile
+`.nav.json` 的文字 → 導航網格（格式錯誤時拋出錯誤）。
+
+```ts
+const grid = new NavGrid({ min: { x: 0, z: 0 }, max: { x: 8, z: 8 }, cellSize: 1 });
+grid.setArea(2, 2, 4, 4, false);
+const back = parseNavGridFile(stringifyNavGridFile(grid));
+console.log(back.isWalkable({ x: 3, z: 3 }), back.isWalkable({ x: 6, z: 6 })); // false true
+```
+
+## loadNavGrid
+讀地形編輯器烘焙的導航網格，給 AI 外掛用（NPC 找路）。
+
+```ts
+const island = world.spawn(Transform, Terrain.with({ src: 'terrain/island.terrain.json' }));
+const grid = await loadNavGrid('terrain/island.nav.json', { ground: (x, z) => terrain.heightAt(world, island, x, z) });
+world.setResource(NavGridKey, grid);
+```

@@ -101,6 +101,8 @@ describe('GPU 筆刷', () => {
     expect(hm.data[0]).toBe(0);
     expect(calls.at(-1)).toBe('copy gpu→heights 29,29-45,36 @29,29');
     expect(display.value).toBe(heights);
-    expect(GpuHeightBrush.supports('noise')).toBe(false);
+    // 第四輪：雜訊、梯田、推移、收縮、斜面整平也在 GPU 上算；侵蝕、蓋章還是 CPU
+    expect(GpuHeightBrush.supports('noise')).toBe(true);
+    expect(GpuHeightBrush.supports('erode')).toBe(false);
   });
 });

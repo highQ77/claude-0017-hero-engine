@@ -27,6 +27,28 @@ export interface TerrainBrush {
   angle?: number;
   /** 遮罩：(x, z) 的強度倍率 0～1（例如只畫在某個坡度、高度、貼圖層上；見 brushMask） */
   mask?: ((x: number, z: number) => number) | null;
+  /**
+   * 只畫在這些半平面裡（每個是法線 [nx, nz]：nx·x + nz·z 大於 0 的那一邊，剛好在線上時一半；最多 2 個）。
+   * 對稱繪製用：原本的筆刷與鏡像的筆刷各畫自己那一邊，蓋到對稱軸時重疊的地方不會畫兩次
+   */
+  clip?: readonly (readonly [number, number])[] | null;
+}
+
+/**
+ * 半平面的倍率（TerrainBrush.clip）
+ * @param clip 半平面
+ * @param x 地形座標的 x
+ * @param z 地形座標的 z
+ */
+export function brushClipAt(clip: TerrainBrush['clip'], x: number, z: number): number {
+  if (!clip) return 1;
+  let k = 1;
+  for (const [nx, nz] of clip) {
+    const s = nx * x + nz * z;
+    if (s < -1e-6) return 0;
+    if (s <= 1e-6) k *= 0.5;
+  }
+  return k;
 }
 
 /** 筆刷形狀圖：size × size 個 0～1 的值（第 y 列第 x 個在 data[y × size + x]） */
@@ -142,6 +164,8 @@ export function brushWeightAt(b: TerrainBrush, x: number, z: number): number {
     if (u <= -1 || u >= 1 || v <= -1 || v >= 1) return 0;
     w = sampleStamp(b.stamp, (u + 1) / 2, (v + 1) / 2);
   } else w = brushWeight(Math.hypot(dx, dz), b.radius, b.falloff);
+  if (w <= 0) return 0;
+  if (b.clip) w *= brushClipAt(b.clip, x, z);
   if (w <= 0) return 0;
   return b.mask ? w * Math.max(0, Math.min(1, b.mask(x, z))) : w;
 }

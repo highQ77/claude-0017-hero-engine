@@ -100,6 +100,8 @@ export class TerrainView3D {
   private showColliders = false;
   /** 曲線的控制點（路／河模式） */
   private readonly markers: THREE.LineSegments;
+  /** 3D 場景編輯器的物件（唯讀的參考） */
+  private readonly sceneRefs = new THREE.Group();
   private markerPoints: { x: number; z: number }[] = [];
   private markerSelected: ReadonlySet<number> = new Set();
   /** 環境光、太陽（光線預覽改它們） */
@@ -303,6 +305,8 @@ export class TerrainView3D {
     w.spawn(Transform, SceneObject.with({ object: this.markers }));
     this.colliderLines.visible = false;
     w.spawn(Transform, SceneObject.with({ object: this.colliderLines }));
+    this.sceneRefs.name = 'sceneRefs';
+    w.spawn(Transform, SceneObject.with({ object: this.sceneRefs }));
 
     // 左鍵拖曳是筆刷：在攝影機控制之前攔下來（捕獲階段）；Alt＋左鍵、右鍵照常給攝影機
     container.addEventListener(
@@ -578,6 +582,45 @@ export class TerrainView3D {
   /** 擺在地形上的模型改了：重新放上去 */
   refreshProps(): void {
     this.terrainPlugin.controller.refreshProps(this.entity);
+  }
+
+  /**
+   * 顯示 3D 場景編輯器的物件（唯讀；半透明、不擋滑鼠）：每個是模型與它在地形區域座標裡的矩陣
+   * @param list 模型（null：不顯示）
+   */
+  setSceneRefs(list: { object: THREE.Object3D; matrix: THREE.Matrix4 }[] | null): void {
+    for (const c of [...this.sceneRefs.children]) c.removeFromParent();
+    for (const { object, matrix } of list ?? []) {
+      const holder = new THREE.Group();
+      holder.matrixAutoUpdate = false;
+      holder.matrix.copy(matrix);
+      const obj = object.clone(true);
+      obj.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh) return;
+        m.raycast = () => {};
+        const mats = (Array.isArray(m.material) ? m.material : [m.material]).map((mat) => {
+          const c = mat.clone();
+          c.transparent = true;
+          c.opacity = 0.55;
+          c.depthWrite = false;
+          return c;
+        });
+        m.material = Array.isArray(m.material) ? mats : mats[0];
+      });
+      holder.add(obj);
+      this.sceneRefs.add(holder);
+    }
+  }
+
+  /** 貼花改了（新增、刪掉、換種類）：重建 */
+  refreshDecals(): void {
+    this.terrainPlugin.controller.refreshDecals(this.entity);
+  }
+
+  /** 貼花的位置、大小、轉向、顏色改了：只重新貼 */
+  updateDecals(): void {
+    this.terrainPlugin.controller.updateDecals(this.entity);
   }
 
   /**

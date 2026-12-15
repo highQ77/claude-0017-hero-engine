@@ -8,7 +8,7 @@
 import * as THREE from 'three';
 import type { ChannelMap } from './brushes';
 import type { Heightmap } from './heightmap';
-import type { TerrainFoliageDef, TerrainPathDef } from './terrainFile';
+import type { TerrainFoliageDef, TerrainPathDef, TerrainPropDef } from './terrainFile';
 
 /** 植被區塊的大小（公尺） */
 export const FOLIAGE_CHUNK = 32;
@@ -57,6 +57,8 @@ export interface FoliageContext {
   splat2?: ChannelMap | null;
   /** 路與河（rules.avoidPaths） */
   paths?: readonly TerrainPathDef[] | null;
+  /** 擺在地形上的模型（clear：半徑裡不長植被） */
+  props?: readonly TerrainPropDef[] | null;
   /** 所有的植被種類與它們的密度圖（rules.near：第幾種植被） */
   foliage?: readonly TerrainFoliageDef[] | null;
   /** 第 1～4 種植被的密度 */
@@ -181,6 +183,15 @@ export function scatterFoliage(
   const layerMap = layer === undefined ? null : layer < 4 ? context.splat : context.splat2;
   const paths = rules?.avoidPaths !== undefined && context.paths?.length ? pathIndex(context.paths) : null;
   const avoid = rules?.avoidPaths ?? 0;
+  // 物件附近（clear）不長：只看會碰到這個範圍的
+  const clears = (context.props ?? []).filter(
+    (p) =>
+      (p.clear ?? 0) > 0 &&
+      p.x + p.clear! >= r.x0 - s &&
+      p.x - p.clear! <= r.x1 + s &&
+      p.z + p.clear! >= r.z0 - s &&
+      p.z - p.clear! <= r.z1 + s,
+  );
   // 長在另一種植被附近：那一種在這個範圍（多算 radius）的位置，分桶查
   let near: Map<string, number[]> | null = null;
   const nr = rules?.near?.radius ?? 0;
@@ -240,6 +251,7 @@ export function scatterFoliage(
       const y = heights.sample(x, z);
       if (y < hmin || y > hmax) continue;
       if (paths && distanceToPaths(paths, x, z, avoid + 8) < avoid) continue;
+      if (clears.length && clears.some((p) => (x - p.x) ** 2 + (z - p.z) ** 2 < p.clear! ** 2)) continue;
       if (near && !isNear(x, z)) continue;
       if (out.length / 16 >= limit) return new Float32Array(out);
       const k = smin + (smax - smin) * hash(seed, i, j, 5);

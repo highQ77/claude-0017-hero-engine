@@ -10,6 +10,7 @@
  * - 程式也可以直接給 data（例如程式產生的地形），這時 src 留空
  * - 有 PhysicsPlugin 時自動加上高度場的碰撞體（Collider shape 'heightfield'）；collider: false 時不加
  */
+import { lakeQuads } from './lakes';
 import * as THREE from 'three';
 import type { AssetManager } from '../assets/AssetManager';
 import { AssetsKey } from '../assets/keys';
@@ -61,6 +62,8 @@ import { type FoliageImpostor, type ImpostorRenderer, createFoliageImpostor, fol
 import { createRiverMesh } from './paths';
 import { createRoadObject } from './roads';
 import { bakeGeometry, propMatrix } from './props';
+import { createDecalMesh, decalGeometry } from './decals';
+import { createHoleRim } from './holeRim';
 import { setPrebuiltMesh, takePrebuiltMesh } from './meshArrays';
 import { scatterFoliageInWorker, terrainWorkerAvailable } from './terrainWorker';
 import { surfaceTexture } from './surfaceTexture';
@@ -69,6 +72,7 @@ import {
   normalizeTerrainUrl,
   type TerrainFoliageDef,
   type TerrainFoliageShape,
+  type TerrainPropDef,
   type TerrainWaterDef,
 } from './terrainFile';
 
@@ -127,6 +131,10 @@ export interface TerrainView {
   lakes: THREE.Group;
   /** 擺在地形上的模型（地形檔案的 props；第 i 個子物件是第 i 個模型，載入完成前是空的群組） */
   props: THREE.Group;
+  /** 貼花（地形檔案的 decals；第 i 個子物件是第 i 個貼花） */
+  decals: THREE.Group;
+  /** 洞口的岩石（地形檔案的 holeRim） */
+  rim: THREE.Group;
   /** 材質與可以即時改的設定 */
   material: TerrainMaterial;
   /** 用到的資料 */
@@ -279,6 +287,7 @@ export class TerrainController {
       }
       updateTerrainHeights(view.mesh.geometry, tex, hm, rect, this.copier());
       this.placeProps(view);
+      this.placeDecals(view);
       // 改到邊上：邊外面一格（沒有相鄰區塊的往外延伸）跟著更新
       if (
         view.material.edges &&
@@ -338,6 +347,7 @@ export class TerrainController {
         m.holesNode.value = t;
       } else m.holes.needsUpdate = true;
     }
+    this.buildRim(view);
     this.rebuildCollider(e);
   }
 
@@ -403,6 +413,8 @@ export class TerrainController {
     if (!rect || !view || this.tracked.get(e) !== tr) return rect;
     fitTerrainBounds(view.mesh, view.data.heights);
     this.placeProps(view);
+    this.placeDecals(view);
+    if (view.data.file.holeRim) this.buildRim(view);
     this.rebuildCollider(e);
     if (view.data.file.props?.length) this.syncExtraColliders(e, tr);
     if (tr.foliage.length) {
@@ -744,7 +756,15 @@ export class TerrainController {
     const props = new THREE.Group();
     props.name = 'props';
     mesh.add(props);
-    tr.view = { mesh, foliage, material, data, water, rivers, roads, lakes, props };
+    const decals = new THREE.Group();
+    decals.name = 'decals';
+    mesh.add(decals);
+    const rim = new THREE.Group();
+    rim.name = 'holeRim';
+    mesh.add(rim);
+    tr.view = { mesh, foliage, material, data, water, rivers, roads, lakes, props, decals, rim };
+    this.buildDecals(tr.view);
+    this.buildRim(tr.view);
     this.buildRivers(tr.view);
     this.buildLakes(tr.view);
     this.world.add(e, SceneObject).object = mesh;
@@ -767,6 +787,7 @@ export class TerrainController {
         def,
         { texture: view.material.heights, heightmap: view.data.heights, node: view.material.heightNode },
         lake.rect,
+        lake.mask ? lakeQuads(lake) : null,
       );
       m.name = `lake:${lake.name}`;
       view.lakes.add(m);
@@ -796,7 +817,8 @@ export class TerrainController {
     let pending = 0;
     defs.forEach((def, i) => {
       const holder = new THREE.Group();
-      holder.name = `prop:${i}`;
+      holder.name = def.name ?? `prop:${i}`;
+      holder.userData.prop = def;
       holder.matrixAutoUpdate = false;
       propMatrix(def, view.data.heights, holder.matrix);
       view.props.add(holder);
@@ -829,6 +851,84 @@ export class TerrainController {
     if (!pending) this.syncExtraColliders(e, tr);
   }
 
+  /** 洞口的岩石：依洞與地形檔案的 holeRim 重建 */
+  private buildRim(view: TerrainView): void {
+    disposeTree(view.rim);
+    view.rim.clear();
+    const def = view.data.file.holeRim;
+    if (!def) return;
+    const m = createHoleRim(def, view.data.holes, view.data.heights);
+    if (m) view.rim.add(m);
+  }
+
+  /** 貼花：依地形檔案的 decals 重建 */
+  private buildDecals(view: TerrainView): void {
+    for (const m of [...view.decals.children] as THREE.Mesh[]) {
+      m.removeFromParent();
+      m.geometry.dispose();
+      (m.material as THREE.Material).dispose();
+    }
+    for (const def of view.data.file.decals ?? []) view.decals.add(createDecalMesh(def, view.data.heights));
+  }
+
+  /**
+   * 貼花改了（地形檔案的 decals：新增、刪掉、換種類）：重建
+   * @param e 有 Terrain 的實體
+   */
+  refreshDecals(e: Entity): void {
+    const view = this.tracked.get(e)?.view;
+    if (view) this.buildDecals(view);
+  }
+
+  /**
+   * 貼花的位置、大小、轉向、顏色改了（數量、種類沒變）：只重新貼
+   * @param e 有 Terrain 的實體
+   */
+  updateDecals(e: Entity): void {
+    const view = this.tracked.get(e)?.view;
+    if (!view) return;
+    const defs = view.data.file.decals ?? [];
+    if (defs.length !== view.decals.children.length) return this.buildDecals(view);
+    view.decals.children.forEach((m, i) => {
+      const mesh = m as THREE.Mesh;
+      decalGeometry(defs[i], view.data.heights, mesh.geometry);
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      mat.color.set(defs[i].color ?? '#ffffff');
+      mat.opacity = defs[i].opacity ?? 1;
+    });
+  }
+
+  /** 地面改了：貼花跟著重新貼 */
+  private placeDecals(view: TerrainView): void {
+    const defs = view.data.file.decals ?? [];
+    view.decals.children.forEach((m, i) => {
+      if (defs[i]) decalGeometry(defs[i], view.data.heights, (m as THREE.Mesh).geometry);
+    });
+  }
+
+  /**
+   * 找地形上有這個名稱的模型（地形檔案 props 的 name；地形編輯器「物件」面板設定）。
+   * 回傳放模型的群組（模型載入後在它下面；位置用 getWorldPosition）；找不到時 null
+   * @param e 有 Terrain 的實體
+   * @param name 名稱
+   */
+  findProp(e: Entity, name: string): THREE.Object3D | null {
+    const view = this.tracked.get(e)?.view;
+    return view?.props.children.find((g) => (g.userData.prop as TerrainPropDef | undefined)?.name === name) ?? null;
+  }
+
+  /**
+   * 找地形上有這個標籤的所有模型（地形檔案 props 的 tags）
+   * @param e 有 Terrain 的實體
+   * @param tag 標籤
+   */
+  findProps(e: Entity, tag: string): THREE.Object3D[] {
+    const view = this.tracked.get(e)?.view;
+    return (view?.props.children ?? []).filter((g) =>
+      (g.userData.prop as TerrainPropDef | undefined)?.tags?.includes(tag),
+    );
+  }
+
   /**
    * 擺在地形上的模型改了（地形檔案的 props：新增、刪掉、移動、換模型）：重新放上去
    * @param e 有 Terrain 的實體
@@ -851,7 +951,10 @@ export class TerrainController {
   private placeProps(view: TerrainView): void {
     const defs = view.data.file.props ?? [];
     view.props.children.forEach((g, i) => {
-      if (defs[i]) propMatrix(defs[i], view.data.heights, g.matrix);
+      if (!defs[i]) return;
+      propMatrix(defs[i], view.data.heights, g.matrix);
+      g.userData.prop = defs[i];
+      g.name = defs[i].name ?? `prop:${i}`;
     });
   }
 
@@ -970,6 +1073,7 @@ export class TerrainController {
           splat: view.data.splat,
           splat2: view.data.splat2 ?? null,
           paths: view.data.file.paths ?? null,
+          props: view.data.file.props ?? null,
           foliage: view.data.file.foliage,
         },
       ).then(
@@ -998,6 +1102,7 @@ export class TerrainController {
       splat: view.data.splat,
       splat2: view.data.splat2 ?? null,
       paths: view.data.file.paths ?? null,
+      props: view.data.file.props ?? null,
       foliage: view.data.file.foliage,
       density,
       density2,
@@ -1354,7 +1459,8 @@ export class TerrainController {
       (m.material as THREE.Material).dispose();
     }
     disposeTree(tr.view.roads);
-    for (const m of tr.view.lakes.children as THREE.Mesh[]) {
+    disposeTree(tr.view.rim);
+    for (const m of [...tr.view.lakes.children, ...tr.view.decals.children] as THREE.Mesh[]) {
       m.geometry.dispose();
       (m.material as THREE.Material).dispose();
     }

@@ -16,6 +16,7 @@ export {
   applyHeightBrush,
   applyRamp,
   brushWeightAt,
+  brushClipAt,
   paintChannel,
   paintLayer,
   fillNoise,
@@ -39,7 +40,30 @@ export { BRUSH_SHAPES, BRUSH_SHAPE_KINDS, brushMask, brushShape, stampFromImage 
 export type { BrushMaskOptions, BrushShapeKind } from './brushShapes';
 export { applyPath, createRiverMesh, samplePath } from './paths';
 export { createRoadObject } from './roads';
-export { bakeGeometry, flattenFootprint, footprintHeight, propFootprint, propMatrix } from './props';
+export {
+  bakeGeometry,
+  distributeProps,
+  flattenFootprint,
+  footprintHeight,
+  groundNormal,
+  propFootprint,
+  propMatrix,
+  propsAlongPath,
+} from './props';
+export {
+  encodeLakeMask,
+  floodLake,
+  lakeCellSize,
+  lakeContains,
+  lakeMaskCell,
+  lakeQuads,
+  refloodLake,
+  resampleLakeMask,
+} from './lakes';
+export { DECALS, DECAL_KINDS, createDecalMesh, decalGeometry, decalSize, decalTexture, drawDecal } from './decals';
+export type { DecalKind } from './decals';
+export { createHoleRim, holeRimPoints } from './holeRim';
+export type { HoleRimPoint } from './holeRim';
 export type { PropFootprint } from './props';
 export type { PathSample } from './paths';
 export { parseTerrainFile, stringifyTerrainFile, waterLevelAt } from './terrainFile';
@@ -53,7 +77,10 @@ export type {
   TerrainEdges,
   TerrainWaterDef,
   TerrainLakeDef,
+  TerrainLakeMask,
   TerrainPropDef,
+  TerrainDecalDef,
+  TerrainHoleRimDef,
 } from './terrainFile';
 export { scatterFoliage } from './foliage';
 export { generateFoliageShape } from './foliageShapes';

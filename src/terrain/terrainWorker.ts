@@ -4,7 +4,7 @@
  */
 import { ChannelMap } from './brushes';
 import type { TerrainMeshArrays } from './meshArrays';
-import type { TerrainFile, TerrainFoliageDef, TerrainPathDef } from './terrainFile';
+import type { TerrainFile, TerrainFoliageDef, TerrainPathDef, TerrainPropDef } from './terrainFile';
 import type { ChannelsMsg, TerrainRequest, TerrainResponse } from './terrain.worker';
 import type { SurfacePixelsKind } from './surfaces';
 import { Heightmap } from './heightmap';
@@ -116,6 +116,7 @@ export async function scatterFoliageInWorker(
     splat?: ChannelMap | null;
     splat2?: ChannelMap | null;
     paths?: TerrainPathDef[] | null;
+    props?: TerrainPropDef[] | null;
     foliage?: TerrainFoliageDef[] | null;
   } = {},
 ): Promise<[string, Float32Array][][]> {
@@ -139,6 +140,7 @@ export async function scatterFoliageInWorker(
       splat: s1,
       splat2: s2,
       paths: context.paths ?? null,
+      props: context.props ?? null,
       foliage: context.foliage ?? null,
     },
     [

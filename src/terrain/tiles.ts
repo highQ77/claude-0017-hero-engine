@@ -9,6 +9,7 @@
  * 每一塊是一個有 Terrain 的實體（Transform 放在區塊的中心），所以 terrainGroundAt、StickToTerrain、物理都照常用。
  * 區塊的邊共用同一排格點，接縫的高度一樣。
  */
+import { lakeCellSize, lakeContains, lakeQuads, resampleLakeMask } from './lakes';
 import * as THREE from 'three';
 import type { Entity, World } from '../ecs';
 import { defineComponent } from '../ecs/Component';
@@ -19,7 +20,14 @@ import { ChannelMap } from './brushes';
 import { Heightmap } from './heightmap';
 import { Terrain } from './Terrain';
 import type { TerrainData } from './terrainData';
-import type { TerrainEdges, TerrainFile, TerrainLakeDef, TerrainPathDef, TerrainPropDef } from './terrainFile';
+import type {
+  TerrainDecalDef,
+  TerrainEdges,
+  TerrainFile,
+  TerrainLakeDef,
+  TerrainPathDef,
+  TerrainPropDef,
+} from './terrainFile';
 import { riverSurface } from './paths';
 import { bridgeDeck, hasRoadObject, roadLine } from './roads';
 import { type TerrainTileDef, type TerrainTiles, parseTerrainTiles } from './tilesFile';
@@ -48,8 +56,10 @@ export interface TerrainTilePiece {
  * 每一塊記下相鄰區塊邊上的高度（edges），接縫的光影接得上
  * @param data 地形
  * @param n 每邊切成幾塊
+ * @param ground 算河的水面、橋面用的地面高度（地形的區域座標；不給時用 data 的高度圖。
+ *   只合起來大地圖的一部分時，給一個也讀得到外面區塊的，河、橋的高度和整張地圖算的一樣）
  */
-export function splitTerrainData(data: TerrainData, n: number): TerrainTilePiece[] {
+export function splitTerrainData(data: TerrainData, n: number, ground?: Pick<Heightmap, 'sample'>): TerrainTilePiece[] {
   const hm = data.heights;
   if (!Number.isInteger(n) || n < 1) throw new Error('要切成 1 塊以上');
   if ((hm.cols - 1) % n || (hm.rows - 1) % n)
@@ -61,9 +71,12 @@ export function splitTerrainData(data: TerrainData, n: number): TerrainTilePiece
     .filter((p) => (p.kind === 'river' && p.points.length >= 2) || hasRoadObject(p))
     .map((p) => ({
       path: p,
-      surface: (p.kind === 'river' ? riverSurface(p, hm) : p.bridge ? bridgeDeck(hm, roadLine(p)) : null)?.map(
-        (v) => Math.round(v * 1000) / 1000,
-      ),
+      surface: (p.kind === 'river'
+        ? riverSurface(p, ground ?? hm)
+        : p.bridge
+          ? bridgeDeck(ground ?? hm, roadLine(p))
+          : null
+      )?.map((v) => Math.round(v * 1000) / 1000),
     }));
   const round = (v: number) => Math.round(v * 1000) / 1000;
   const sr = (hm.rows - 1) / n;
@@ -121,16 +134,39 @@ export function splitTerrainData(data: TerrainData, n: number): TerrainTilePiece
           Math.min(l.rect[2], x0 + tw) - cx,
           Math.min(l.rect[3], z0 + th) - cz,
         ];
-        return r[0] < r[2] && r[1] < r[3] ? [{ ...structuredClone(l), rect: r }] : [];
+        if (!(r[0] < r[2] && r[1] < r[3])) return [];
+        const piece: TerrainLakeDef = { ...structuredClone(l), rect: r };
+        const cell = lakeCellSize(l);
+        if (cell) {
+          // 有形狀的湖：裁出這一塊的 mask（同樣的格子大小）
+          const g = resampleLakeMask([r[0] + cx, r[1] + cz, r[2] + cx, r[3] + cz], cell, (x, z) =>
+            lakeContains(l, x, z),
+          );
+          piece.mask = g.mask;
+          if (!lakeQuads(piece).length) return [];
+        }
+        return [piece];
       });
       delete file.lakes;
       if (lakes.length) file.lakes = lakes;
       // 模型：中心在這一塊裡的
+      // 最後一欄、一列包含最外面的邊
+      const inTile = (x: number, z: number) =>
+        x >= x0 &&
+        (x < x0 + tw || (i === n - 1 && x <= x0 + tw)) &&
+        z >= z0 &&
+        (z < z0 + th || (j === n - 1 && z <= z0 + th));
       const props = (data.file.props ?? [])
-        .filter((p) => p.x >= x0 && p.x < x0 + tw && p.z >= z0 && p.z < z0 + th)
+        .filter((p) => inTile(p.x, p.z))
         .map((p) => ({ ...structuredClone(p), x: p.x - cx, z: p.z - cz }));
       delete file.props;
       if (props.length) file.props = props;
+      // 貼花：中心在這一塊裡的
+      const decals = (data.file.decals ?? [])
+        .filter((p) => inTile(p.x, p.z))
+        .map((p) => ({ ...structuredClone(p), x: p.x - cx, z: p.z - cz }));
+      delete file.decals;
+      if (decals.length) file.decals = decals;
       // 相鄰區塊邊上外面一格的高度
       const edges: TerrainEdges = {};
       const c1 = c0 + sc;
@@ -221,7 +257,11 @@ export function mergeTerrainTiles(pieces: { x: number; z: number; data: TerrainD
   delete file.paths;
   delete file.lakes;
   delete file.props;
+  delete file.decals;
+  const decals: TerrainDecalDef[] = [];
   const lakes = new Map<string, TerrainLakeDef>();
+  /** 同一個名字的湖的每一塊（整張的座標；有形狀時合成一個 mask） */
+  const lakePieces = new Map<string, TerrainLakeDef[]>();
   const props: TerrainPropDef[] = [];
   let lo = Number.POSITIVE_INFINITY;
   let hi = Number.NEGATIVE_INFINITY;
@@ -268,8 +308,12 @@ export function mergeTerrainTiles(pieces: { x: number; z: number; data: TerrainD
           Math.max(had.rect[3], r[3]),
         ];
       else lakes.set(l.name, { ...structuredClone(l), rect: r });
+      const list = lakePieces.get(l.name) ?? [];
+      list.push({ ...l, rect: r });
+      lakePieces.set(l.name, list);
     }
     for (const m of p.data.file.props ?? []) props.push({ ...structuredClone(m), x: m.x + ox, z: m.z + oz });
+    for (const m of p.data.file.decals ?? []) decals.push({ ...structuredClone(m), x: m.x + ox, z: m.z + oz });
     for (const path of p.data.file.paths ?? []) {
       const key = `${path.kind}:${path.name}`;
       if (rivers.has(key)) continue;
@@ -286,8 +330,16 @@ export function mergeTerrainTiles(pieces: { x: number; z: number; data: TerrainD
     else delete f.placed;
   });
   if (rivers.size) file.paths = [...rivers.values()];
+  for (const [name, lake] of lakes) {
+    const pieces = lakePieces.get(name) ?? [];
+    const cells = pieces.map(lakeCellSize).filter((c): c is [number, number] => !!c);
+    if (!cells.length) continue;
+    const cell: [number, number] = [Math.min(...cells.map((c) => c[0])), Math.min(...cells.map((c) => c[1]))];
+    lake.mask = resampleLakeMask(lake.rect, cell, (x, z) => pieces.some((p) => lakeContains(p, x, z))).mask;
+  }
   if (lakes.size) file.lakes = [...lakes.values()];
   if (props.length) file.props = props;
+  if (decals.length) file.decals = decals;
   if (maps.holes) file.holes = true;
   else delete file.holes;
   return { data: { file, heights, ...maps }, n, center };

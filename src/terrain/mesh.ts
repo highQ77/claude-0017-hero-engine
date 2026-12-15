@@ -595,7 +595,7 @@ export interface TerrainMaterial {
 }
 
 /** 疊加顯示的種類：none 不顯示、slope 坡度（綠→黃→紅）、contour 等高線、walkable 能走（綠）與不能走（紅） */
-export type TerrainOverlayMode = 'none' | 'slope' | 'contour' | 'walkable';
+export type TerrainOverlayMode = 'none' | 'slope' | 'contour' | 'walkable' | 'diff';
 
 /** 疊加顯示的設定 */
 export interface TerrainOverlay {
@@ -603,17 +603,43 @@ export interface TerrainOverlay {
   mode: TerrainOverlayMode;
   /** walkable：最大坡度（度），slope：這個坡度顯示成紅色 */
   maxSlope?: number;
-  /** contour：等高線的間距（公尺） */
+  /** contour：等高線的間距（公尺）；diff：差這麼多公尺時顏色最深 */
   step?: number;
   /** walkable：水位（比這個低的地方不能走；沒有水時省略） */
   water?: number;
+  /** walkable：每個格點的水位（湖；和高度圖一樣大的單色浮點貼圖，見 createWaterLevelMap；沒有湖時省略） */
+  waterMap?: THREE.DataTexture | null;
+  /** diff：比較的高度（每個格點，見 createWaterLevelMap；高的地方紅、低的地方藍） */
+  baseMap?: THREE.DataTexture | null;
 }
 
-const OVERLAY_MODES: TerrainOverlayMode[] = ['none', 'slope', 'contour', 'walkable'];
+/**
+ * 每個格點的水位貼圖（疊加「能不能走」用）：level(x, z) 回傳那一點的水位，沒有水時 null
+ * @param hm 高度圖（格點的位置）
+ * @param level 水位
+ */
+export function createWaterLevelMap(hm: Heightmap, level: (x: number, z: number) => number | null): THREE.DataTexture {
+  const out = new Float32Array(hm.cols * hm.rows);
+  for (let r = 0; r < hm.rows; r++)
+    for (let c = 0; c < hm.cols; c++) out[r * hm.cols + c] = level(hm.xOf(c), hm.zOf(r)) ?? -1e9;
+  const t = new THREE.DataTexture(out, hm.cols, hm.rows, THREE.RedFormat, THREE.FloatType);
+  t.magFilter = t.minFilter = THREE.NearestFilter;
+  t.needsUpdate = true;
+  return t;
+}
+
+/** 沒有湖時的水位貼圖（1×1，很低） */
+const NO_WATER_MAP = (() => {
+  const t = new THREE.DataTexture(new Float32Array([-1e9]), 1, 1, THREE.RedFormat, THREE.FloatType);
+  t.needsUpdate = true;
+  return t;
+})();
+
+const OVERLAY_MODES: TerrainOverlayMode[] = ['none', 'slope', 'contour', 'walkable', 'diff'];
 
 /** 疊加顯示的 uniform（setTerrainOverlay 設定） */
 export interface TerrainOverlayUniforms {
-  /** 顯示什麼（0 不疊加、1 坡度、2 等高線、3 能不能走） */
+  /** 顯示什麼（0 不疊加、1 坡度、2 等高線、3 能不能走、4 高度差） */
   mode: {
     /** 數值 */
     value: number;
@@ -633,6 +659,16 @@ export interface TerrainOverlayUniforms {
     /** 數值 */
     value: number;
   };
+  /** 每個格點的水位（湖）；高度差時是比較的高度 */
+  waterMap: {
+    /** 貼圖 */
+    value: THREE.Texture;
+  };
+  /** 水位貼圖的大小（格點數） */
+  waterMapSize: {
+    /** 數值 */
+    value: THREE.Vector2;
+  };
 }
 
 /**
@@ -645,6 +681,9 @@ export function setTerrainOverlay(m: TerrainMaterial, overlay: TerrainOverlay): 
   m.overlay.maxSlope.value = overlay.maxSlope ?? 35;
   m.overlay.step.value = Math.max(0.01, overlay.step ?? 2);
   m.overlay.water.value = overlay.water ?? -1e9;
+  const map = (overlay.mode === 'diff' ? overlay.baseMap : overlay.waterMap) ?? NO_WATER_MAP;
+  m.overlay.waterMap.value = map;
+  m.overlay.waterMapSize.value.set(map.image.width as number, map.image.height as number);
 }
 
 /** 讀高度的貼圖節點（地形、水面共用；value 可以換） */
@@ -780,6 +819,8 @@ export function createTerrainMaterial(
     maxSlope: uniform(35),
     step: uniform(2),
     water: uniform(-1e9),
+    waterMap: texture(NO_WATER_MAP) as unknown as { value: THREE.Texture },
+    waterMapSize: uniform(new THREE.Vector2(1, 1)),
   };
   const { acos, fwidth, select, smoothstep } = tsl;
   const slopeDeg = acos(clamp(hn.normal.y, 0, 1)).mul(180 / Math.PI);
@@ -795,8 +836,16 @@ export function createTerrainMaterial(
   const line = (v: ReturnType<typeof float>, width: number) =>
     float(1).sub(smoothstep(0, width, abs(v.sub(v.round())).div(max(fwidth(v), float(1e-5)))));
   const contour = max(line(hs, 1.5), line(hs.div(5), 2.5));
-  const walk = slopeDeg.lessThanEqual(ov.maxSlope).and(hn.height.greaterThanEqual(ov.water));
+  // 這一點的水位：水面與湖（水位貼圖，格點的中心對齊地形的邊）裡高的那個
+  const wSize = overlay.waterMapSize as unknown as ReturnType<typeof vec2>;
+  const wUv = uv().mul(wSize.sub(1).div(wSize)).add(vec2(0.5).div(wSize));
+  const lakeLevel = (overlay.waterMap as unknown as ReturnType<typeof texture>).sample(wUv).x;
+  const walk = slopeDeg.lessThanEqual(ov.maxSlope).and(hn.height.greaterThanEqual(max(ov.water, lakeLevel)));
   const walkColor = select(walk, vec3(0.2, 0.85, 0.3), vec3(0.95, 0.15, 0.1));
+  // 高度差：比較的高度（存檔的版本）比現在低的地方紅、高的地方藍，差 step 公尺最深；沒變的地方原色
+  const dT = clamp(hn.height.sub(lakeLevel).div(ov.step), -1, 1);
+  const diffColor = select(dT.greaterThan(0), vec3(0.95, 0.2, 0.1), vec3(0.15, 0.35, 0.95));
+  const diffMix = select(lakeLevel.lessThan(-1e8), float(0), smoothstep(0.02, 1, abs(dT)).mul(0.8));
   const m = overlayMode;
   material.colorNode = select(
     m.equal(1),
@@ -804,7 +853,11 @@ export function createTerrainMaterial(
     select(
       m.equal(2),
       mix(blended, vec3(0.05, 0.05, 0.05), contour.mul(0.85)),
-      select(m.equal(3), mix(blended, walkColor, 0.45), blended),
+      select(
+        m.equal(3),
+        mix(blended, walkColor, 0.45),
+        select(m.equal(4), mix(blended.mul(0.85), diffColor, diffMix), blended),
+      ),
     ),
   );
   material.positionNode = hn.position;
@@ -841,6 +894,7 @@ export function createTerrainMaterial(
  * @param water 水面的設定
  * @param heights 地形的高度貼圖與高度圖
  * @param rect 只畫這個範圍 [x0, z0, x1, z1]（地形的區域座標；湖、池塘）；不給時整塊地形
+ * @param quads 只畫這些長方形（有形狀的湖：lakeQuads）；給了時 rect 只用來裁切
  */
 export function createWaterMesh(
   water: TerrainWaterDef,
@@ -850,6 +904,7 @@ export function createWaterMesh(
     node?: HeightNode;
   },
   rect?: readonly [number, number, number, number] | null,
+  quads?: readonly (readonly [number, number, number, number])[] | null,
 ): THREE.Mesh {
   const hm = heights.heightmap;
   const base = heights.node ?? heightTextureNode(heights.texture);
@@ -960,9 +1015,44 @@ export function createWaterMesh(
   const z1 = rect ? Math.min(hm.sizeZ / 2, rect[3]) : hm.sizeZ / 2;
   const w = Math.max(0.01, x1 - x0);
   const d = Math.max(0.01, z1 - z0);
-  const geometry = new THREE.PlaneGeometry(w, d, seg(w), seg(d));
-  geometry.rotateX(-Math.PI / 2);
-  geometry.translate((x0 + x1) / 2, 0, (z0 + z1) / 2);
+  let geometry: THREE.BufferGeometry;
+  if (quads) {
+    // 有形狀的湖：每個長方形兩個三角形（朝上）
+    const pos: number[] = [];
+    for (const q of quads) {
+      const a = Math.max(x0, q[0]);
+      const b = Math.max(z0, q[1]);
+      const c = Math.min(x1, q[2]);
+      const e = Math.min(z1, q[3]);
+      if (a >= c || b >= e) continue;
+      pos.push(a, 0, b, a, 0, e, c, 0, e, a, 0, b, c, 0, e, c, 0, b);
+    }
+    geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    const n = pos.length / 3;
+    geometry.setAttribute(
+      'normal',
+      new THREE.Float32BufferAttribute(
+        new Float32Array(n * 3).map((_, i) => (i % 3 === 1 ? 1 : 0)),
+        3,
+      ),
+    );
+    geometry.setAttribute(
+      'uv',
+      new THREE.Float32BufferAttribute(
+        pos.flatMap((v, i) =>
+          i % 3 === 0 ? [(v + hm.sizeX / 2) / hm.sizeX] : i % 3 === 2 ? [(v + hm.sizeZ / 2) / hm.sizeZ] : [],
+        ),
+        2,
+      ),
+    );
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+  } else {
+    geometry = new THREE.PlaneGeometry(w, d, seg(w), seg(d));
+    geometry.rotateX(-Math.PI / 2);
+    geometry.translate((x0 + x1) / 2, 0, (z0 + z1) / 2);
+  }
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'water';
   mesh.position.y = water.level;

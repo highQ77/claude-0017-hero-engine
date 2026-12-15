@@ -28,8 +28,10 @@
  * - lakes：另外的水面（湖、池塘），每一塊有自己的範圍與水位（山上的湖、不同高度的池塘）
  * - paths：路與河的曲線（套用到地形的結果已經在圖裡；河在遊戲裡顯示流動的水；路可以有路面網格、橋、隧道口）
  * - props：擺在地形上的模型（建築、道具；貼著地面，地面改了跟著移動）
+ * - decals：貼花（貼在地表上的圖：輪胎痕、裂縫、泥坑…，不佔一層貼圖）
  * - editor 只給地形編輯器用
  */
+import { lakeContains } from './lakes';
 import { FOLIAGE_SHAPE_KINDS, type FoliageShapeKind, type FoliageShapeParams } from './foliageShapes';
 import { SURFACE_KINDS, type SurfaceKind } from './surfaces';
 
@@ -209,6 +211,8 @@ export interface TerrainLakeDef {
   rect: [number, number, number, number];
   /** 水位（公尺） */
   level: number;
+  /** 範圍裡哪些格子有水（沒有時整個範圍；點一下沿著地形填滿的湖有） */
+  mask?: TerrainLakeMask;
   /** 淺水的顏色 */
   color?: string;
   /** 深水的顏色 */
@@ -219,6 +223,44 @@ export interface TerrainLakeDef {
   opacity?: number;
   /** 波紋（0～1） */
   waves?: number;
+}
+
+/** 湖的形狀：範圍切成 size[0] × size[1] 格，每格一個位元（列優先、base64；見 encodeLakeMask） */
+export interface TerrainLakeMask {
+  /** 格數 [每列幾格, 幾列] */
+  size: [number, number];
+  /** 位元（base64） */
+  bits: string;
+}
+
+/** 洞的邊緣的岩石（見 holeRim.ts） */
+export interface TerrainHoleRimDef {
+  /** 石頭的大小（倍數，預設 1） */
+  size?: number;
+  /** 間距（公尺，預設 1.6） */
+  spacing?: number;
+  /** 顏色（預設 #7d776c） */
+  color?: string;
+}
+
+/** 貼花：貼在地表上的圖（不佔一層貼圖；見 decals.ts） */
+export interface TerrainDecalDef {
+  /** 內建的種類：'tracks' 輪胎痕、'crack' 裂縫、'puddle' 泥坑、'scorch' 燒焦、'leaves' 落葉（有 image 時不用） */
+  kind?: string;
+  /** 用專案裡的圖片（網址；透明的地方不畫） */
+  image?: string;
+  /** 中心（地形的區域座標） */
+  x: number;
+  /** 中心 */
+  z: number;
+  /** 大小 [寬, 長]（公尺；省略時用種類的預設） */
+  size?: [number, number];
+  /** 轉向（度，從上往下看逆時針） */
+  rot?: number;
+  /** 顏色（乘上去；預設白色） */
+  color?: string;
+  /** 不透明度（0～1，預設 1） */
+  opacity?: number;
 }
 
 /** 擺在地形上的模型（建築、道具） */
@@ -237,6 +279,14 @@ export interface TerrainPropDef {
   scale?: number;
   /** 有物理時加上碰撞體（三角網格，預設 true） */
   collider?: boolean;
+  /** 跟著地面傾斜（0：一直朝上，1：貼齊地面的坡度；石頭、帳篷） */
+  tilt?: number;
+  /** 清掉附近的植被：這個半徑（公尺）裡不長密度畫的植被（一棵一棵擺放的不受影響） */
+  clear?: number;
+  /** 名稱（遊戲裡用 controller.findProp 找到它，例如門、寶箱） */
+  name?: string;
+  /** 標籤（controller.findProps 找到一群，例如所有的「寶箱」） */
+  tags?: string[];
 }
 
 /**
@@ -247,10 +297,7 @@ export interface TerrainPropDef {
  */
 export function waterLevelAt(file: TerrainFile, x: number, z: number): number | null {
   let level: number | null = file.water ? file.water.level : null;
-  for (const l of file.lakes ?? []) {
-    const [x0, z0, x1, z1] = l.rect;
-    if (x >= x0 && x <= x1 && z >= z0 && z <= z1 && (level === null || l.level > level)) level = l.level;
-  }
+  for (const l of file.lakes ?? []) if ((level === null || l.level > level) && lakeContains(l, x, z)) level = l.level;
   return level;
 }
 
@@ -298,8 +345,12 @@ export interface TerrainFile {
   lakes?: TerrainLakeDef[];
   /** 擺在地形上的模型（省略時沒有） */
   props?: TerrainPropDef[];
+  /** 貼花：貼在地表上的圖（輪胎痕、裂縫、泥坑…；省略時沒有） */
+  decals?: TerrainDecalDef[];
   /** 有洞（地形上挖的洞，例如洞穴入口；洞在 holes.png） */
   holes?: boolean;
+  /** 洞的邊緣放一圈岩石（省略時不放） */
+  holeRim?: TerrainHoleRimDef;
   /** 切成區塊時：邊外面一格的高度（相鄰區塊的；接縫的光影接得上） */
   edges?: TerrainEdges;
   /** 編輯器用的資料（遊戲不讀） */
@@ -501,6 +552,24 @@ export function parseTerrainFile(input: unknown): TerrainFile {
   if (data.holes !== undefined) {
     if (typeof data.holes !== 'boolean') throw new Error('holes 要是 true 或 false');
     if (data.holes) out.holes = true;
+    if (data.holeRim !== undefined) {
+      const r = data.holeRim;
+      if (!isObject(r)) throw new Error('holeRim 要是物件 { size?, spacing?, color? }');
+      const rim: TerrainHoleRimDef = {};
+      if (r.size !== undefined) {
+        if (!isNum(r.size) || r.size <= 0) throw new Error('holeRim 的 size 要是大於 0 的數字');
+        rim.size = r.size;
+      }
+      if (r.spacing !== undefined) {
+        if (!isNum(r.spacing) || r.spacing < 0.2) throw new Error('holeRim 的 spacing 要是 0.2 以上的數字（公尺）');
+        rim.spacing = r.spacing;
+      }
+      if (r.color !== undefined) {
+        if (typeof r.color !== 'string' || !COLOR.test(r.color)) throw new Error('holeRim 的 color 要是 #rrggbb');
+        rim.color = r.color.toLowerCase();
+      }
+      out.holeRim = rim;
+    }
   }
   if (data.paths !== undefined) {
     if (!Array.isArray(data.paths)) throw new Error('paths 要是陣列');
@@ -509,6 +578,10 @@ export function parseTerrainFile(input: unknown): TerrainFile {
   if (data.lakes !== undefined) {
     if (!Array.isArray(data.lakes)) throw new Error('lakes 要是陣列');
     out.lakes = data.lakes.map((l, i) => parseLake(i, l));
+  }
+  if (data.decals !== undefined) {
+    if (!Array.isArray(data.decals)) throw new Error('decals 要是陣列');
+    out.decals = data.decals.map((d, i) => parseDecal(i, d));
   }
   if (data.props !== undefined) {
     if (!Array.isArray(data.props)) throw new Error('props 要是陣列');
@@ -607,6 +680,20 @@ function parseLake(i: number, raw: unknown): TerrainLakeDef {
     rect: [r[0], r[1], r[2], r[3]],
     level: raw.level,
   };
+  if (raw.mask !== undefined) {
+    const m = raw.mask;
+    const size = isObject(m) ? m.size : null;
+    if (
+      !isObject(m) ||
+      !Array.isArray(size) ||
+      size.length !== 2 ||
+      !size.every((v) => Number.isInteger(v) && (v as number) > 0) ||
+      typeof m.bits !== 'string' ||
+      m.bits.length < Math.ceil(((size[0] as number) * (size[1] as number)) / 8 / 3) * 4
+    )
+      throw new Error(`${where}的 mask 要是 { size: [格數, 列數], bits: base64 }`);
+    out.mask = { size: [size[0] as number, size[1] as number], bits: m.bits };
+  }
   for (const key of ['color', 'deepColor'] as const) {
     const v = raw[key];
     if (v === undefined) continue;
@@ -626,6 +713,44 @@ function parseLake(i: number, raw: unknown): TerrainLakeDef {
   return out;
 }
 
+function parseDecal(i: number, raw: unknown): TerrainDecalDef {
+  const where = `第 ${i + 1} 個貼花（decals）`;
+  if (!isObject(raw)) throw new Error(`${where}要是物件 { kind 或 image, x, z }`);
+  if (!isNum(raw.x) || !isNum(raw.z)) throw new Error(`${where}的 x、z 要是數字`);
+  const out: TerrainDecalDef = { x: raw.x, z: raw.z };
+  if (raw.image !== undefined) {
+    if (typeof raw.image !== 'string' || !raw.image) throw new Error(`${where}的 image 要是圖片的網址`);
+    out.image = raw.image;
+  } else {
+    if (typeof raw.kind !== 'string' || !DECAL_KIND_NAMES.includes(raw.kind))
+      throw new Error(`${where}的 kind 要是 ${DECAL_KIND_NAMES.join('、')} 之一（或給 image）`);
+    out.kind = raw.kind;
+  }
+  if (raw.size !== undefined) {
+    const s = raw.size;
+    if (!Array.isArray(s) || s.length !== 2 || !s.every((v) => isNum(v) && v > 0))
+      throw new Error(`${where}的 size 要是 [寬, 長]（公尺，大於 0）`);
+    out.size = [s[0] as number, s[1] as number];
+  }
+  if (raw.rot !== undefined) {
+    if (!isNum(raw.rot)) throw new Error(`${where}的 rot 要是數字`);
+    out.rot = raw.rot;
+  }
+  if (raw.color !== undefined) {
+    if (typeof raw.color !== 'string' || !COLOR.test(raw.color)) throw new Error(`${where}的 color 要是 #rrggbb`);
+    out.color = raw.color.toLowerCase();
+  }
+  if (raw.opacity !== undefined) {
+    if (!isNum(raw.opacity) || raw.opacity < 0 || raw.opacity > 1)
+      throw new Error(`${where}的 opacity 要是 0～1 的數字`);
+    out.opacity = raw.opacity;
+  }
+  return out;
+}
+
+/** 內建的貼花種類（和 decals.ts 的 DECAL_KINDS 一樣） */
+const DECAL_KIND_NAMES = ['tracks', 'crack', 'puddle', 'scorch', 'leaves'];
+
 function parseProp(i: number, raw: unknown): TerrainPropDef {
   const where = `第 ${i + 1} 個模型（props）`;
   if (!isObject(raw)) throw new Error(`${where}要是物件 { model, x, z }`);
@@ -644,6 +769,24 @@ function parseProp(i: number, raw: unknown): TerrainPropDef {
   if (raw.collider !== undefined) {
     if (typeof raw.collider !== 'boolean') throw new Error(`${where}的 collider 要是 true 或 false`);
     out.collider = raw.collider;
+  }
+  if (raw.tilt !== undefined) {
+    if (!isNum(raw.tilt) || raw.tilt < 0 || raw.tilt > 1) throw new Error(`${where}的 tilt 要是 0～1 的數字`);
+    out.tilt = raw.tilt;
+  }
+  if (raw.clear !== undefined) {
+    if (!isNum(raw.clear) || raw.clear < 0) throw new Error(`${where}的 clear 要是 0 以上的數字（公尺）`);
+    out.clear = raw.clear;
+  }
+  if (raw.name !== undefined) {
+    if (typeof raw.name !== 'string') throw new Error(`${where}的 name 要是文字`);
+    if (raw.name) out.name = raw.name;
+  }
+  if (raw.tags !== undefined) {
+    if (!Array.isArray(raw.tags) || !raw.tags.every((t) => typeof t === 'string'))
+      throw new Error(`${where}的 tags 要是文字的陣列`);
+    const tags = (raw.tags as string[]).filter(Boolean);
+    if (tags.length) out.tags = tags;
   }
   return out;
 }
@@ -707,7 +850,9 @@ export function stringifyTerrainFile(file: TerrainFile): string {
   if (file.paths?.length) out.paths = file.paths;
   if (file.lakes?.length) out.lakes = file.lakes;
   if (file.props?.length) out.props = file.props;
+  if (file.decals?.length) out.decals = file.decals;
   if (file.holes) out.holes = true;
+  if (file.holeRim) out.holeRim = file.holeRim;
   if (file.edges && Object.keys(file.edges).length) out.edges = file.edges;
   if (file.editor && Object.keys(file.editor).length) out.editor = file.editor;
   return `${JSON.stringify(out, null, 2)}\n`;

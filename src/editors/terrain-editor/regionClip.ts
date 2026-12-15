@@ -1,9 +1,11 @@
 /**
  * 選取範圍：複製一塊地形（高度、貼圖混合、植被密度），旋轉、鏡像之後貼到別的地方，或存成印章。
+ * 物件、一棵一棵擺放的植被、路與河（整條在範圍裡的）也可以一起搬（copyItems、pasteItems）。
  * 都在地形座標（公尺）裡算：高度圖、貼圖、植被的解析度不一樣也可以。
  */
 import type { BrushStamp, ChannelMap } from '../../terrain/brushes';
 import type { Heightmap } from '../../terrain/heightmap';
+import type { TerrainFile, TerrainDecalDef, TerrainPathDef, TerrainPropDef } from '../../terrain/terrainFile';
 
 /** 地形座標的長方形（x0 < x1、z0 < z1） */
 export interface WorldRect {
@@ -48,6 +50,8 @@ export interface ClipParts {
   heights: boolean;
   splat: boolean;
   foliage: boolean;
+  /** 物件、一棵一棵擺放的植被、路與河（舊的設定沒有：當成要） */
+  objects?: boolean;
 }
 
 /** 地形資料（選取範圍用到的部分） */
@@ -453,4 +457,166 @@ export function clearRegion(d: ClipTerrain, rect: WorldRect, parts: ClipParts, f
       feather,
     },
   );
+}
+
+/** 範圍裡的物件、擺放的植被、路與河、貼花（位置是相對範圍中心的） */
+export interface ClipItems {
+  /** 物件 */
+  props: TerrainPropDef[];
+  /** 貼花（舊的剪貼簿沒有） */
+  decals?: TerrainDecalDef[];
+  /** [第幾種植被, [x, z, 轉向, 大小]] */
+  placed: [number, [number, number, number, number]][];
+  /** 整條在範圍裡的路與河 */
+  paths: TerrainPathDef[];
+}
+
+const inRect = (r: WorldRect, x: number, z: number) => x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1;
+
+/**
+ * 複製範圍裡的物件、擺放的植被、路與河（整條的控制點都在範圍裡的）
+ * @param file 地形檔案
+ * @param rect 範圍
+ */
+export function copyItems(file: TerrainFile, rect: WorldRect): ClipItems {
+  const cx = (rect.x0 + rect.x1) / 2;
+  const cz = (rect.z0 + rect.z1) / 2;
+  return {
+    props: (file.props ?? [])
+      .filter((p) => inRect(rect, p.x, p.z))
+      .map((p) => ({ ...structuredClone(p), x: p.x - cx, z: p.z - cz })),
+    decals: (file.decals ?? [])
+      .filter((d) => inRect(rect, d.x, d.z))
+      .map((d) => ({ ...structuredClone(d), x: d.x - cx, z: d.z - cz })),
+    placed: file.foliage.flatMap((f, k) =>
+      (f.placed ?? [])
+        .filter(([x, z]) => inRect(rect, x, z))
+        .map(([x, z, a, sc]) => [k, [x - cx, z - cz, a, sc]] as [number, [number, number, number, number]]),
+    ),
+    paths: (file.paths ?? [])
+      .filter((p) => p.points.length && p.points.every(([x, z]) => inRect(rect, x, z)))
+      .map((p) => {
+        const out = structuredClone(p);
+        out.points = p.points.map(([x, z]) => [x - cx, z - cz] as [number, number]);
+        delete out.surface;
+        delete out.clip;
+        return out;
+      }),
+  };
+}
+
+/**
+ * 刪掉範圍裡的物件、擺放的植被、路與河（搬移時原本的地方；和 copyItems 同樣的條件）
+ * @param file 地形檔案（直接改）
+ * @param rect 範圍
+ */
+export function removeItems(file: TerrainFile, rect: WorldRect): void {
+  if (file.props) {
+    file.props = file.props.filter((p) => !inRect(rect, p.x, p.z));
+    if (!file.props.length) delete file.props;
+  }
+  if (file.decals) {
+    file.decals = file.decals.filter((d) => !inRect(rect, d.x, d.z));
+    if (!file.decals.length) delete file.decals;
+  }
+  for (const f of file.foliage) {
+    if (!f.placed) continue;
+    f.placed = f.placed.filter(([x, z]) => !inRect(rect, x, z));
+    if (!f.placed.length) delete f.placed;
+  }
+  if (file.paths) {
+    file.paths = file.paths.filter((p) => !(p.points.length && p.points.every(([x, z]) => inRect(rect, x, z))));
+    if (!file.paths.length) delete file.paths;
+  }
+}
+
+/**
+ * 相對中心的位置照轉向換過去（和 sourceUv 相反：先鏡像、再轉）；回傳新的位置與轉向要加的角度（度）
+ * @param x 相對中心的位置
+ * @param z 相對中心的位置
+ * @param t 轉向
+ */
+export function transformPoint(
+  x: number,
+  z: number,
+  t: ClipTransform,
+): { x: number; z: number; mirror: boolean; turn: number } {
+  let a = t.flipX ? -x : x;
+  let b = t.flipZ ? -z : z;
+  const turns = ((t.turns % 4) + 4) % 4;
+  for (let i = 0; i < turns; i++) {
+    // 逆時針轉 90°（從上往下看）：(x, z) → (z, −x)
+    const na = b;
+    const nb = -a;
+    a = na;
+    b = nb;
+  }
+  return { x: a, z: b, mirror: t.flipX !== t.flipZ, turn: turns * 90 };
+}
+
+/** 角度（度）照轉向換：鏡像時反過來，再加上轉的角度 */
+function transformAngle(deg: number, t: ClipTransform): number {
+  let a = deg;
+  if (t.flipX) a = -a;
+  if (t.flipZ) a = 180 - a;
+  a += (((t.turns % 4) + 4) % 4) * 90;
+  return Math.round((((a % 360) + 360) % 360) * 100) / 100;
+}
+
+/**
+ * 貼上物件、擺放的植被、路與河：中心放在 cx、cz（超出地形的不要）。路與河的名稱重複時加上編號
+ * @param file 地形檔案（直接改）
+ * @param items 複製下來的
+ * @param t 轉向
+ * @param cx 中心
+ * @param cz 中心
+ * @returns 貼上了幾個
+ */
+export function pasteItems(file: TerrainFile, items: ClipItems, t: ClipTransform, cx: number, cz: number): number {
+  const hx = file.size[0] / 2;
+  const hz = file.size[1] / 2;
+  const inside = (x: number, z: number) => Math.abs(x) <= hx && Math.abs(z) <= hz;
+  const r2 = (v: number) => Math.round(v * 100) / 100;
+  let n = 0;
+  for (const p of items.props) {
+    const q = transformPoint(p.x, p.z, t);
+    if (!inside(cx + q.x, cz + q.z)) continue;
+    const out: TerrainPropDef = { ...structuredClone(p), x: r2(cx + q.x), z: r2(cz + q.z) };
+    const rot = transformAngle(p.rot ?? 0, t);
+    if (rot) out.rot = rot;
+    else delete out.rot;
+    file.props = [...(file.props ?? []), out];
+    n++;
+  }
+  for (const d of items.decals ?? []) {
+    const q = transformPoint(d.x, d.z, t);
+    if (!inside(cx + q.x, cz + q.z)) continue;
+    const out: TerrainDecalDef = { ...structuredClone(d), x: r2(cx + q.x), z: r2(cz + q.z) };
+    const rot = transformAngle(d.rot ?? 0, t);
+    if (rot) out.rot = rot;
+    else delete out.rot;
+    file.decals = [...(file.decals ?? []), out];
+    n++;
+  }
+  for (const [k, [x, z, a, sc]] of items.placed) {
+    const f = file.foliage[k];
+    const q = transformPoint(x, z, t);
+    if (!f || !inside(cx + q.x, cz + q.z)) continue;
+    f.placed = [...(f.placed ?? []), [r2(cx + q.x), r2(cz + q.z), transformAngle(a, t), sc]];
+    n++;
+  }
+  const names = new Set((file.paths ?? []).map((p) => p.name));
+  for (const p of items.paths) {
+    const pts = p.points.map(([x, z]) => {
+      const q = transformPoint(x, z, t);
+      return [r2(cx + q.x), r2(cz + q.z)] as [number, number];
+    });
+    if (!pts.every(([x, z]) => inside(x, z))) continue;
+    let name = p.name;
+    for (let i = 2; names.has(name); i++) name = `${p.name} ${i}`;
+    names.add(name);
+    file.paths = [...(file.paths ?? []), { ...structuredClone(p), name, points: pts }];
+    n++;
+  }
+  return n;
 }

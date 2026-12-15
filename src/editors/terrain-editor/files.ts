@@ -83,6 +83,15 @@ export async function writeLayerBytes(name: string, bytes: Uint8Array | null): P
     });
 }
 
+/** 存 NPC 的導航網格（<名稱>.nav.json，內容見 src/ai/navGridFile.ts） */
+export async function writeNavGrid(name: string, text: string): Promise<void> {
+  await requestText(`${API.replace(/files$/, 'nav')}/${encodeURIComponent(terrainNameOf(name))}`, {
+    method: 'PUT',
+    body: text,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
 /** 列出切成區塊的大地圖（<名稱>.tiles.json → 名稱） */
 export async function listTiledMaps(): Promise<string[]> {
   const list = await request<TerrainFileInfo[]>(API.replace(/files$/, 'tiles'));

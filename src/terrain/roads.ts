@@ -92,7 +92,7 @@ function material(color: string, roughness = 0.9): THREE.MeshStandardMaterial {
  * @param hm 高度圖
  * @param line 曲線
  */
-export function bridgeDeck(hm: Heightmap, line: PathSample[]): number[] {
+export function bridgeDeck(hm: Pick<Heightmap, 'sample'>, line: PathSample[]): number[] {
   if (line.length < 2) return line.map((p) => hm.sample(p.x, p.z));
   const a = line[0];
   const b = line[line.length - 1];

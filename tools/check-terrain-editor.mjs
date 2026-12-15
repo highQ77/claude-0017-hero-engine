@@ -588,8 +588,52 @@ async function main() {
     );
     if (await evaluate("document.querySelectorAll('.side > .sec.collapsed').length")) throw new Error('沒有全部展開');
   });
-  await step('匯出（高度圖、網格）', async () => {
-    for (const v of ['height-png', 'glb']) {
+  await step('貼花：點一下貼上、旋轉、刪掉', async () => {
+    await key('KeyV', 'v');
+    await mouse('mouseMoved', 520, 520);
+    await mouse('mousePressed', 520, 520, 1);
+    await mouse('mouseReleased', 520, 520);
+    await sleep(400);
+    const n = await evaluate("document.getElementById('decalCount').textContent");
+    if (!/^1 個/.test(n)) throw new Error(`貼了一個之後數量是「${n}」`);
+    await key('Period', '.');
+    await key('Equal', '=');
+    // 再貼一個、刪掉它（第一個留著，截圖看得到）
+    await mouse('mouseMoved', 600, 560);
+    await mouse('mousePressed', 600, 560, 1);
+    await mouse('mouseReleased', 600, 560);
+    await sleep(300);
+    await key('Delete', 'Delete');
+    await sleep(200);
+    const m = await evaluate("document.getElementById('decalCount').textContent");
+    if (!/^1 個/.test(m)) throw new Error(`貼兩個、刪掉一個之後數量是「${m}」`);
+  });
+  await step('湖：點一下照地形填滿', async () => {
+    const before = await evaluate("document.querySelectorAll('#lakes .layer').length");
+    await click('#fillLakeBtn');
+    await mouse('mouseMoved', 500, 520);
+    await mouse('mousePressed', 500, 520, 1);
+    await mouse('mouseReleased', 500, 520);
+    await sleep(600);
+    const after = await evaluate("document.querySelectorAll('#lakes .layer').length");
+    if (after !== before + 1) throw new Error(`點一下填滿之後湖從 ${before} 個變成 ${after} 個`);
+  });
+  await step('洞口的岩石、和存檔比較', async () => {
+    await evaluate("(()=>{const c=document.getElementById('rimOn');if(!c.checked)c.click();return true})()");
+    await sleep(300);
+    // 最後停在「和存檔比較」（截圖看得到改過的地方），下一步再關掉
+    for (const v of ['walkable', 'none', 'diff']) {
+      await evaluate(
+        `(()=>{const s=document.getElementById('overlaySel');s.value='${v}';s.dispatchEvent(new Event('change'));return true})()`,
+      );
+      await sleep(400);
+    }
+  });
+  await step('匯出（高度圖、網格、俯視圖）', async () => {
+    await evaluate(
+      "(()=>{const s=document.getElementById('overlaySel');s.value='none';s.dispatchEvent(new Event('change'));return true})()",
+    );
+    for (const v of ['height-png', 'glb', 'map']) {
       await evaluate(
         `(()=>{const s=document.getElementById('exportSel');s.value='${v}';s.dispatchEvent(new Event('change'));return true})()`,
       );

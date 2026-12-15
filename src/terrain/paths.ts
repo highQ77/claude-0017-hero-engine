@@ -343,7 +343,7 @@ function riverStep(path: TerrainPathDef): number {
  * @param path 河
  * @param hm 高度圖（河道已經挖好的）
  */
-export function riverSurface(path: TerrainPathDef, hm: Heightmap): number[] {
+export function riverSurface(path: TerrainPathDef, hm: Pick<Heightmap, 'sample'>): number[] {
   const fill = (path.depth ?? 2) * RIVER_FILL;
   const surface: number[] = [];
   let low = Number.POSITIVE_INFINITY;
