@@ -127,7 +127,15 @@ function openLauncher(button: HTMLButtonElement): void {
       });
     } else {
       a.target = t.target;
-      a.addEventListener('click', () => close());
+      a.addEventListener('click', (e) => {
+        close();
+        // ⌘/Ctrl、Shift、中鍵：交給瀏覽器（新分頁、新視窗）
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+        // 有些 App 的內嵌網頁（WebView）不能開新視窗，點了沒反應：開不了時在這個分頁打開
+        e.preventDefault();
+        const w = window.open(t.href, t.target);
+        if (!w) location.href = t.href;
+      });
     }
     // 已經有提示框時（從一個圖示移到另一個）馬上換，第一次稍微等一下
     a.addEventListener('pointerenter', () => showTip(a, t, tipFor ? 0 : 280));
