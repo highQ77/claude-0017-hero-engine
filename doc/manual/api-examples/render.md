@@ -1230,3 +1230,121 @@ engine.on('update', (t) => {
 });
 engine.start();
 ```
+
+## setEnvironment
+真實光影：物理天空（大氣散射、雲）、用天空產生的天空光（環境貼圖）、跟著攝影機的太陽陰影、ACES 色調映射，一行打開。開著時場景自己的平行光、環境光不發光（`replaceLights: false` 保留）；改設定不會重建天空，可以每幀改時間做日夜循環。場景檔用 `<Settings><environment hour="16"/></Settings>` 也一樣。
+
+```ts
+spawn.camera(world, { position: [0, 3, 9], target: [0, 1, 0] });
+spawn.defaultLights(world);
+const ground = create.mesh({ plane: [40, 40] }, { standard: { color: '#6b8f4e' } });
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+world.spawn(Transform, SceneObject.with({ object: ground }));
+const ball = create.mesh({ sphere: 1 }, { standard: { color: '#dddddd', metalness: 0.2, roughness: 0.3 } });
+ball.position.y = 1;
+ball.castShadow = true;
+world.spawn(Transform, SceneObject.with({ object: ball }));
+setEnvironment(world, { hour: 16, clouds: 0.4, shadowArea: 40 });
+// 一分鐘一天：從早上 5 點到晚上 8 點
+engine.on('update', (t) => setEnvironment(world, { hour: 5 + ((t.elapsed * 0.25) % 15), clouds: 0.4, shadowArea: 40 }));
+engine.start();
+```
+
+## getEnvironment
+現在的真實光影設定（沒開時 `null`）：拿來調其中一個值、其他照舊。
+
+```ts
+setEnvironment(world, { hour: 10, clouds: 0.2 });
+const env = getEnvironment(world);
+if (env) setEnvironment(world, { ...env, hour: env.hour + 2 }); // 晚兩個小時
+console.log('現在', getEnvironment(world)?.hour, '點，雲量', getEnvironment(world)?.clouds);
+setEnvironment(world, null); // 關掉：恢復原本的光線
+console.log(getEnvironment(world)); // null
+```
+
+## EnvironmentSettings
+真實光影的所有設定：時間、方位、天空、雲、混濁、太陽與天空光的亮度、大氣的霧、曝光、色調映射、陰影。只要寫想改的，其他用 `DEFAULT_ENVIRONMENT`。
+
+```ts
+const sunset: Partial<EnvironmentSettings> = {
+  hour: 18.2, // 快要日落：太陽很低、光偏橘
+  azimuth: 30, // 太陽的路徑轉 30°
+  clouds: 0.5,
+  haze: 6, // 空氣比較混濁
+  fog: 0.01, // 遠處淡淡的霧（顏色是地平線的天空）
+  exposure: 0.6,
+  shadowArea: 80,
+};
+setEnvironment(world, sunset);
+```
+
+## EnvironmentToneMapping
+色調映射：`'aces'`（電影感，預設）、`'agx'`（很亮的地方不偏色）、`'neutral'`（接近原本的顏色）、`'none'`。
+
+```ts
+const modes: EnvironmentToneMapping[] = ['aces', 'agx', 'neutral', 'none'];
+let i = 0;
+setEnvironment(world, { toneMapping: modes[i] });
+engine.on('update', () => {
+  if (!input.wasPressed('KeyT')) return; // 按 T 換下一種
+  i = (i + 1) % modes.length;
+  setEnvironment(world, { ...getEnvironment(world), toneMapping: modes[i] });
+  console.log('色調映射', modes[i]);
+});
+```
+
+## DEFAULT_ENVIRONMENT
+真實光影的預設值（唯讀）：下午 3 點、少量的雲、太陽亮度 5、曝光 0.5、ACES、陰影範圍 120 公尺。
+
+```ts
+console.log(DEFAULT_ENVIRONMENT.hour, DEFAULT_ENVIRONMENT.exposure, DEFAULT_ENVIRONMENT.toneMapping);
+// 比預設亮一點
+setEnvironment(world, { exposure: DEFAULT_ENVIRONMENT.exposure * 1.3 });
+```
+
+## environmentSettings
+檢查設定並補上預設值：欄位名稱打錯、數字超出範圍時拋出錯誤並說明是哪個欄位（場景檔的 `environment` 也是用它檢查）。
+
+```ts
+const s = environmentSettings({ hour: 9 });
+console.log(s.hour, s.clouds, s.sky); // 9 0.35 true
+try {
+  environmentSettings({ hour: 25 });
+} catch (e) {
+  console.log((e as Error).message); // environment 的 hour 要是 0～24 的數字…
+}
+```
+
+## sunDirection
+某個時間太陽的方向（從地面指向太陽，長度 1）與高度角：6 點從東邊（+x）升起、12 點在南邊（+z）最高 70°、18 點在西邊落下。可以拿來擺自己的燈、算影子長度。
+
+```ts
+for (const hour of [6, 9, 12, 15, 18]) {
+  const { direction, elevation } = sunDirection(hour);
+  console.log(`${hour} 點：高度 ${elevation.toFixed(0)}°，方向`, direction.toArray().map((v) => v.toFixed(2)));
+}
+// 影子長度：1 公尺高的東西在下午 4 點
+const { elevation } = sunDirection(16);
+console.log('影子', (1 / Math.tan((elevation * Math.PI) / 180)).toFixed(2), '公尺');
+```
+
+## sunLight
+太陽高度角對應的光線顏色與亮度倍率：越低越橘、地平線下換成很暗的月光。
+
+```ts
+for (const elevation of [60, 20, 5, -10]) {
+  const { color, strength } = sunLight(elevation);
+  console.log(`${elevation}°`, `#${color.getHexString()}`, strength.toFixed(2));
+}
+```
+
+## horizonColor
+地平線附近的天空顏色（真實光影的霧用它）：中午偏藍白、日出日落偏橘、夜裡深藍。自己的霧、背景想配合天空時用。
+
+```ts
+const { elevation } = sunDirection(17.5);
+render.scene.background = horizonColor(elevation, 4);
+// 霧的顏色和天空一樣（場景設定 fog 也可以）
+console.log('地平線', `#${horizonColor(elevation, 4).getHexString()}`);
+```

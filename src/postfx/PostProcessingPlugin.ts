@@ -10,6 +10,7 @@ import { smaa } from 'three/examples/jsm/tsl/display/SMAANode.js';
 import type { Engine, Plugin } from '../core/Engine';
 import type { EcsPlugin, Entity, World } from '../ecs';
 import type { OverlayCompositor, RenderPlugin } from '../render/RenderPlugin';
+import { getEnvironment } from '../render/environment';
 import { Transform } from '../scene';
 import { ColorGradeEffect } from './ColorGradeEffect';
 import { ShaderLibrary, type CustomEffect, type PostFxPass } from '../shaders/ShaderLibrary';
@@ -28,9 +29,9 @@ export type AntialiasMode = 'auto' | 'none' | 'msaa' | 'fxaa' | 'smaa';
 
 /** 後製設定（修改後下一幀生效） */
 export interface PostFxSettings {
-  /** 色調映射：把高亮度的顏色壓回可顯示範圍（不需要開任何效果也會生效） */
+  /** 色調映射：把高亮度的顏色壓回可顯示範圍（不需要開任何效果也會生效）；開著真實光影（environment）時用它的 */
   toneMapping: ToneMappingName;
-  /** 曝光 */
+  /** 曝光；開著真實光影時乘上它的曝光 */
   exposure: number;
   /** 光暈：亮的地方向外發光 */
   bloom: {
@@ -426,6 +427,17 @@ export class PostProcessingPlugin implements Plugin {
    * 繪製一幀（畫到目前的繪製目標）。有後製效果時回傳 'encoded'：已經做過色調映射、轉成 sRGB；
    * 有 overlay 時把介面一起疊上去、直接畫到畫布，回傳 'composited'
    */
+  /**
+   * 這一幀用的色調映射與曝光：開著真實光影（setEnvironment、場景設定 environment）時用它的
+   * （天空的亮度是照它的曝光調的），曝光再乘上後製的 exposure；沒有時用後製的設定
+   */
+  private toneMapping(): { name: ToneMappingName; exposure: number } {
+    const s = this.settings;
+    const env = this.render ? getEnvironment(this.render) : null;
+    if (env) return { name: env.toneMapping, exposure: env.exposure * s.exposure };
+    return { name: s.toneMapping, exposure: s.exposure };
+  }
+
   private draw(
     scene: THREE.Scene,
     camera: THREE.Camera,
@@ -433,9 +445,9 @@ export class PostProcessingPlugin implements Plugin {
   ): 'encoded' | 'composited' | undefined {
     const render = this.render!;
     const renderer = render.renderer as WebGPURenderer;
-    const s = this.settings;
-    renderer.toneMapping = TONE_MAPPING[s.toneMapping];
-    renderer.toneMappingExposure = s.exposure;
+    const tone = this.toneMapping();
+    renderer.toneMapping = TONE_MAPPING[tone.name];
+    renderer.toneMappingExposure = tone.exposure;
     try {
       return this.drawFrame(scene, camera, overlay);
     } finally {
@@ -451,13 +463,12 @@ export class PostProcessingPlugin implements Plugin {
   ): 'encoded' | 'composited' | undefined {
     const render = this.render!;
     const renderer = render.renderer as WebGPURenderer;
-    const s = this.settings;
     const signature = this.signature(camera, overlay);
     if (signature === null) {
       // 沒有任何效果：直接繪製（色調映射由繪製器處理）
       if (this.chain) this.park(this.chain);
       this.chain = null;
-      renderer.toneMapping = TONE_MAPPING[s.toneMapping];
+      renderer.toneMapping = TONE_MAPPING[this.toneMapping().name];
       renderer.render(scene, camera);
       return undefined;
     }
@@ -466,7 +477,7 @@ export class PostProcessingPlugin implements Plugin {
       const cached = this.cache.get(signature);
       this.cache.delete(signature);
       this.chain = cached ?? this.build(signature, scene, camera, overlay);
-      renderer.toneMapping = TONE_MAPPING[s.toneMapping];
+      renderer.toneMapping = TONE_MAPPING[this.toneMapping().name];
     }
     const c = this.chain!;
     this.update(camera);
@@ -570,7 +581,7 @@ export class PostProcessingPlugin implements Plugin {
     if (names.length === 2 && !overlay) return null;
     if (overlay) names.push(`overlay:${overlay.key}`);
     const msaa = s.antialias === 'msaa' ? `msaa${s.msaaSamples}` : 'single';
-    return `${names.join(',')}|${msaa}|${s.toneMapping}|${camera.uuid}`;
+    return `${names.join(',')}|${msaa}|${this.toneMapping().name}|${camera.uuid}`;
   }
 
   private build(
@@ -807,7 +818,7 @@ export class PostProcessingPlugin implements Plugin {
       chain.scenePass.setResolutionScale(TINY_SCALE);
       for (const t of chain.sceneTextures) t.setResolutionScale(TINY_SCALE);
       if (chain.ao) chain.ao.resolutionScale = TINY_SCALE;
-      renderer.toneMapping = TONE_MAPPING[this.settings.toneMapping];
+      renderer.toneMapping = TONE_MAPPING[this.toneMapping().name];
       // 著色器在背景編譯；編譯完 afterFrame 會再畫一次（有些效果第一次畫完才決定最終的著色器）
       chain.pipeline.render();
       this.park(chain, false);

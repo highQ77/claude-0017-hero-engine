@@ -588,6 +588,68 @@ async function main() {
     );
     if (await evaluate("document.querySelectorAll('.side > .sec.collapsed').length")) throw new Error('沒有全部展開');
   });
+  await step('視角導覽：數字鍵盤、拖曳左上角的軸', async () => {
+    const r = JSON.parse(
+      await evaluate(
+        "(()=>{const e=document.querySelector('.nav-gizmo');if(!e)throw new Error('沒有視角導覽');const r=e.getBoundingClientRect();return JSON.stringify([r.left+r.width/2,r.top+r.height/2])})()",
+      ),
+    );
+    await key('Numpad7', '7');
+    await sleep(500);
+    await key('Numpad1', '1');
+    await sleep(500);
+    await mouse('mouseMoved', r[0], r[1] + 20);
+    await mouse('mousePressed', r[0], r[1] + 20, 1);
+    for (let i = 1; i <= 8; i++) {
+      await mouse('mouseMoved', r[0] + i * 4, r[1] + 20 - i * 2, 1);
+      await sleep(16);
+    }
+    await mouse('mouseReleased', r[0] + 32, r[1] + 4);
+    await sleep(300);
+    await key('KeyF', 'f');
+  });
+  await step('真實光影：開、改時間與雲量、程式碼、關', async () => {
+    const r = await evaluate(`(async()=>{
+      const $=(id)=>document.getElementById(id);
+      const on=$('lightOn'), real=$('lightReal');
+      const wasOn=on.checked, wasReal=real.checked;
+      if(!on.checked) on.click();
+      if(!real.checked) real.click();
+      if($('lightRealBox').hidden) throw new Error('真實光影的選項沒有顯示');
+      for (const [id,v] of [['lightHour','17.5'],['lightClouds','0.7'],['lightExposure','0.6']]) { $(id).value=v; $(id).dispatchEvent(new Event('input')); }
+      await new Promise(r=>setTimeout(r,600));
+      const code=$('codeBox').textContent;
+      if(!code.includes('setEnvironment(world, { hour: 17.5')) throw new Error('程式碼沒有 setEnvironment：'+code.slice(-200));
+      if(!/<environment [^>]*clouds="0[.]7"/.test(code)) throw new Error('程式碼沒有場景設定');
+      real.click();
+      await new Promise(r=>setTimeout(r,300));
+      if(/setEnvironment/.test($('codeBox').textContent)) throw new Error('關掉後程式碼還有 setEnvironment');
+      if(wasReal) real.click();
+      if(!wasOn) on.click();
+      return 'ok';
+    })()`);
+    if (r !== 'ok') throw new Error(r);
+  });
+  await step('AO：開、調強度、程式碼、關', async () => {
+    const r = await evaluate(`(async()=>{
+      const $=(id)=>document.getElementById(id);
+      const on=$('aoOn');
+      if(on.checked) on.click();
+      on.click();
+      if($('aoBox').hidden) throw new Error('AO 的選項沒有顯示');
+      if($('toSceneRow').hidden) throw new Error('沒有「加到遊戲場景」');
+      $('aoIntensity').value='1.5'; $('aoIntensity').dispatchEvent(new Event('input'));
+      await new Promise(r=>setTimeout(r,800));
+      const code=$('codeBox').textContent;
+      if(!code.includes('ao: { enabled: true, radius: 2, intensity: 1.5 }')) throw new Error('程式碼沒有 AO：'+code.slice(-300));
+      on.click();
+      await new Promise(r=>setTimeout(r,300));
+      if(!$('aoBox').hidden) throw new Error('關掉後還顯示 AO 的選項');
+      if($('codeBox').textContent.includes('PostProcessingPlugin')) throw new Error('關掉後程式碼還有 AO');
+      return 'ok';
+    })()`);
+    if (r !== 'ok') throw new Error(r);
+  });
   await step('貼花：點一下貼上、旋轉、刪掉', async () => {
     await key('KeyV', 'v');
     await mouse('mouseMoved', 520, 520);

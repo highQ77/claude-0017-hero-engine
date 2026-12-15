@@ -4,6 +4,10 @@
        玩家、AI、球、挖坑在 src/main.ts -->
   <Settings background="#9fc4e8">
     <fog color="#9fc4e8" near="120" far="300"/>
+    <environment hour="16.5" azimuth="0" clouds="0.35" haze="3" sun="5" ambient="1" exposure="0.5" shadowArea="192"/>
+    <postfx>
+      <ao enabled="true" radius="2" intensity=".5"/>
+    </postfx>
   </Settings>
   <Entity id="camera" name="攝影機（跟著玩家）">
     <Transform position="6 17 38" rotation="-26.565 0 0"/>
@@ -20,15 +24,6 @@
   <Entity id="island" name="島">
     <Transform/>
     <Terrain src="terrain/island.terrain.json" castShadow="true"/>
-  </Entity>
-  <Entity id="sea" name="海（島外面的海；島上的水面是地形的 water，水位 0）">
-    <Transform position="0 -0.05 0"/>
-    <MeshRenderer receiveShadow="true">
-      <geometry plane="600" rotation="-1.5707963 0 0"/>
-      <material>
-        <standard color="#2f6f96" roughness="0.15" metalness="0.1"/>
-      </material>
-    </MeshRenderer>
   </Entity>
   <Entity id="player" name="玩家">
     <Transform position="6 5 14"/>

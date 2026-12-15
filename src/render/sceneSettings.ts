@@ -3,16 +3,42 @@
  *   "background": "#223344"（null 代表透明，不清除背景）
  *   "fog": { "color": "#aabbcc", "near": 10, "far": 60 }   線性霧
  *   "fog": { "color": "#aabbcc", "density": 0.03 }         指數霧（越遠越濃）
+ *   "environment": { "hour": 16, "clouds": 0.3 }            真實光影（天空、天空光、太陽；見 environment.ts）
  */
 import * as THREE from 'three';
 import type { SceneSettingHandler } from '../scene/SceneFile';
 import { isObject } from '../scene/json';
+import { type EnvironmentSettings, environmentSettings } from './environment';
 
 const isColor = (v: unknown) => typeof v === 'string' || typeof v === 'number';
 
-/** 依繪製外掛的 three.js 場景建立設定的處理方式 */
-export function renderSettings(scene: () => THREE.Scene): SceneSettingHandler[] {
+/**
+ * 依繪製外掛的 three.js 場景建立設定的處理方式
+ * @param scene 繪製的場景
+ * @param environment 開、關真實光影（setEnvironment）；省略時不處理 environment
+ */
+export function renderSettings(
+  scene: () => THREE.Scene,
+  environment?: {
+    /** 現在的設定（沒開時 null） */
+    get(): EnvironmentSettings | null;
+    /** 開、改（設定）或關（null） */
+    set(settings: EnvironmentSettings | null): void;
+  },
+): SceneSettingHandler[] {
+  const handlers: SceneSettingHandler[] = [];
+  if (environment)
+    handlers.push({
+      key: 'environment',
+      apply(value) {
+        const next = value === null || value === false ? null : environmentSettings(value);
+        const prev = environment.get();
+        environment.set(next);
+        return () => environment.set(prev);
+      },
+    });
   return [
+    ...handlers,
     {
       key: 'background',
       apply(value) {

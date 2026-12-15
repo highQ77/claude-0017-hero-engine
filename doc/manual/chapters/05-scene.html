@@ -230,9 +230,11 @@ scenePlugin.codecs.register(plainCodec(Health)); // 檔案裡寫 "Health": { "cu
   <tbody>
     <tr><td><code>background</code></td><td><code>"#223344"</code>，或 <code>null</code>（透明）</td><td><code>RenderPlugin</code></td></tr>
     <tr><td><code>fog</code></td><td><code>{ "color", "near", "far" }</code>（線性）或 <code>{ "color", "density" }</code>（指數）</td><td><code>RenderPlugin</code></td></tr>
+    <tr><td><code>environment</code></td><td>真實光影：<code>{ "hour": 16, "clouds": 0.3 }</code>，沒寫的欄位用預設值（見下面）</td><td><code>RenderPlugin</code></td></tr>
     <tr><td><code>postfx</code></td><td>和 <code>PostFxSettings</code> 一樣，只寫要改的，例如 <code>{ "bloom": { "enabled": true } }</code></td><td><code>PostProcessingPlugin</code></td></tr>
     <tr><td><code>navGrid</code></td><td><code>{ "min": [x, z], "max": [x, z], "cellSize", "y", "walkable": [可走, 擋住, 可走…] }</code></td><td><code>AIPlugin</code></td></tr>
   </tbody>
 </table>
+<p><code>environment</code>（真實光影）：物理天空（大氣散射、雲）、用天空產生的天空光（環境貼圖）、跟著攝影機的太陽陰影、ACES 色調映射。欄位：<code>hour</code>（0～24 點）、<code>azimuth</code>（太陽路徑的方位，度）、<code>sky</code>（畫天空）、<code>clouds</code>（雲量 0～1）、<code>haze</code>（混濁 1～20）、<code>sun</code>（太陽亮度）、<code>ambient</code>（天空光）、<code>fog</code>（大氣的霧的濃度）、<code>exposure</code>（曝光）、<code>toneMapping</code>（<code>aces</code>、<code>agx</code>、<code>neutral</code>、<code>none</code>）、<code>shadows</code>、<code>shadowArea</code>（陰影範圍，公尺）、<code>shadowMapSize</code>、<code>replaceLights</code>（預設 true：場景的平行光、半球光、環境光不發光，換成太陽與天空光；點光源、聚光燈照常）。XML 寫成 <code>&lt;environment hour="16" clouds="0.3"/&gt;</code>。程式裡用 <code>setEnvironment(world, { hour: 16 })</code>（<code>@engine/render</code>；<code>null</code> 關掉），改設定不會重建天空，可以每幀改時間做日夜循環。有安裝後製外掛時，後製用真實光影的色調映射，曝光是兩邊相乘（後製的 <code>exposure</code> 預設 1，就是真實光影的曝光）。</p>
 <p><code>navGrid</code> 的 <code>walkable</code> 是「可走、擋住」交替的格數（一列一列，從最小角開始），省略代表全部可走；程式裡可以用 <code>navGridToFile</code>、<code>navGridFromFile</code>（<code>@engine/ai</code>）轉換。自己的外掛也可以登記設定：<code>scenePlugin.codecs.registerSetting({ key, apply(value, ctx) { …; return 恢復的函式 } })</code>。</p>
 <p>程式裡也可以直接讀寫：<code>sceneFile.spawn(world, 資料)</code> 建立實體，<code>sceneFile.write(world, 實體清單)</code> 存成場景檔，<code>sceneFile.stringify(資料)</code> 轉成 JSON 文字，<code>sceneFile.stringifyXml(資料)</code> 轉成 XML 文字；<code>sceneFile.parse(文字)</code> 兩種都能讀。</p>

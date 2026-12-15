@@ -38,6 +38,8 @@ export const ENGINE_DEPS = [
     'loaders/TTFLoader.js',
     'libs/meshopt_decoder.module.js',
     'utils/SkeletonUtils.js',
+    // 真實光影的物理天空（src/render/environment.ts）
+    'objects/SkyMesh.js',
     // 後製（TSL 節點）
     'tsl/display/BloomNode.js',
     // 毛玻璃（介面的 backdropBlur）

@@ -9,8 +9,9 @@
  * 看不到的區塊不畫（視錐剔除），超過 distance 的區塊隱藏。
  */
 import * as THREE from 'three';
-import { MeshStandardNodeMaterial } from 'three/webgpu';
+import { MeshPhysicalNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
 import { foliageAtlas } from './foliageAtlas';
+import { type FoliageSurface, SHAPE_SURFACES, SURFACE_STYLE, foliageSurfaceTexture } from './foliageSurfaces';
 import { tsl } from '../render/tsl';
 import type { TerrainFoliageDef, TerrainFoliageShape } from './terrainFile';
 import { FOLIAGE_SHAPE_KINDS, foliageShapeCollider, foliageShapeParams, generateFoliageShape } from './foliageShapes';
@@ -66,29 +67,135 @@ export function foliageDefCollider(def: TerrainFoliageDef, geometry: THREE.Buffe
 /** 用葉片卡的形狀（風吹、兩面、不用平面著色） */
 const LEAFY = new Set<TerrainFoliageShape>(['tree', 'pine', 'bush', 'grass', 'flower']);
 
+type Node = ReturnType<typeof tsl.float>;
+
+/** 一種表面取樣的結果（零件座標）：擾動過的法線、高度（0 凹～1 凸）、粗糙度 */
+interface SurfaceSample {
+  normal: Node;
+  height: Node;
+  roughness: Node;
+}
+
+/** 圓管零件：照 tubeUv 貼，法線貼圖的切線座標由沿著中心線的方向（axis）與法線算出來 */
+function tubeSurface(kind: FoliageSurface, n: Node): SurfaceSample {
+  const { attribute, texture, normalize, cross, dot } = tsl;
+  const t = texture(foliageSurfaceTexture(kind), attribute('tubeUv', 'vec2'));
+  const g = t.xy.mul(2).sub(1).mul(SURFACE_STYLE[kind].normal);
+  const axis = attribute('axis', 'vec3');
+  const b = normalize(axis.sub(n.mul(dot(axis, n))));
+  const tn = cross(b, n);
+  return { normal: normalize(n.add(tn.mul(g.x)).add(b.mul(g.y))), height: t.z, roughness: t.w };
+}
+
+/** 其他實心零件：三向投影（照法線的方向混合 x、y、z 三個平面的投影），法線用 UDN 混合 */
+function triplanarSurface(kind: FoliageSurface, n: Node): SurfaceSample {
+  const { texture, positionGeometry, abs, pow, normalize, vec3 } = tsl;
+  const style = SURFACE_STYLE[kind];
+  const map = foliageSurfaceTexture(kind);
+  const p = positionGeometry.mul(style.scale);
+  const w0 = pow(abs(n), vec3(4, 4, 4));
+  const w = w0.div(w0.x.add(w0.y).add(w0.z));
+  const tx = texture(map, p.zy);
+  const ty = texture(map, p.xz);
+  const tz = texture(map, p.xy);
+  const gx = tx.xy.mul(2).sub(1);
+  const gy = ty.xy.mul(2).sub(1);
+  const gz = tz.xy.mul(2).sub(1);
+  const detail = vec3(0, gx.y, gx.x)
+    .mul(w.x)
+    .add(vec3(gy.x, 0, gy.y).mul(w.y))
+    .add(vec3(gz.x, gz.y, 0).mul(w.z))
+    .mul(style.normal);
+  const mix3 = (c: 'z' | 'w') => tx[c].mul(w.x).add(ty[c].mul(w.y)).add(tz[c].mul(w.z));
+  return { normal: normalize(n.add(detail)), height: mix3('z'), roughness: mix3('w') };
+}
+
 /**
- * 內建形狀的材質（頂點顏色、低多邊形的平面著色；草兩面都畫）
+ * 內建形狀的材質：物理材質（PBR，金屬度 0、粗糙度照表面）。
+ * - 葉片卡：葉片圖集（透明的地方挖掉）乘上頂點顏色，兩面都畫、風吹
+ * - 樹皮、岩石、木頭切面、蘑菇：程式產生的表面貼圖（foliageSurfaces.ts）給法線、凹凸、粗糙度；
+ *   凹的地方顏色暗一點、環境光被遮（AO）。岩石朝上的面長一點苔蘚
+ * - 烘焙的遮蔽（頂點的 occl）：樹冠裡面、草的根部、貼著地面的地方環境光比較少
+ * - 水晶：清漆、高折射率、薄膜干涉的物理材質，邊緣稍微發光
  * @param shape 形狀
  * @param distance 顯示距離（公尺；0 是一直畫）：接近這個距離時逐個像素淡出
  */
 export function foliageShapeMaterial(shape: TerrainFoliageShape, distance = 0): THREE.Material {
   const leafy = LEAFY.has(shape);
-  // 葉片圖集（灰階＋透明度）乘上頂點顏色；透明的地方挖掉（陰影也一樣）
-  const m = new MeshStandardNodeMaterial({ vertexColors: true, roughness: leafy ? 0.75 : 0.9, metalness: 0 });
+  const crystal = shape === 'crystal';
+  const { attribute, normalGeometry, normalLocal, transformNormalToView, select, float, vec3, vec4, mix, clamp } = tsl;
+  // 葉片卡的粗糙度：葉子有一層蠟（有一點反光），草、花瓣霧一點
+  const cardRoughness = shape === 'grass' ? 0.7 : shape === 'flower' ? 0.55 : 0.6;
+  const m = crystal
+    ? new MeshPhysicalNodeMaterial({
+        roughness: 0.06,
+        metalness: 0,
+        clearcoat: 1,
+        clearcoatRoughness: 0.04,
+        ior: 1.55,
+        iridescence: 0.35,
+        iridescenceIOR: 1.3,
+      })
+    : new MeshStandardNodeMaterial({ roughness: cardRoughness, metalness: 0 });
+  // 葉片圖集（灰階＋透明度）：透明的地方挖掉（陰影也一樣）；實心零件取圖集右下角的白色
   m.map = foliageAtlas();
   m.alphaTest = 0.5;
-  // 葉片卡兩面都畫（法線是從樹冠往外的，兩面一樣亮）；實心的低多邊形用平面著色。樹樁、倒木的圓柱沒有封口
-  m.side = leafy || shape === 'stump' || shape === 'log' ? THREE.DoubleSide : THREE.FrontSide;
-  m.flatShading = !leafy;
+  // 葉片卡、樹幹、蘑菇的菌褶、花瓣從背面也看得到：兩面都畫。石頭、水晶是封閉的：只畫正面
+  m.side = shape === 'rock' || crystal ? THREE.FrontSide : THREE.DoubleSide;
   // 風吹：越高、越靠葉子晃得越多（每個頂點的 sway），每一棵的相位不同（instanceIndex）
   if (leafy) {
-    const { positionLocal, attribute, time, sin, cos, float, instanceIndex, vec3 } = tsl;
+    const { positionLocal, time, sin, cos, instanceIndex } = tsl;
     const sway = attribute('sway', 'float');
     const phase = float(instanceIndex).mul(1.618).add(positionLocal.x.mul(0.6)).add(positionLocal.z.mul(0.4));
     const amp = shape === 'grass' || shape === 'flower' ? 0.08 : 0.12;
     const wind = vec3(sin(time.mul(1.3).add(phase)), 0, cos(time.mul(1.1).add(phase.mul(1.3)))).mul(sway.mul(amp));
     m.positionNode = positionLocal.add(wind);
   }
+  // 表面：surf 0 葉片卡、1 圓管、2 其他實心零件（foliageShapes 的 merge）
+  const surf = attribute('surf', 'float');
+  const occl = attribute('occl', 'float');
+  // 葉片卡直接用頂點的法線（預設的兩面材質從背面看時法線會翻過來，朝上的法線變朝下、變黑）；
+  // 石頭、水晶的頂點法線就是每一面的法線（平面的樣子）
+  const n0 = leafy ? normalLocal : normalGeometry;
+  let normal: Node = n0;
+  let height: Node = float(0.5);
+  let roughness: Node = float(crystal ? 0.06 : cardRoughness);
+  let cavity: Node = float(1);
+  const { tube: tubeKind, solid: solidKind } = SHAPE_SURFACES[shape];
+  const layers: [Node, FoliageSurface, SurfaceSample][] = [];
+  if (tubeKind) layers.push([surf.sub(1).abs().lessThan(0.5), tubeKind, tubeSurface(tubeKind, n0)]);
+  if (solidKind) layers.push([surf.greaterThan(1.5), solidKind, triplanarSurface(solidKind, n0)]);
+  for (const [on, kind, s] of layers) {
+    normal = select(on, s.normal, normal);
+    height = select(on, s.height, height);
+    roughness = select(on, s.roughness, roughness);
+    cavity = select(on, float(SURFACE_STYLE[kind].cavity), cavity);
+  }
+  // 顏色：圖集 × 頂點顏色 × 凹凸（凹的暗、凸的亮一點，平均不變）
+  const { materialColor, vertexColor, smoothstep } = tsl;
+  const relief = clamp(height.sub(0.5).mul(float(1).sub(cavity)).mul(2).add(1), 0, 1.25);
+  let rgb = materialColor.rgb.mul(vertexColor(0).rgb).mul(relief);
+  if (solidKind === 'rock') {
+    // 苔蘚：朝上、凹下去的地方（零件座標的上方；石頭只會繞著垂直軸轉）
+    const moss = smoothstep(0.55, 0.9, normal.y)
+      .mul(smoothstep(0.62, 0.35, height))
+      .mul(0.55);
+    rgb = mix(rgb, vec3(0.2, 0.27, 0.11), moss);
+    roughness = mix(roughness, float(0.95), moss);
+  }
+  m.colorNode = vec4(rgb, materialColor.a);
+  m.roughnessNode = roughness;
+  // 環境光的遮蔽：烘焙的（樹冠裡、根部）× 凹處
+  m.aoNode = occl.mul(mix(float(1), height.mul(0.7).add(0.3), float(1).sub(cavity)));
+  if (crystal) {
+    // 邊緣稍微發光（看起來像光在水晶裡面散射）
+    const { normalView, positionViewDirection, dot, pow } = tsl;
+    const fresnel = pow(float(1).sub(dot(normalView, positionViewDirection).abs()), 3);
+    m.emissiveNode = rgb.mul(fresnel.mul(0.6).add(0.08));
+  }
+  // 法線：零件座標的（FoliageMesh 再乘上每一棵的轉向，見 instancedFoliageMaterial）
+  m.normalNode = transformNormalToView(normal).normalize();
+  m.userData.localNormal = normal;
   // 顯示距離：在 GPU 上逐個像素淡出（最後 20% 的距離用抖動慢慢變少），整塊區塊不會突然消失；
   // 超過距離的區塊整塊不畫（TerrainController.cullFoliage）
   if (distance > 0) {
@@ -252,8 +359,10 @@ export function instancedFoliageMaterial(base: THREE.Material): THREE.Material {
   const skip = new Set(['uuid', 'id', 'version', '_listeners']);
   for (const [k, v] of Object.entries(node)) if (!skip.has(k)) (out as unknown as Record<string, unknown>)[k] = v;
   out.positionNode = im.mul(vec4(local.xyz, 1)).xyz;
-  if (!node.flatShading && !node.normalNode)
-    out.normalNode = transformNormalToView(mat3(im).mul(normalLocal).normalize()).normalize();
+  // 法線也乘上每一棵的轉向（內建形狀的材質把零件座標的法線放在 userData.localNormal：頂點法線或貼圖擾動過的）
+  const localNormal = (base.userData.localNormal ?? normalLocal) as typeof normalLocal;
+  if (!node.flatShading && (!node.normalNode || base.userData.localNormal))
+    out.normalNode = transformNormalToView(mat3(im).mul(localNormal).normalize()).normalize();
   m = out;
   instancedMaterials.set(base, m);
   return m;

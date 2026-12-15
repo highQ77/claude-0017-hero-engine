@@ -17,6 +17,7 @@ import type { ChannelMap } from './brushes';
 import type { GridRect, Heightmap } from './heightmap';
 import type { TerrainEdges, TerrainLayerDef, TerrainWaterDef } from './terrainFile';
 import { takePrebuiltMesh, terrainMeshArrays } from './meshArrays';
+import { gerstnerWaves, waterRippleTexture } from './waterWaves';
 
 /**
  * 建立地形的網格幾何（平的：高度由材質從高度貼圖讀；外框用高度圖的範圍）
@@ -888,8 +889,10 @@ export function createTerrainMaterial(
 
 /**
  * 水面：一片水平的網格放在水位，顏色依水深（水位減地面的高度，從高度貼圖算，不用深度緩衝）
- * 從淺水漸變到深水、越深越不透明，岸邊有一圈白色的浪；波紋是幾組正弦波疊起來的法線（隨時間移動）。
- * swell 大於 0 時水面真的上下起伏（海浪，淺水的地方變小，不會淹上岸）；斜著看時反射天空的顏色（菲涅耳）。
+ * 從淺水漸變到深水、越深越不透明。波紋是程式產生的法線貼圖（兩種大小往不同方向捲動，加上陣風：有的地方強、有的地方平靜）；
+ * 岸邊的浪花一波一波往岸上推（被雜訊打散）。swell 大於 0 時水面真的起伏：幾組隨機的 Gerstner 波
+ * （方向集中在風向 wind、速度照深水的色散關係，波峰尖、波谷寬，尖的波峰有白浪；淺水的地方變小，不會淹上岸）。
+ * 同一個 seed 同樣的海；斜著看時反射天空的顏色（菲涅耳）。見 waterWaves.ts
  * 改了高度（筆刷）水深跟著變，不用重建
  * @param water 水面的設定
  * @param heights 地形的高度貼圖與高度圖
@@ -928,12 +931,16 @@ export function createWaterMesh(
     dot,
     pow,
     max,
+    positionGeometry,
+    texture,
+    vec2,
   } = tsl;
   const cols = hm.cols;
   const rows = hm.rows;
   // 地面的高度：這一點周圍四個格點雙線性內插（和 Heightmap.sample 差不多）
-  const fc = clamp(positionLocal.x.add(hm.sizeX / 2).div(hm.cellX), 0, cols - 1);
-  const fr = clamp(positionLocal.z.add(hm.sizeZ / 2).div(hm.cellZ), 0, rows - 1);
+  // （用網格原本的位置：海浪會把頂點前後移動）
+  const fc = clamp(positionGeometry.x.add(hm.sizeX / 2).div(hm.cellX), 0, cols - 1);
+  const fr = clamp(positionGeometry.z.add(hm.sizeZ / 2).div(hm.cellZ), 0, rows - 1);
   const c0 = int(fc.floor());
   const r0 = int(fr.floor());
   const c1 = int(clamp(fc.floor().add(1), 0, cols - 1));
@@ -943,76 +950,122 @@ export function createWaterMesh(
   const v = fr.fract();
   const ground = mix(mix(at(c0, r0), at(c1, r0), u), mix(at(c0, r1), at(c1, r1), u), v);
   const level = uniform(water.level);
-  // 海浪：幾組長波長的正弦波（水深 2 公尺以內慢慢變小）
+  const P = positionGeometry; // 水面網格原本的位置（地形的區域座標；海浪的移動不算）
+  const seed = water.seed ?? 1;
+  const wind = water.wind ?? 30;
+  // 海浪：幾組隨機的 Gerstner 波（waterWaves.ts），水深 2 公尺以內慢慢變小
   const swell = water.swell ?? 0;
   const calm = smoothstep(0, 2, level.sub(ground));
   let wave = float(0);
+  let shiftX = float(0);
+  let shiftZ = float(0);
   let wdx = float(0);
   let wdz = float(0);
-  if (swell > 0)
-    for (const [kx, kz, speed, a] of [
-      [0.16, 0.05, 0.9, 0.5],
-      [-0.07, 0.19, 0.75, 0.3],
-      [0.23, -0.17, 1.2, 0.2],
-    ]) {
-      const phase = positionLocal.x.mul(kx).add(positionLocal.z.mul(kz)).add(time.mul(speed));
-      wave = wave.add(sin(phase).mul(swell * a));
-      const k = cos(phase).mul(swell * a);
-      wdx = wdx.add(k.mul(kx));
-      wdz = wdz.add(k.mul(kz));
-    }
+  // 水面被擠壓的程度（Jacobian 的近似）：小於 1 的地方是尖的波峰，會有白浪
+  let squeeze = float(0);
+  for (const w of gerstnerWaves(swell, wind, seed)) {
+    const phase = P.x
+      .mul(w.k * w.dirX)
+      .add(P.z.mul(w.k * w.dirZ))
+      .sub(time.mul(w.omega))
+      .add(w.phase);
+    const s = sin(phase);
+    const c = cos(phase);
+    wave = wave.add(s.mul(w.amplitude));
+    shiftX = shiftX.add(c.mul(w.steepness * w.amplitude * w.dirX));
+    shiftZ = shiftZ.add(c.mul(w.steepness * w.amplitude * w.dirZ));
+    const ka = c.mul(w.k * w.amplitude);
+    wdx = wdx.add(ka.mul(w.dirX));
+    wdz = wdz.add(ka.mul(w.dirZ));
+    squeeze = squeeze.add(s.mul(w.steepness * w.k * w.amplitude));
+  }
   wave = wave.mul(calm);
+  const baseDepth = level.sub(ground);
   const depth = level.add(wave).sub(ground);
   const t = clamp(depth.div(water.depth), 0, 1);
   const shallow = uniform(new THREE.Color(water.color));
   const deep = uniform(new THREE.Color(water.deepColor));
-  // 岸邊的浪：水深 0～0.3 公尺的地方變白
-  const foam = float(1)
-    .sub(smoothstep(0, 0.3, depth))
+  // 波紋：程式產生的法線貼圖，兩種大小往不同方向捲動（大的順著風、小的斜著），疊起來看不出重複；
+  // 再用很大的尺度當陣風：有的地方波紋強、有的地方平靜
+  const ripple = waterRippleTexture(seed);
+  const flow = (sx: number, sz: number, speed: number, angle: number) => {
+    const a = (angle * Math.PI) / 180;
+    return vec2(P.x.div(sx), P.z.div(sz)).add(vec2(time.mul(speed * Math.cos(a)), time.mul(speed * Math.sin(a))));
+  };
+  const ripA = texture(ripple, flow(11, 11, 0.045, wind));
+  const ripB = texture(ripple, flow(4.3, 4.3, 0.09, wind + 70));
+  const gust = texture(ripple, flow(97, 97, 0.006, wind)).b;
+  // 遠的地方波紋變弱（太細的波紋在遠處會變成一條一條反光的線）
+  const far = float(1).div(cameraPosition.sub(positionWorld).length().div(45).add(1));
+  const strength = mix(float(0.3), float(1.3), smoothstep(0.25, 0.75, gust))
+    .mul(water.waves * 0.45)
+    .mul(far.mul(0.75).add(0.25));
+  const slope = ripA.xy.mul(2).sub(1).add(ripB.xy.mul(2).sub(1).mul(0.55)).mul(strength);
+  // 浪花：岸邊一波一波往岸上推（水深的等高線往淺的地方移動，被雜訊打散），最靠岸的一圈一直是白的；
+  // 有海浪時波峰（被擠壓的地方）有白浪
+  const lively = Math.min(1, water.waves + swell);
+  const breakup = texture(ripple, flow(2.7, 2.7, 0.05, wind + 20)).b;
+  const bands = sin(baseDepth.mul(5).sub(time.mul(1.3)).add(gust.mul(6)))
+    .mul(0.5)
+    .add(0.5);
+  const shore = smoothstep(0.7, 0.98, bands)
+    .mul(float(1).sub(smoothstep(0.1, 1.2, baseDepth)))
+    .mul(lively);
+  const edge = float(1)
+    .sub(smoothstep(0, 0.25, depth))
     .mul(smoothstep(-0.05, 0.02, depth));
-  const color = mix(shallow, deep, t).add(vec3(0.85, 0.9, 0.95).mul(foam).mul(0.6));
-  const alpha = clamp(mix(float(0.25), float(water.opacity), t.sqrt()).add(foam.mul(0.4)), 0, 1);
-  // 波紋：幾組不同方向、波長的正弦波，法線用它們的斜率
-  const amp = water.waves * 0.06;
-  let dx = float(0);
-  let dz = float(0);
-  for (const [kx, kz, speed, a] of [
-    [0.9, 0.35, 1.3, 1],
-    [-0.4, 1.1, 1.1, 0.7],
-    [1.7, -1.3, 1.9, 0.35],
-    [-2.6, -0.9, 2.4, 0.2],
-  ]) {
-    const phase = positionLocal.x.mul(kx).add(positionLocal.z.mul(kz)).add(time.mul(speed));
-    const k = cos(phase).mul(amp * a);
-    dx = dx.add(k.mul(kx));
-    dz = dz.add(k.mul(kz));
-  }
-  const normal = normalize(vec3(dx.add(wdx.mul(calm)).negate(), 1, dz.add(wdz.mul(calm)).negate()));
+  const crest = smoothstep(0.55, 0.75, squeeze).mul(calm);
+  const foamMask = max(edge, max(shore.mul(0.85), crest.mul(0.9)));
+  const foam = clamp(foamMask.sub(float(1).sub(breakup).mul(0.75)).mul(2.6), 0, 1).max(edge.mul(0.55));
+  // 顏色：淺水到深水；波峰透光、亮一點（水的次表面散射的感覺）
+  const lift = clamp(wave.div(Math.max(0.01, swell)), 0, 1).mul(0.12);
+  const color = mix(shallow, deep, t)
+    .mul(float(1).add(lift))
+    .add(vec3(0.85, 0.9, 0.95).mul(foam).mul(0.65));
+  // 延伸到地形外面時：外面沒有海底，透過去是背景，接近地形的邊（最後 15 公尺）慢慢變成不透明，看不出接縫
+  const outside =
+    (water.extend ?? 0) > 0 && !rect && !quads
+      ? smoothstep(-15, 0, max(P.x.abs().sub(hm.sizeX / 2), P.z.abs().sub(hm.sizeZ / 2)))
+      : float(0);
+  const alpha = clamp(mix(float(0.25), float(water.opacity), t.sqrt()).add(foam.mul(0.5)).add(outside), 0, 1);
+  const normal = normalize(
+    vec3(
+      slope.x.add(wdx.mul(calm)).negate(),
+      float(1).sub(squeeze.mul(calm).mul(0.5)),
+      slope.y.add(wdz.mul(calm)).negate(),
+    ),
+  );
   // 反射天空：越斜著看越像天空的顏色、越不透明（菲涅耳）
   const reflection = water.reflection ?? 0.6;
   const sky = uniform(new THREE.Color(water.sky ?? '#9cc7f0'));
   const view = normalize(cameraPosition.sub(positionWorld));
-  const fresnel = pow(float(1).sub(clamp(dot(normal, view), 0, 1)), 4).mul(reflection);
+  const fresnel = pow(float(1).sub(clamp(dot(normal, view), 0, 1)), 4)
+    .mul(reflection)
+    .mul(float(1).sub(foam));
   const material = new MeshStandardNodeMaterial({
     transparent: true,
     depthWrite: false,
-    roughness: 0.08,
+    roughness: 0.04,
     metalness: 0,
   });
   material.colorNode = mix(color, sky, fresnel);
   material.opacityNode = clamp(max(alpha, fresnel), 0, 1);
+  // 浪花是粗糙的（不反光）
+  material.roughnessNode = mix(float(0.04), float(0.85), foam);
   material.normalNode = transformNormalToView(normal);
-  if (swell > 0) material.positionNode = positionLocal.add(vec3(0, wave, 0));
+  if (swell > 0) material.positionNode = positionLocal.add(vec3(shiftX.mul(calm), wave, shiftZ.mul(calm)));
   // 從水面下往上看也看得到水面
   if (water.underwater !== false) material.side = THREE.DoubleSide;
   material.name = 'water';
   // 有海浪時水面要分成小格子才能起伏（每 2 公尺左右一格，最多 256 × 256）
   const seg = (n: number) => (swell > 0 ? Math.max(1, Math.min(256, Math.ceil(n / 2))) : 1);
   // 湖：範圍裁到地形裡（網格的頂點就是地形的區域座標，著色器用它找地面的高度）
-  const x0 = rect ? Math.max(-hm.sizeX / 2, rect[0]) : -hm.sizeX / 2;
-  const z0 = rect ? Math.max(-hm.sizeZ / 2, rect[1]) : -hm.sizeZ / 2;
-  const x1 = rect ? Math.min(hm.sizeX / 2, rect[2]) : hm.sizeX / 2;
-  const z1 = rect ? Math.min(hm.sizeZ / 2, rect[3]) : hm.sizeZ / 2;
+  // 整塊地形的水面（海）可以延伸到地形外面（extend 公尺）：外面的地面高度照地形邊緣（著色器把座標夾在地形裡）
+  const out = rect || quads ? 0 : Math.max(0, water.extend ?? 0);
+  const x0 = rect ? Math.max(-hm.sizeX / 2, rect[0]) : -hm.sizeX / 2 - out;
+  const z0 = rect ? Math.max(-hm.sizeZ / 2, rect[1]) : -hm.sizeZ / 2 - out;
+  const x1 = rect ? Math.min(hm.sizeX / 2, rect[2]) : hm.sizeX / 2 + out;
+  const z1 = rect ? Math.min(hm.sizeZ / 2, rect[3]) : hm.sizeZ / 2 + out;
   const w = Math.max(0.01, x1 - x0);
   const d = Math.max(0.01, z1 - z0);
   let geometry: THREE.BufferGeometry;

@@ -155,6 +155,12 @@ export interface TerrainWaterDef {
   swell?: number;
   /** 反射天空的程度（0～1，預設 0.6；斜著看時越明顯） */
   reflection?: number;
+  /** 風向（度，0～360，預設 30：0 往 +x 吹、90 往 +z）：海浪、波紋往這個方向走 */
+  wind?: number;
+  /** 種子（正整數，預設 1）：海浪的波長、方向、相位與波紋的花紋；換一個就是不一樣的海 */
+  seed?: number;
+  /** 水面延伸到地形外面幾公尺（0～5000，預設 0）：島外面一直是海，不用另外放一片海平面；地形外的水深照地形邊緣 */
+  extend?: number;
   /** 天空的顏色（反射用，預設 '#9cc7f0'） */
   sky?: string;
   /** 攝影機在水面下時：霧氣與水的顏色（預設 true） */
@@ -820,6 +826,19 @@ function parseWater(raw: unknown): TerrainWaterDef {
     if (!isNum(raw.reflection) || raw.reflection < 0 || raw.reflection > 1)
       throw new Error('water 的 reflection 要是 0～1 的數字');
     out.reflection = raw.reflection;
+  }
+  if (raw.wind !== undefined) {
+    if (!isNum(raw.wind) || raw.wind < 0 || raw.wind > 360) throw new Error('water 的 wind 要是 0～360 的數字（度）');
+    out.wind = raw.wind;
+  }
+  if (raw.extend !== undefined) {
+    if (!isNum(raw.extend) || raw.extend < 0 || raw.extend > 5000)
+      throw new Error('water 的 extend 要是 0～5000 的數字（公尺）');
+    out.extend = raw.extend;
+  }
+  if (raw.seed !== undefined) {
+    if (!Number.isInteger(raw.seed) || (raw.seed as number) < 1) throw new Error('water 的 seed 要是正整數');
+    out.seed = raw.seed as number;
   }
   if (raw.sky !== undefined) {
     if (typeof raw.sky !== 'string' || !COLOR.test(raw.sky)) throw new Error('water 的 sky 要是 #rrggbb');

@@ -117,7 +117,7 @@ import {
 import { TerrainView3D, type TerrainPoint } from './view';
 import { type Buf, expand, fullBuf, shrink } from './undoPatch';
 import { type LibraryItem, ObjectLibrary, loadGltf } from './library';
-import { type SceneModelRef, scenesUsing } from './sceneRefs';
+import { type SceneModelRef, scenesUsing, setXmlSceneSetting } from './sceneRefs';
 import {
   SURFACES,
   SURFACE_KINDS,
@@ -128,6 +128,8 @@ import {
 } from '../../terrain/surfaces';
 import { colorWheel } from '../shared/colorWheel';
 import { NavGrid } from '../../ai/NavGrid';
+import type { EnvironmentSettings } from '../../render/environment';
+import { parseSceneFile, stringifySceneFile } from '../../scene';
 import { stringifyNavGridFile } from '../../ai/navGridFile';
 import { DECALS, DECAL_KINDS, type DecalKind, decalSize } from '../../terrain/decals';
 import { DEFAULT_HEIGHT_BLEND, type TerrainOverlayMode, createWaterLevelMap } from '../../terrain/mesh';
@@ -265,7 +267,23 @@ const prefs = preferences('hero-terrain-editor', {
   /** 大地圖一次載入幾塊（每邊；0：自動） */
   tileWindow: 0,
   /** 光線預覽（只在編輯器裡） */
-  lighting: { on: false, hour: 10, azimuth: 0, intensity: 1, fog: 0, fogColor: '#c8d6e5' },
+  lighting: {
+    on: false,
+    hour: 10,
+    azimuth: 0,
+    intensity: 1,
+    fog: 0,
+    fogColor: '#c8d6e5',
+    /** 真實光影（物理天空、天空光、陰影；遊戲裡用場景設定 environment） */
+    realistic: false,
+    clouds: 0.35,
+    haze: 3,
+    exposure: 0.5,
+    /** 環境光遮蔽（後製的 GTAO；遊戲裡是場景設定 postfx 的 ao） */
+    ao: false,
+    aoIntensity: 1,
+    aoRadius: 2,
+  },
   /** 右邊收起來的面板（標題） */
   collapsed: [] as string[],
   /** 最近開過的地形（最新的在前面，最多 6 個） */
@@ -1342,6 +1360,9 @@ function renderTools(): void {
   $('toolSeg').hidden = mode !== 'height';
   $('selectSeg').hidden = mode !== 'select';
   $('measureSeg').hidden = mode !== 'measure';
+  // 選取、量測用不到筆刷：收起半徑、強度、軟邊（這兩個模式的工具比較多，留位置給它們）
+  for (const c of document.querySelectorAll<HTMLElement>('.brush-ctl'))
+    c.hidden = mode === 'select' || mode === 'measure';
   $<HTMLInputElement>('measurePath').checked = prefs.get('measurePath');
   renderSelect();
   showPathGuide();
@@ -1886,6 +1907,30 @@ function renderCode(): void {
     `const ground = world.spawn(Transform, Terrain.with({ src: '${src}' }));`,
     '// 角色放在地面上',
     'const y = terrain.heightAt(world, ground, x, z);',
+    ...(prefs.get('lighting').on && prefs.get('lighting').realistic
+      ? [
+          '',
+          '// 真實光影（光線預覽的設定；也可以按「加到遊戲場景…」寫進場景檔）：',
+          `// <Settings><environment ${Object.entries(environmentFromLighting())
+            .map(([k, v]) => `${k}="${v}"`)
+            .join(' ')}/></Settings>`,
+          "import { setEnvironment } from '@engine/render';",
+          `setEnvironment(world, { ${Object.entries(environmentFromLighting())
+            .map(([k, v]) => `${k}: ${v}`)
+            .join(', ')} });`,
+        ]
+      : []),
+    ...(() => {
+      const ao = aoFromLighting();
+      if (!ao) return [];
+      return [
+        '',
+        '// AO（環境光遮蔽）：engine.ts 裝後製外掛',
+        "// import { PostProcessingPlugin } from '@engine/postfx';",
+        `// export const postfx = use(new PostProcessingPlugin({ ao: { enabled: true, radius: ${ao.radius}, intensity: ${ao.intensity} } }));`,
+        `// 或場景檔：<Settings><postfx><ao enabled="true" radius="${ao.radius}" intensity="${ao.intensity}"/></postfx></Settings>`,
+      ];
+    })(),
   ].join('\n');
 }
 
@@ -1908,6 +1953,10 @@ function renderWater(): void {
   $<HTMLInputElement>('waterOpacity').value = String(w.opacity);
   $<HTMLInputElement>('waterWaves').value = String(w.waves);
   $<HTMLInputElement>('waterSwell').value = String(w.swell ?? 0);
+  $<HTMLInputElement>('waterExtend').value = String(w.extend ?? 0);
+  $<HTMLInputElement>('waterWind').value = String(w.wind ?? 30);
+  $('waterWindVal').textContent = `${w.wind ?? 30}°`;
+  $<HTMLInputElement>('waterSeed').value = String(w.seed ?? 1);
   $<HTMLInputElement>('waterReflection').value = String(w.reflection ?? 0.6);
   $<HTMLInputElement>('waterSky').value = w.sky ?? '#9cc7f0';
   $<HTMLInputElement>('waterUnder').checked = w.underwater !== false;
@@ -4329,6 +4378,17 @@ for (const [id, live, apply] of [
   ['waterOpacity', false, (w, v) => (w.opacity = Number(v))],
   ['waterWaves', false, (w, v) => (w.waves = Number(v))],
   ['waterSwell', false, (w, v) => (w.swell = Math.max(0, Math.min(20, Number(v) || 0)))],
+  ['waterWind', false, (w, v) => (w.wind = Math.max(0, Math.min(360, Number(v) || 0)))],
+  [
+    'waterExtend',
+    false,
+    (w, v) => {
+      const n = Math.max(0, Math.min(5000, Number(v) || 0));
+      if (n > 0) w.extend = n;
+      else delete w.extend;
+    },
+  ],
+  ['waterSeed', false, (w, v) => (w.seed = Math.max(1, Math.round(Number(v) || 1)))],
   ['waterReflection', false, (w, v) => (w.reflection = Number(v))],
   ['waterSky', true, (w, v) => (w.sky = v)],
 ] as [string, boolean, (w: NonNullable<TerrainFile['water']>, v: string) => void][]) {
@@ -4341,6 +4401,11 @@ $('placeBtn').onclick = () => {
   renderTools();
   renderFoliage();
 };
+// 拖風向時先顯示角度（放開才重建水面）
+$<HTMLInputElement>('waterWind').addEventListener('input', (e) => {
+  $('waterWindVal').textContent = `${(e.target as HTMLInputElement).value}°`;
+});
+$('waterSeedBtn').onclick = () => editWater((w) => (w.seed = 1 + Math.floor(Math.random() * 9999)), false);
 $<HTMLInputElement>('waterUnder').onchange = (e) =>
   editWater((w) => {
     if ((e.target as HTMLInputElement).checked) delete w.underwater;
@@ -4531,6 +4596,14 @@ addEventListener('keydown', (e) => {
       renderSelect();
       return;
     }
+  }
+  // 數字鍵盤：7 正上方、1 前面、3 右邊（⌘/Ctrl：後面、左邊），和 Blender 一樣
+  const viewKey = { Numpad7: [0, 1, 0], Numpad1: [0, 0, 1], Numpad3: [1, 0, 0] }[e.code];
+  if (viewKey && !e.altKey) {
+    e.preventDefault();
+    const [x, y, z] = viewKey;
+    view.viewFrom(new THREE.Vector3(mod && !y ? -x : x, y, mod && !y ? -z : z));
+    return;
   }
   if (mod || e.altKey) return;
   if (e.code === 'Tab' && e.shiftKey && (prefs.get('mode') === 'paint' || prefs.get('mode') === 'foliage')) {
@@ -4784,7 +4857,7 @@ const GUIDE_STEPS: [string, string][] = [
   ],
   [
     '移動視角',
-    'Alt＋左鍵拖曳：轉動　右鍵拖曳：平移　滾輪：縮放　F：看整塊地形。右上角的小地圖點一下也可以移過去（M 開關）。',
+    'Alt＋左鍵或中鍵拖曳：轉動　右鍵拖曳：平移　滾輪：縮放　F：看整塊地形。左上角的軸點一下從那一邊看（Y 是正上方）、拖曳轉動；數字鍵盤 7、1、3 是上、前、右。右上角的小地圖點一下也可以移過去（M 開關）。',
   ],
   [
     '開始畫',
@@ -6190,13 +6263,119 @@ function renderLighting(): void {
   $<HTMLInputElement>('lightIntensity').value = String(l.intensity);
   $<HTMLInputElement>('lightFog').value = String(l.fog);
   $<HTMLInputElement>('lightFogColor').value = l.fogColor;
-  view.setLighting(l.on ? l : null);
+  // 舊的偏好設定沒有真實光影的欄位
+  const real = l.realistic ?? false;
+  $<HTMLInputElement>('lightReal').checked = real;
+  $('lightRealBox').hidden = !real;
+  $<HTMLInputElement>('lightClouds').value = String(l.clouds ?? 0.35);
+  $<HTMLInputElement>('lightHaze').value = String(l.haze ?? 3);
+  $<HTMLInputElement>('lightExposure').value = String(l.exposure ?? 0.5);
+  // 真實光影時霧的顏色是天空的顏色
+  $<HTMLInputElement>('lightFogColor').disabled = real;
+  if (l.on && real) {
+    view.setLighting(null);
+    view.setEnvironment(environmentFromLighting());
+  } else {
+    view.setEnvironment(null);
+    view.setLighting(l.on ? l : null);
+  }
+  const ao = aoFromLighting();
+  $<HTMLInputElement>('aoOn').checked = !!ao;
+  $('aoBox').hidden = !ao;
+  $<HTMLInputElement>('aoIntensity').value = String(l.aoIntensity ?? 1);
+  $('aoIntensityVal').textContent = (l.aoIntensity ?? 1).toFixed(2);
+  $<HTMLInputElement>('aoRadius').value = String(l.aoRadius ?? 2);
+  $('aoRadiusVal').textContent = `${(l.aoRadius ?? 2).toFixed(1)} m`;
+  view.setAO(ao);
+  $('toSceneRow').hidden = !(l.on && real) && !ao;
+  renderCode();
 }
+
+/** AO 的設定（沒開時 null；遊戲的場景設定 postfx.ao 用同一組） */
+function aoFromLighting(): { radius: number; intensity: number } | null {
+  const l = prefs.get('lighting');
+  return l.ao ? { radius: l.aoRadius ?? 2, intensity: l.aoIntensity ?? 1 } : null;
+}
+
+/** 光線預覽 → 真實光影的設定（遊戲的場景設定 environment 用同一組） */
+function environmentFromLighting(): Partial<EnvironmentSettings> {
+  const l = prefs.get('lighting');
+  const r2 = (v: number) => Math.round(v * 1000) / 1000;
+  const size = file ? Math.max(file.size[0], file.size[1]) : 160;
+  const env: Partial<EnvironmentSettings> = {
+    hour: l.hour,
+    azimuth: l.azimuth,
+    clouds: l.clouds ?? 0.35,
+    haze: l.haze ?? 3,
+    sun: r2(5 * l.intensity),
+    ambient: r2(l.intensity),
+    exposure: l.exposure ?? 0.5,
+    // 陰影範圍蓋住整塊地形（遊戲裡跟著攝影機，範圍可以小一點）
+    shadowArea: Math.round(Math.min(400, Math.max(80, size * 1.2))),
+  };
+  if (l.fog > 0) env.fog = r2(l.fog * 0.02);
+  return env;
+}
+
+/** 寫進用到這塊地形的場景（設定 environment） */
+async function environmentToScene(): Promise<void> {
+  if (!sceneList.length)
+    return void (await showAlert('專案裡還沒有場景用到這塊地形。先在 3D 場景編輯器把地形拖進場景並存檔。'));
+  const pick = sceneList.find((s) => s.name === prefs.get('sceneRef')) ?? sceneList[0];
+  const l = prefs.get('lighting');
+  const env = l.on && l.realistic ? environmentFromLighting() : null;
+  const ao = aoFromLighting();
+  if (!env && !ao) return;
+  const what = [env ? '真實光影（environment）' : '', ao ? 'AO（postfx 的 ao）' : ''].filter(Boolean).join('、');
+  const ok = await showConfirm(
+    `把${what}寫進場景「${pick.name}」的設定？之後遊戲與 3D 場景編輯器都是現在的樣子。${ao ? '遊戲的 engine.ts 要裝 PostProcessingPlugin，AO 才有效果（3D 場景編輯器會自動裝）。' : ''}${sceneList.length > 1 ? '（要寫進別的場景：先在「物件」面板的「場景的物件」選它）' : ''}`,
+    { ok: '寫進場景' },
+  );
+  if (!ok) return;
+  try {
+    const url = `/__scenes/files/${encodeURIComponent(pick.name)}`;
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`讀取失敗（${res.status}）`);
+    const text = await res.text();
+    const xml = /\.xml$/i.test(pick.name);
+    let body: string;
+    const aoAttrs = ao ? { enabled: true, radius: ao.radius, intensity: ao.intensity } : null;
+    if (xml) {
+      body = text;
+      if (env) body = setXmlSceneSetting(body, 'environment', env as Record<string, number>);
+      if (aoAttrs) body = setXmlSceneSetting(body, ['postfx', 'ao'], aoAttrs);
+    } else {
+      const data = parseSceneFile(text);
+      const settings = { ...(data.settings ?? {}) };
+      if (env) settings.environment = env;
+      if (aoAttrs) settings.postfx = { ...((settings.postfx as Record<string, unknown>) ?? {}), ao: aoAttrs };
+      data.settings = settings;
+      body = stringifySceneFile(data);
+    }
+    // 寫之前確認讀得回來（格式正確）
+    parseSceneFile(body);
+    const put = await fetch(url, {
+      method: 'PUT',
+      headers: { 'Content-Type': xml ? 'application/xml' : 'application/json' },
+      body,
+    });
+    if (!put.ok) throw new Error((await put.text()) || `儲存失敗（${put.status}）`);
+    setStatus(`${what}寫進 scenes/${pick.name} 了：開著的遊戲、3D 場景編輯器會換成這個樣子`, true);
+  } catch (e) {
+    await showAlert(`寫進場景失敗：${(e as Error).message}`);
+  }
+}
+$('envToSceneBtn').onclick = () => void environmentToScene();
 for (const [id, key] of [
   ['lightHour', 'hour'],
   ['lightAzimuth', 'azimuth'],
   ['lightIntensity', 'intensity'],
   ['lightFog', 'fog'],
+  ['lightClouds', 'clouds'],
+  ['lightHaze', 'haze'],
+  ['lightExposure', 'exposure'],
+  ['aoIntensity', 'aoIntensity'],
+  ['aoRadius', 'aoRadius'],
 ] as const)
   $<HTMLInputElement>(id).oninput = (e) => {
     prefs.set('lighting', { ...prefs.get('lighting'), [key]: Number((e.target as HTMLInputElement).value) });
@@ -6204,6 +6383,14 @@ for (const [id, key] of [
   };
 $<HTMLInputElement>('lightFogColor').oninput = (e) => {
   prefs.set('lighting', { ...prefs.get('lighting'), fogColor: (e.target as HTMLInputElement).value });
+  renderLighting();
+};
+$<HTMLInputElement>('aoOn').onchange = (e) => {
+  prefs.set('lighting', { ...prefs.get('lighting'), ao: (e.target as HTMLInputElement).checked });
+  renderLighting();
+};
+$<HTMLInputElement>('lightReal').onchange = (e) => {
+  prefs.set('lighting', { ...prefs.get('lighting'), realistic: (e.target as HTMLInputElement).checked });
   renderLighting();
 };
 $<HTMLInputElement>('lightOn').onchange = (e) => {

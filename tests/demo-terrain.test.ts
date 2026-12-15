@@ -28,15 +28,21 @@ async function loadIsland() {
   const heights = heightmapFromPng(await png('public/terrain/island.height.png'), file);
   const splat = channelMapFromPng(await png('public/terrain/island.splat.png'), file);
   const foliage = channelMapFromPng(await png('public/terrain/island.foliage.png'), file);
-  return { file, heights, splat, foliage };
+  // 第 5～8 種植被的密度在 foliage2.png（超過 4 種時才有）
+  const foliage2 =
+    file.foliage.length > 4 ? channelMapFromPng(await png('public/terrain/island.foliage2.png'), file) : null;
+  return { file, heights, splat, foliage, foliage2 };
 }
 
 describe('official-demo-012-terrain', () => {
-  test('地形檔案：四層貼圖、四種植被，PNG 的大小和檔案一致', async () => {
-    const { file, heights, splat, foliage } = await loadIsland();
+  test('地形檔案：四層貼圖、植被（前四種是樹、松樹、草、石頭），PNG 的大小和檔案一致', async () => {
+    const { file, heights, splat, foliage, foliage2 } = await loadIsland();
     expect(file.size).toEqual([160, 160]);
     expect(file.layers.map((l) => l.name)).toEqual(['沙灘', '草地', '岩石', '雪']);
-    expect(file.foliage.map((f) => f.shape)).toEqual(['tree', 'pine', 'grass', 'rock']);
+    // 前四種是示範一開始的（介面的「植被」列出這四種）；之後可以在地形編輯器再加（最多 8 種）
+    expect(file.foliage.slice(0, 4).map((f) => f.shape)).toEqual(['tree', 'pine', 'grass', 'rock']);
+    expect(file.foliage.length).toBeLessThanOrEqual(8);
+    if (foliage2) expect(foliage2.width).toBe(257);
     expect(heights.cols).toBe(257);
     expect(splat.width).toBe(257);
     expect(foliage.width).toBe(257);
@@ -52,12 +58,16 @@ describe('official-demo-012-terrain', () => {
   });
 
   test('植被：每一種都長得出來，出生點的空地沒有樹', async () => {
-    const { file, heights, foliage } = await loadIsland();
+    const { file, heights, foliage, foliage2 } = await loadIsland();
     for (const [i, def] of file.foliage.entries()) {
-      const items = scatterFoliage(def, i, heights, foliage);
+      // 和遊戲一樣：第 5～8 種用 foliage2 的第 i - 4 個通道
+      const map = i < 4 ? foliage : foliage2;
+      expect(map, def.name).not.toBeNull();
+      const items = scatterFoliage(def, i % 4, heights, map!);
       // 每一棵是一個 4×4 矩陣（16 個數字），位置在第 12、14 個
-      expect(items.length / 16, def.name).toBeGreaterThan(20);
-      if (def.shape === 'tree' || def.shape === 'pine')
+      // 示範原本的四種長滿整座島；之後在地形編輯器加的不限棵數（可能還在畫）
+      if (i < 4) expect(items.length / 16, def.name).toBeGreaterThan(20);
+      if (def.shape === 'tree' || def.shape === 'pine' || def.shape === 'bush')
         for (let k = 0; k < items.length; k += 16)
           expect(Math.hypot(items[k + 12] - 6, items[k + 14] - 14), def.name).toBeGreaterThan(10);
     }

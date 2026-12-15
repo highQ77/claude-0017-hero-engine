@@ -12,6 +12,13 @@
       header .doc-name { flex-shrink: 1; min-width: 80px; }
       #fileSelect { min-width: 170px; }
       .brush { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text2); }
+      /* 一組工具（按鈕、勾選）排成一列：勾選的 label 是 flex，不排成一列時會各自換行、把工具列撐高 */
+      .bar-row .seg { display: flex; align-items: center; gap: 4px; }
+      .bar-row .seg > label.brush { margin-left: 4px; white-space: nowrap; }
+      /* 工具列放不下時整組換到下一列（不要被擠到看不到的地方） */
+      .tools-row { flex-wrap: wrap; row-gap: 6px; overflow: visible; }
+      /* 游標資訊的長度一直在變：不參與換行（放不下就截掉），不然工具列會跟著滑鼠一下高一下低 */
+      .tools-row > #hoverInfo { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; }
       .brush input[type="range"] { width: 96px; }
       .brush .val { font: 11.5px var(--mono); color: var(--accent-hi); min-width: 34px; }
       #hoverInfo { font: 11.5px var(--mono); color: var(--muted); white-space: nowrap; }
@@ -167,7 +174,7 @@
         <button id="copyBtn" class="ghost" title="複製在遊戲裡使用這個地形的程式碼">複製程式碼</button>
         <button id="saveBtn" class="primary" title="儲存到 public/terrain/名稱.terrain.json 與旁邊的 PNG（⌘/Ctrl+S）">儲存</button>
       </div>
-      <div class="bar-row">
+      <div class="bar-row tools-row">
         <button id="undoBtn" title="復原（⌘/Ctrl+Z）">↶ 復原</button>
         <button id="redoBtn" title="重做（⌘/Ctrl+Shift+Z）">↷ 重做</button>
         <div class="divider"></div>
@@ -219,10 +226,10 @@
         <div class="seg" id="foliageSeg" aria-label="要畫的植被" hidden></div>
         <button id="eraseBtn" title="擦掉植被（X）" hidden>擦掉</button>
         <button id="placeBtn" title="單棵擺放：點一下放一棵，拖曳移動；, . 旋轉、- = 大小、Delete 刪掉（G）" hidden>單棵</button>
-        <div class="divider"></div>
-        <label class="brush" title="筆刷的半徑（[ ] 調整）">半徑<input id="radius" type="range" min="0.5" max="60" step="0.5" /><span class="val" id="radiusVal"></span></label>
-        <label class="brush" title="筆刷的強度">強度<input id="strength" type="range" min="0.05" max="1" step="0.05" /><span class="val" id="strengthVal"></span></label>
-        <label class="brush" title="軟邊：0 邊緣硬，1 從中心就開始變弱">軟邊<input id="falloff" type="range" min="0" max="1" step="0.05" /><span class="val" id="falloffVal"></span></label>
+        <div class="divider brush-ctl"></div>
+        <label class="brush brush-ctl" title="筆刷的半徑（[ ] 調整）">半徑<input id="radius" type="range" min="0.5" max="60" step="0.5" /><span class="val" id="radiusVal"></span></label>
+        <label class="brush brush-ctl" title="筆刷的強度">強度<input id="strength" type="range" min="0.05" max="1" step="0.05" /><span class="val" id="strengthVal"></span></label>
+        <label class="brush brush-ctl" title="軟邊：0 邊緣硬，1 從中心就開始變弱">軟邊<input id="falloff" type="range" min="0" max="1" step="0.05" /><span class="val" id="falloffVal"></span></label>
         <span class="spacer"></span>
         <span id="hoverInfo"></span>
       </div>
@@ -242,7 +249,7 @@
             <button id="guideNext" class="primary">下一步</button>
           </div>
         </div>
-        <div id="viewHint">左鍵拖曳：畫　Alt＋左鍵：轉動　右鍵：平移　滾輪：縮放　F：看整塊地形　M：小地圖</div>
+        <div id="viewHint">左鍵拖曳：畫　Alt＋左鍵／中鍵／左上角的軸：轉動　右鍵：平移　滾輪：縮放　F：看整塊地形　M：小地圖</div>
         <div id="mapPanel">
           <canvas id="minimap" width="180" height="180" title="俯視圖：點一下（或拖曳）把攝影機移過去"></canvas>
           <div class="map-row">
@@ -385,6 +392,9 @@
             <div class="row"><label>不透明度</label><input id="waterOpacity" type="range" min="0" max="1" step="0.05" title="深水的不透明度" /></div>
             <div class="row"><label>波紋</label><input id="waterWaves" type="range" min="0" max="1" step="0.05" title="0：平靜，1：波浪明顯" /></div>
             <div class="row"><label>海浪（公尺）</label><input id="waterSwell" type="number" min="0" max="20" step="0.1" title="水面真的上下起伏的高度（0：平的）；淺水的地方自動變小" /></div>
+            <div class="row"><label>延伸（公尺）</label><input id="waterExtend" type="number" min="0" max="5000" step="10" title="水面延伸到地形外面幾公尺：島外面一直是海（不用另外放一片海平面）；外面的水深照地形邊緣" /></div>
+            <div class="row"><label>風向</label><div class="pair"><input id="waterWind" type="range" min="0" max="360" step="5" title="海浪、波紋、岸邊的浪往哪個方向走（0° 往 +x、90° 往 +z）" /><span id="waterWindVal" style="font:11px var(--mono);color:var(--text2);min-width:36px;text-align:right"></span></div></div>
+            <div class="row"><label>種子</label><div class="pair"><input id="waterSeed" type="number" min="1" step="1" style="max-width:70px" title="海浪的波長、方向與波紋的花紋：換一個就是不一樣的海" /><button id="waterSeedBtn" title="隨機換一個種子">🎲 隨機</button></div></div>
             <div class="row"><label>反射天空</label><div class="pair"><input id="waterReflection" type="range" min="0" max="1" step="0.05" title="斜著看時反射天空的程度" /><input id="waterSky" type="color" title="天空的顏色" /></div></div>
             <div class="row"><label>水面下</label><label class="hint" style="margin:0"><input id="waterUnder" type="checkbox" /> 攝影機在水裡時有霧氣、水的顏色</label></div>
           </div>
@@ -406,11 +416,23 @@
           <h2 class="panel-title">光線預覽</h2>
           <div class="row"><label>光線</label><label class="hint" style="margin:0"><input id="lightOn" type="checkbox" /> 調太陽、霧（只在編輯器裡，不存進地形）</label></div>
           <div id="lightBox">
+            <div class="row"><label>渲染</label><label class="hint" style="margin:0" title="物理天空（大氣散射、雲）、天空光（環境貼圖：暗面、反光是天空的顏色）、跟著攝影機的太陽陰影、大氣的霧、ACES 色調映射。遊戲裡用場景設定 environment 或 setEnvironment"><input id="lightReal" type="checkbox" /> 真實光影（天空、天空光、陰影）</label></div>
+            <div id="lightRealBox">
+              <div class="row"><label>雲量</label><input id="lightClouds" type="range" min="0" max="1" step="0.05" /></div>
+              <div class="row"><label>混濁</label><input id="lightHaze" type="range" min="1" max="10" step="0.5" title="空氣的混濁程度：1 很清澈、10 霧濛濛" /></div>
+              <div class="row"><label>曝光</label><input id="lightExposure" type="range" min="0.1" max="1.5" step="0.05" /></div>
+            </div>
             <div class="row"><label>時間</label><div class="pair"><input id="lightHour" type="range" min="0" max="24" step="0.25" /><span class="val" id="lightHourVal"></span></div></div>
             <div class="row"><label>方位</label><div class="pair"><input id="lightAzimuth" type="range" min="0" max="360" step="5" title="轉動太陽的路徑" /><span class="val" id="lightAzimuthVal"></span></div></div>
             <div class="row"><label>亮度</label><input id="lightIntensity" type="range" min="0" max="2" step="0.05" /></div>
             <div class="row"><label>霧</label><div class="pair"><input id="lightFog" type="range" min="0" max="1" step="0.02" title="霧的濃度（0：沒有霧）" /><input id="lightFogColor" type="color" title="霧的顏色" /></div></div>
           </div>
+          <div class="row"><label>AO</label><label class="hint" style="margin:0" title="環境光遮蔽（螢幕空間的 GTAO）：山谷、坡腳、樹根、物件和地面的交界變暗，起伏更立體。遊戲裡是後製（PostProcessingPlugin）的 ao"><input id="aoOn" type="checkbox" /> 環境光遮蔽（凹處、交界變暗）</label></div>
+          <div id="aoBox">
+            <div class="row"><label>強度</label><div class="pair"><input id="aoIntensity" type="range" min="0.1" max="3" step="0.05" /><span class="val" id="aoIntensityVal"></span></div></div>
+            <div class="row"><label>半徑</label><div class="pair"><input id="aoRadius" type="range" min="0.2" max="8" step="0.1" title="多遠以內的起伏、物體會互相遮蔽（公尺）：小的是樹根、石頭縫，大的是山谷" /><span class="val" id="aoRadiusVal"></span></div></div>
+          </div>
+          <div class="btns" id="toSceneRow"><button id="envToSceneBtn" title="把真實光影（場景設定的 environment）與 AO（後製的 ao）寫進用到這塊地形的場景，遊戲與 3D 場景編輯器就是這個樣子">加到遊戲場景…</button></div>
         </section>
         <section class="sec">
           <h2 class="panel-title">歷史</h2>

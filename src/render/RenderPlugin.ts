@@ -34,6 +34,7 @@ import { registerSceneCodecs, registerSceneSettings } from '../scene/SceneFile';
 import { DebugDraw } from './DebugDraw';
 import { CameraRig } from './CameraRig';
 import { ALL_LAYERS, CameraLayers, CameraViewport, LayerNames, RenderLayer } from './Layers';
+import { getEnvironment, setEnvironment } from './environment';
 import { renderSettings } from './sceneSettings';
 import { renderCodecs } from './sceneCodecs';
 import { Camera, Light, MeshRenderer } from './components';
@@ -1128,7 +1129,10 @@ export class RenderPlugin implements Plugin {
     const offCodecs = registerSceneCodecs(world, renderCodecs);
     const offSettings = registerSceneSettings(
       world,
-      renderSettings(() => this.scene),
+      renderSettings(() => this.scene, {
+        get: () => getEnvironment(this),
+        set: (s) => setEnvironment(this, s),
+      }),
     );
     this.offCodecs = () => {
       offCodecs();

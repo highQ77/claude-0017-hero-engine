@@ -5,6 +5,7 @@
  * 和屬性面板一樣：結構沒變（哪些區塊開著、霧的種類…）只更新欄位的值，結構變了才重建。
  */
 import { create as postfxCreate } from '../../postfx';
+import { DEFAULT_ENVIRONMENT as ENV_DEFAULT, type EnvironmentToneMapping } from '../../render/environment';
 import type { NavGridFile } from '../../ai';
 import { setSetting, type SceneDoc } from './doc';
 import { checkField, colorField, h, numberField, row, selectField } from './fields';
@@ -66,6 +67,7 @@ export class SettingsPanel {
       (this.doc.toFile().ui ?? []).join(','),
       s.background === undefined ? 'bg-default' : s.background === null ? 'bg-none' : 'bg-color',
       fog ? (fog.density !== undefined ? 'fog-exp' : 'fog-linear') : 'fog-none',
+      s.environment ? 'env' : '',
       s.postfx ? 'postfx' : '',
       s.navGrid ? 'nav' : '',
       this.hooks.paintMode() ? 'paint' : '',
@@ -86,6 +88,7 @@ export class SettingsPanel {
       this.uiSection(),
       this.backgroundSection(s),
       this.fogSection(s),
+      this.environmentSection(s),
       this.postfxSection(s),
       this.navSection(s),
     );
@@ -235,6 +238,69 @@ export class SettingsPanel {
         body.append(row(label, f.el));
         this.updaters.push((x) => f.set(Number((x.fog as Json | undefined)?.[k] ?? 0)));
       }
+    }
+    return box;
+  }
+
+  /** 真實光影（environment）：物理天空、天空光、太陽陰影 */
+  private environmentSection(s: Json): HTMLElement {
+    const on = s.environment !== undefined && s.environment !== null && s.environment !== false;
+    const [box, body] = this.section('真實光影', on, (v) =>
+      this.set('environment', v ? {} : undefined, true, 'env-on'),
+    );
+    if (!on) {
+      body.append(
+        h(
+          'div',
+          'comp-note',
+          '物理天空（大氣散射、雲）、天空光、跟著攝影機的太陽陰影、ACES 色調映射。開著時場景的平行光、環境光不發光。',
+        ),
+      );
+      return box;
+    }
+    const cur = (x: Json) => ({ ...ENV_DEFAULT, ...((x.environment ?? {}) as Json) }) as Json;
+    const patch = (k: string, v: unknown, done: boolean) => {
+      const next = { ...((this.settings.environment ?? {}) as Json) };
+      if (v === (ENV_DEFAULT as unknown as Json)[k]) delete next[k];
+      else next[k] = v;
+      this.set('environment', next, done, `environment.${k}`);
+    };
+    const nums: [string, string, number, number, number][] = [
+      ['hour', '時間（點）', 0.25, 0, 24],
+      ['azimuth', '方位（度）', 5, -360, 360],
+      ['clouds', '雲量', 0.05, 0, 1],
+      ['haze', '混濁', 0.5, 1, 20],
+      ['sun', '太陽亮度', 0.1, 0, 50],
+      ['ambient', '天空光', 0.05, 0, 10],
+      ['fog', '大氣的霧', 0.001, 0, 1],
+      ['exposure', '曝光', 0.05, 0, 10],
+      ['shadowArea', '陰影範圍', 10, 1, 10000],
+    ];
+    for (const [k, label, step, min, max] of nums) {
+      const f = numberField(Number(cur(s)[k]), (v, done) => patch(k, v, done), { step, min, max });
+      body.append(row(label, f.el));
+      this.updaters.push((x) => f.set(Number(cur(x)[k])));
+    }
+    const tone = selectField(
+      cur(s).toneMapping as EnvironmentToneMapping,
+      [
+        ['aces', 'ACES（電影感）'],
+        ['agx', 'AgX（亮部不偏色）'],
+        ['neutral', 'Neutral（接近原色）'],
+        ['none', '不映射'],
+      ],
+      (v) => patch('toneMapping', v, true),
+    );
+    body.append(row('色調映射', tone.el));
+    this.updaters.push((x) => tone.set(cur(x).toneMapping as EnvironmentToneMapping));
+    for (const [k, label] of [
+      ['sky', '畫天空'],
+      ['shadows', '太陽陰影'],
+      ['replaceLights', '取代場景的平行光、環境光'],
+    ] as const) {
+      const c = checkField(Boolean(cur(s)[k]), (v) => patch(k, v, true), label);
+      body.append(c.el);
+      this.updaters.push((x) => c.set(Boolean(cur(x)[k])));
     }
     return box;
   }

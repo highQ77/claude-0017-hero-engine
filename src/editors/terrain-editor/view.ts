@@ -1,7 +1,7 @@
 /**
  * 地形編輯器的 3D 畫面：用引擎本身（TerrainPlugin 的 Terrain 元件）顯示正在編輯的地形，和遊戲裡一樣。
  *
- * 操作：左鍵拖曳用筆刷畫；Alt＋左鍵拖曳轉動視角；右鍵拖曳平移；滾輪縮放。
+ * 操作：左鍵拖曳用筆刷畫；Alt＋左鍵或中鍵拖曳轉動視角；右鍵拖曳平移；滾輪縮放；左上角的視角導覽點一個軸轉到那一邊看、拖曳轉動。
  * 筆刷的位置：從攝影機沿著滑鼠的方向一步一步往前，找到穿過地面的地方（比對網格的三角形快很多，大地形也順）。
  */
 import * as THREE from 'three';
@@ -22,6 +22,9 @@ import {
 import { defaultTerrainWater } from '../../terrain/terrainFile';
 import type { TerrainController as TerrainPluginController } from '../../terrain/Terrain';
 import { intersectTerrain, setTerrainOverlay, type TerrainOverlay, updateWaterMesh } from '../../terrain/mesh';
+import { type EnvironmentSettings, setEnvironment } from '../../render/environment';
+import { createNavGizmo } from '../shared/navGizmo';
+import { PostProcessingPlugin } from '../../postfx';
 import { VIEWPORT_BG } from '../shared/viewport';
 import { Walker } from './playtest';
 
@@ -100,6 +103,10 @@ export class TerrainView3D {
   private showColliders = false;
   /** 曲線的控制點（路／河模式） */
   private readonly markers: THREE.LineSegments;
+  /** 左上角的視角導覽 */
+  private readonly gizmo: ReturnType<typeof createNavGizmo>;
+  /** 視角轉過去的動畫（viewFrom） */
+  private viewAnim: { from: THREE.Spherical; to: THREE.Spherical; t: number; duration: number } | null = null;
   /** 3D 場景編輯器的物件（唯讀的參考） */
   private readonly sceneRefs = new THREE.Group();
   private markerPoints: { x: number; z: number }[] = [];
@@ -314,6 +321,7 @@ export class TerrainView3D {
       (e) => {
         // 只管按在 3D 畫布上的：畫面上面的說明、小地圖、按鈕要自己收到點擊（捕獲階段比它們先拿到事件）
         if (!(e.target instanceof HTMLCanvasElement && e.target.parentElement === container)) return;
+        this.viewAnim = null;
         if (this.play) {
           // 試玩：拖曳轉攝影機
           e.stopPropagation();
@@ -364,6 +372,23 @@ export class TerrainView3D {
     });
     container.addEventListener('contextmenu', (e) => e.preventDefault());
 
+    this.gizmo = createNavGizmo(container, {
+      view: () => {
+        const t = this.world.require(this.camera, Transform);
+        return { position: t.position, target: this.orbitTarget() };
+      },
+      orbit: (dTheta, dPhi) => {
+        this.viewAnim = null;
+        const s = this.cameraSpherical();
+        s.theta += dTheta;
+        s.phi += dPhi;
+        this.setCameraSpherical(s);
+      },
+      viewFrom: (dir) => this.viewFrom(dir),
+      // 不能從地面下往上看（和滑鼠轉動的限制一樣）
+      allowed: (dir) => dir.y > -0.5,
+    });
+
     ecs.addSystem({
       name: 'terrain-editor',
       phase: 'lateUpdate',
@@ -385,6 +410,8 @@ export class TerrainView3D {
           this.stepPlay(Math.min(0.05, t.delta));
           return;
         }
+        this.stepViewAnim(t.delta);
+        this.gizmo.update();
         // 攝影機在動時，滑鼠底下的位置也跟著變
         if (this.lastPointer) this.updateHover();
         if (this.stroking && this.hover) {
@@ -674,6 +701,35 @@ export class TerrainView3D {
     scene.fog = o.fog > 0 ? new THREE.FogExp2(o.fogColor, o.fog * 0.02) : null;
   }
 
+  /**
+   * 真實光影（物理天空、天空光、太陽陰影；見 src/render/environment.ts）；null 關掉
+   * @param s 設定
+   */
+  setEnvironment(s: Partial<EnvironmentSettings> | null): void {
+    setEnvironment(this.render, s);
+  }
+
+  /**
+   * 環境光遮蔽（AO，螢幕空間的 GTAO）：山谷、坡腳、樹根、物件和地面的交界變暗，地形的起伏更立體。
+   * 開的時候才裝後製外掛（關掉時移除，平常的編輯不多花效能）；色調映射照舊（開真實光影時用它的）
+   * @param o radius：取樣半徑（公尺）；intensity：強度；null 關掉
+   */
+  setAO(o: { radius: number; intensity: number } | null): void {
+    let fx = this.engine.getPlugin<PostProcessingPlugin>('postfx');
+    if (!o) {
+      if (fx) this.engine.removePlugin('postfx');
+      return;
+    }
+    if (!fx) {
+      // 編輯器原本不做色調映射：後製也不做（開著真實光影時後製會改用它的）
+      fx = new PostProcessingPlugin({ toneMapping: 'none' });
+      this.engine.use(fx);
+    }
+    fx.settings.ao.enabled = true;
+    fx.settings.ao.radius = o.radius;
+    fx.settings.ao.intensity = o.intensity;
+  }
+
   /** 即時改水面的水位、顏色（拖拉滑桿時） */
   updateWater(water: NonNullable<TerrainData['file']['water']>): void {
     const w = this.terrainPlugin.controller.viewOf(this.entity)?.water;
@@ -841,6 +897,8 @@ export class TerrainView3D {
     addEventListener('blur', blur);
     this.container.addEventListener('wheel', wheel, { capture: true, passive: false });
     const [px, , pz] = restore.position;
+    this.viewAnim = null;
+    this.gizmo.setVisible(false);
     this.play = {
       walker,
       body,
@@ -880,6 +938,7 @@ export class TerrainView3D {
     this.world.destroy(p.bodyEntity);
     this.world.add(this.camera, OrbitControl, p.orbit as never);
     this.setCamera(p.restore);
+    this.gizmo.setVisible(true);
     this.onPlayEnd?.(this.playStats(p));
   }
 
@@ -1147,6 +1206,61 @@ export class TerrainView3D {
   }
 
   /** 鏡頭對準整塊地形 */
+  /** 攝影機繞著轉的點 */
+  private orbitTarget(): THREE.Vector3 {
+    return this.world.require(this.camera, OrbitControl).target ?? new THREE.Vector3();
+  }
+
+  /** 攝影機相對看的點的球座標 */
+  private cameraSpherical(): THREE.Spherical {
+    const t = this.world.require(this.camera, Transform);
+    return new THREE.Spherical().setFromVector3(t.position.clone().sub(this.orbitTarget()));
+  }
+
+  /** 攝影機放到看的點的球座標 s（上下的角度限制和滑鼠轉動一樣） */
+  private setCameraSpherical(s: THREE.Spherical): void {
+    const o = this.world.require(this.camera, OrbitControl);
+    const t = this.world.require(this.camera, Transform);
+    s.phi = THREE.MathUtils.clamp(s.phi, Math.max(0.02, o.minPolarAngle), o.maxPolarAngle);
+    s.makeSafe();
+    const target = this.orbitTarget();
+    t.position.copy(target).add(new THREE.Vector3().setFromSpherical(s));
+    lookAt(t, target);
+  }
+
+  /**
+   * 攝影機平滑地轉到從 dir 那一邊看（距離、看的點不變；正上方往下看時 -z 在畫面上面）
+   * @param dir 從看的點指向攝影機的方向
+   */
+  viewFrom(dir: THREE.Vector3): void {
+    if (this.play) return;
+    const from = this.cameraSpherical();
+    const to = new THREE.Spherical().setFromVector3(dir.clone().normalize());
+    to.radius = from.radius;
+    // 正上方：水平角度沒有意義，用 0（x 在右、-z 在上）
+    if (to.phi < 0.05) to.theta = 0;
+    // 水平角度走近的那一邊
+    let d = to.theta - from.theta;
+    d = Math.atan2(Math.sin(d), Math.cos(d));
+    to.theta = from.theta + d;
+    this.viewAnim = { from, to, t: 0, duration: 0.35 };
+  }
+
+  /** 視角動畫的一步 */
+  private stepViewAnim(dt: number): void {
+    const a = this.viewAnim;
+    if (!a) return;
+    a.t = Math.min(1, a.t + dt / a.duration);
+    const k = a.t < 0.5 ? 4 * a.t ** 3 : 1 - (-2 * a.t + 2) ** 3 / 2;
+    const s = new THREE.Spherical(
+      a.from.radius,
+      a.from.phi + (a.to.phi - a.from.phi) * k,
+      a.from.theta + (a.to.theta - a.from.theta) * k,
+    );
+    this.setCameraSpherical(s);
+    if (a.t >= 1) this.viewAnim = null;
+  }
+
   frameAll(): void {
     if (!this.data) return;
     const { sizeX, sizeZ } = this.data.heights;

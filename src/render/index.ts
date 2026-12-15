@@ -76,6 +76,16 @@ export type {
   DefaultLightsOptions,
 } from './helpers';
 export { AdaptiveResolution } from './AdaptiveResolution';
+export {
+  DEFAULT_ENVIRONMENT,
+  environmentSettings,
+  getEnvironment,
+  horizonColor,
+  setEnvironment,
+  sunDirection,
+  sunLight,
+} from './environment';
+export type { EnvironmentSettings, EnvironmentToneMapping } from './environment';
 export type { AdaptiveResolutionOptions } from './AdaptiveResolution';
 export type { BindingSpec } from './Binding';
 

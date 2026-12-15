@@ -21,9 +21,9 @@ import { UIPlugin } from '@engine/ui2d';
 import { InputPlugin } from '@engine/input';
 import { PhysicsPlugin } from '@engine/physics';
 import { TerrainPlugin } from '@engine/terrain';
+import { PostProcessingPlugin } from '@engine/postfx';
 // 預設關閉的外掛：取消註解時連同下面安裝的那一行
 // import { ShaderPlugin } from '@engine/shaders';
-// import { PostProcessingPlugin } from '@engine/postfx';
 // import { Text3DPlugin } from '@engine/text3d';
 // import { UI3DPlugin } from '@engine/ui3d';
 // import { Web3DPlugin } from '@engine/web3d';
@@ -55,8 +55,12 @@ export const hierarchy = scenePlugin.hierarchy;
  * 用 WebGPU 繪製（瀏覽器不支援時自動改用 WebGL2）
  */
 export const render = use(new RenderPlugin({ background: 0x15181f, shadows: true }));
-/** 後製特效：光暈、暗角、調色（postfx.settings.bloom.strength = 1）。裝了之後畫面會套用色調映射（預設 ACES），色調會和沒裝時不同 */
-// export const postfx = use(new PostProcessingPlugin({ bloom: { enabled: true } }));
+/**
+ * 後製特效：這個示範用環境光遮蔽（AO，設定在場景檔 public/scenes/main.xml 的 <postfx><ao/></postfx>，
+ * 地形編輯器的「光線預覽」→ AO →「加到遊戲場景…」可以改）。場景開著真實光影（environment）時，
+ * 色調映射、曝光照真實光影的
+ */
+export const postfx = use(new PostProcessingPlugin());
 /** 資源載入：模型（Model 元件）、貼圖、音效檔 */
 export const assetPlugin = use(new AssetPlugin());
 /** 資源管理：assets.load('models/tree.glb')、assets.get(…) */
