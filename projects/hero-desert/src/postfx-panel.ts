@@ -101,6 +101,7 @@ const SURFACE_SLIDERS = {
   surfMoon: 'moonlight',
   surfGhost: 'ghostLight',
   surfSail: 'sailGlow',
+  surfShadow: 'shadows',
 } as const;
 
 function syncSurfaces(): void {

@@ -19,7 +19,7 @@
   </Entity>
   <Entity id="sun" name="太陽">
     <Transform position="60 80 40" rotation="-63.434949 33.854515 48.091152"/>
-    <Light intensity="2.5" color="#fff1d6"/>
+    <Light intensity="2.5" color="#fff1d6" castShadow="true" shadowMapSize="2048" shadowArea="130"/>
   </Entity>
   <Entity id="ghost-ship" name="沙漠幽靈船">
     <Transform/>

@@ -13,7 +13,7 @@ import { Box3, Vector3 } from '@engine/math';
 import { create, type BufferGeometry, type Mesh, type MeshBasicMaterial } from '@engine/render';
 import { type CustomMaterial, ShaderLibrary, tsl } from '@engine/shaders';
 import { ecs } from './engine';
-import { surfaceOutput } from './surfaces';
+import { surfaceOutput, trackShadowReceiver } from './surfaces';
 
 const { attribute, sin, vec3 } = tsl;
 
@@ -142,6 +142,9 @@ export function animateSails(mesh: Mesh): void {
   );
   mesh.material = sailMaterial;
   old.dispose();
+  // 即時陰影：接收幽靈的影子（surfaces.ts 疊在烘焙的光影上）。船帆不投射：烘焙的光影已經有船帆的影子，
+  // 擺動的幅度不到一公尺，即時的影子會和烘焙的疊成兩層
+  trackShadowReceiver(sailMaterial);
   // 船帆動起來後會超出原本的範圍：放寬一點，避免在畫面邊緣被提早裁掉
   geometry.computeBoundingSphere();
   if (geometry.boundingSphere) geometry.boundingSphere.radius += sailSettings.billow + sailSettings.flutter + 1;

@@ -9,6 +9,9 @@
  * - 船身：木紋與木板的接縫、微弱的光澤
  * - 船帆：背對月亮時，月光從布料透過來（越薄、越正對月亮越亮）
  * - 全部：月光從月亮的方向補一點冷色的光；幽靈發出的青白色光照亮附近的沙地與船身
+ * - 即時陰影：幽靈擋住太陽時投下的影子（場景檔「太陽」的陰影貼圖），落在沙地、船身、船帆上。
+ *   基本材質不計算直接光，燈光的陰影不會自己套上去，所以在這裡直接讀陰影貼圖（three.js 的 shadow 節點）；
+ *   只壓暗烘焙時照得到太陽的地方：烘焙的陰影裡本來就沒有太陽，不會暗兩次
  *
  * 「照得到光」用烘焙顏色的亮度判斷（陰影裡的沙比較暗）：陰影裡不會有反光、凹凸的明暗也比較淡，
  * 和烘焙的陰影一致。疊加的部分自己乘上霧（和場景檔的霧一樣是線性霧），遠處不會突兀。
@@ -16,13 +19,15 @@
  * 使用：
  *   surfaceMaterial('sand', 舊的基本材質)   → 換成有細節的材質
  *   surfaceOutput('sails')                  → 給已經有自訂頂點動畫的船帆材質（sails.ts）
- *   setSurfaceLights(太陽照射的方向, 月亮位置)、updateGhostLights(幽靈位置) 每次場景建好、每幀更新
+ *   setSurfaceLights(太陽照射的方向, 月亮位置, 太陽的實體)、updateGhostLights(幽靈位置) 每次場景建好、每幀更新
+ *   trackShadowReceiver(材質)               → 其他用 surfaceOutput 的材質（船帆），太陽換了的時候一起重建
  * surfaceSettings 可以在執行中調整（後製面板的「材質與光影」區塊就是改它）。
  */
+import type { Entity } from '@engine/ecs';
 import { Color, Vector3, Vector4 } from '@engine/math';
 import type { MeshBasicMaterial } from '@engine/render';
 import { type CustomMaterial, type ShaderContext, type ShaderNode, ShaderLibrary, tsl } from '@engine/shaders';
-import { ecs } from './engine';
+import { ecs, render } from './engine';
 
 const {
   abs,
@@ -58,6 +63,8 @@ export const surfaceSettings = {
   ghostLight: 1,
   /** 船帆透光：背對月亮時月光透過布料的強度 */
   sailGlow: 1,
+  /** 即時陰影：幽靈的影子有多深（1 = 和烘焙的陰影差不多深） */
+  shadows: 1,
 };
 /** 預設值（「還原」用） */
 export const SURFACE_DEFAULTS = { ...surfaceSettings };
@@ -68,6 +75,17 @@ export const MAX_GHOST_LIGHTS = 6;
 const GHOST_LIGHT_COLOR = new Color('#9fd8ff');
 /** 幽靈光照得到的範圍（公尺：超過這個距離就照不到；幽靈飛在 11～20 公尺高，低飛時地上才有一圈光） */
 const GHOST_LIGHT_RANGE = 20;
+/** 即時陰影最暗的地方剩下多少（擋住太陽後只剩天空的光；烘焙的陰影大約是這個亮度） */
+const SHADOW_FLOOR = 0.35;
+/**
+ * 陰影貼圖的設定（場景檔「太陽」的 castShadow、shadowMapSize、shadowArea 之外的部分）
+ * - bias、normalBias：消除表面的條紋（shadow acne），又不讓影子和物體分開（peter panning）。
+ *   陰影範圍 130 公尺、2048 像素，一格約 6 公分：normalBias 取一格左右
+ * - radius：邊緣柔和的程度（取樣半徑，單位是陰影貼圖的格子）
+ */
+const SHADOW_BIAS = -0.0005;
+const SHADOW_NORMAL_BIAS = 0.06;
+const SHADOW_RADIUS = 4;
 /** 霧（和場景檔 main.xml 的 fog 一樣）：疊加的部分自己套霧 */
 const FOG_NEAR = 60;
 const FOG_FAR = 260;
@@ -97,6 +115,7 @@ const u = {
   moonlight: uniform(1),
   ghostLight: uniform(1),
   sailGlow: uniform(1),
+  shadows: uniform(1),
   time: uniform(0),
   ghostColor: uniform(GHOST_LIGHT_COLOR),
   /** 每隻幽靈：xyz = 位置，w = 亮度（0 = 沒有） */
@@ -104,14 +123,72 @@ const u = {
 };
 
 /**
- * 設定光的方向：烘焙時太陽的照射方向（場景檔「太陽」的 -Z）、月亮的位置
+ * 設定光的方向：烘焙時太陽的照射方向（場景檔「太陽」的 -Z）、月亮的位置、投射即時陰影的太陽
  * @param sunDir 太陽光照射的方向（單位向量，從太陽往地面）
  * @param moonPosition 月亮的世界座標
+ * @param sun 場景檔的「太陽」（平行光；castShadow 開著才有即時陰影）
  */
-export function setSurfaceLights(sunDir: Vector3, moonPosition: Vector3 | null): void {
+export function setSurfaceLights(sunDir: Vector3, moonPosition: Vector3 | null, sun: Entity | null = null): void {
   u.toSun.value.copy(sunDir).negate().normalize();
   if (moonPosition) u.moonPos.value.copy(moonPosition);
+  sunEntity = sun;
 }
+
+// ───────── 即時陰影：讀太陽的陰影貼圖 ─────────
+
+/** 平行光（只用到陰影的部分） */
+interface ShadowLight {
+  id: number;
+  isDirectionalLight?: boolean;
+  castShadow: boolean;
+  shadow: { bias: number; normalBias: number; radius: number };
+}
+let sunEntity: Entity | null = null;
+let sunLight: ShadowLight | null = null;
+/** 太陽的陰影（1 = 照得到、0 = 被擋住）；所有材質共用一個：陰影貼圖每幀只畫一次 */
+let sunShadowNode: ShaderNode | null = null;
+/** 用到陰影的材質：太陽換了（場景重新載入）時要重建著色器 */
+const receivers = new Set<ShadowReceiver>();
+/** 材質（只用到重建著色器的部分） */
+interface ShadowReceiver {
+  needsUpdate: boolean;
+  customProgramCacheKey(): string;
+}
+
+/**
+ * 登記用 surfaceOutput 的材質（surfaceMaterial 建立的會自動登記）：太陽換了的時候一起重建
+ * @param material 材質
+ */
+export function trackShadowReceiver(material: ShadowReceiver): void {
+  if (receivers.has(material)) return;
+  receivers.add(material);
+  // three.js 判斷要不要重新編譯著色器時看的是快取鍵（不看 version）：鍵裡帶著目前的太陽，
+  // 太陽換了（第一次找到、場景重新載入）才會重新建立著色器、接上新的陰影
+  const base = material.customProgramCacheKey.bind(material);
+  material.customProgramCacheKey = () => `${base()}|sun-shadow:${sunLight?.id ?? 'none'}`;
+}
+
+/** 這一點照得到太陽嗎（建立著色器時才決定用哪個陰影；還沒有太陽時永遠照得到） */
+const sunVisibility = () => tsl.Fn(() => sunShadowNode ?? float(1))();
+
+// 每幀找場景的「太陽」（燈光物件在場景建好後的第一幀才有；場景重新載入會換一個）
+ecs.addSystem({
+  name: 'surface-shadow',
+  run: () => {
+    const obj = sunEntity === null ? undefined : (render.getObject(sunEntity, 'light') as unknown as ShadowLight);
+    const light = obj?.isDirectionalLight && obj.castShadow ? obj : null;
+    if (light === sunLight) return;
+    sunLight = light;
+    sunShadowNode = null;
+    if (light) {
+      light.shadow.bias = SHADOW_BIAS;
+      light.shadow.normalBias = SHADOW_NORMAL_BIAS;
+      light.shadow.radius = SHADOW_RADIUS;
+      sunShadowNode = tsl.shadow(light);
+    }
+    for (const m of receivers) m.needsUpdate = true;
+  },
+});
 
 /**
  * 更新幽靈的光（每幀）：位置與亮度
@@ -307,12 +384,21 @@ export function surfaceOutput(kind: SurfaceKind): (c: ShaderContext, color: Shad
     const sky = clamp(n.y.div(max(ng.y, 0.3)), 0.75, 1.15);
     let rgb: ShaderNode = baked.mul(tint).mul(mix(sky, relief, lit));
 
+    // 即時陰影：被幽靈擋住太陽的地方（只在烘焙時照得到太陽的地方壓暗）
+    const sunVis = mix(float(1), float(sunVisibility()), u.shadows);
+    const shadowed = float(1).sub(sunVis).mul(lit);
+    rgb = rgb.mul(mix(float(1), float(SHADOW_FLOOR), shadowed));
+    // 照得到太陽的程度（光澤、沙粒反光用）
+    const sunLit = lit.mul(sunVis);
+
     // 光澤與沙粒反光（只在照得到光的地方）
     const shininess = kind === 'sand' ? 24 : kind === 'hull' ? 40 : 8;
     const strength = kind === 'sand' ? 0.05 : kind === 'hull' ? 0.04 : 0.015;
-    let add: ShaderNode = u.sunColor.mul(specularTerm(n, u.toSun, v, shininess).mul(strength).mul(lit).mul(u.specular));
+    let add: ShaderNode = u.sunColor.mul(
+      specularTerm(n, u.toSun, v, shininess).mul(strength).mul(sunLit).mul(u.specular),
+    );
     if (kind === 'sand') {
-      add = add.add(u.sunColor.mul(sparkles(p, ng, v, u.toSun, dist).mul(lit).mul(u.sparkle)));
+      add = add.add(u.sunColor.mul(sparkles(p, ng, v, u.toSun, dist).mul(sunLit).mul(u.sparkle)));
       // 月光下的沙粒也會閃（冷色、弱一點；月光從另一個方向來，所以陰影裡也看得到）
       add = add.add(
         u.moonColor.mul(
@@ -370,6 +456,7 @@ export function surfaceMaterial(kind: SurfaceKind, old: MeshBasicMaterial): Cust
     },
   );
   old.dispose();
+  trackShadowReceiver(material);
   return material;
 }
 
@@ -384,6 +471,7 @@ ecs.addSystem({
     u.moonlight.value = s.moonlight;
     u.ghostLight.value = s.ghostLight;
     u.sailGlow.value = s.sailGlow;
+    u.shadows.value = s.shadows;
     u.time.value += time.delta;
   },
 });

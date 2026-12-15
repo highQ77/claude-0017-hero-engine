@@ -139,6 +139,8 @@
         <UISlider id="surfGhost" min="0" max="3" step="0.05" showValue="true" onInput="surfaces"/>
         <UILabel style="field">船帆透光</UILabel>
         <UISlider id="surfSail" min="0" max="3" step="0.05" showValue="true" onInput="surfaces"/>
+        <UILabel style="field">即時陰影</UILabel>
+        <UISlider id="surfShadow" min="0" max="1" step="0.05" showValue="true" onInput="surfaces"/>
       </UILayout>
 
       <!-- 沙塵（不是後製，是粒子；設定在 src/dust.ts） -->

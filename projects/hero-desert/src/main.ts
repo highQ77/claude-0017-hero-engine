@@ -21,7 +21,6 @@ import { spawnDust } from './dust';
 import { spawnStars } from './stars';
 import { spawnGhosts } from './ghosts';
 import { animateSails } from './sails';
-import { createSurface } from './ground';
 import { syncFxPanel } from './postfx-panel';
 import { setSurfaceLights, surfaceMaterial } from './surfaces';
 import { PluginManager } from '@engine/plugins';
@@ -96,14 +95,7 @@ for (const mesh of meshes) {
 for (const mesh of meshes) if (bakedName(mesh) === 'Ship_Sails') animateSails(mesh);
 
 // 場景：內容在場景檔 public/scenes/main.xml（攝影機、燈光、沙漠幽靈船模型 models/ghost_ship_desert/ghost_ship_desert.glb）；存檔後開著的遊戲會自動重新載入
-// 地表射線（幽靈的影子用）：地形整理成高度圖，船身、船帆的三角形轉成世界座標（ground.ts）
-const terrain = meshes.find((m) => bakedName(m) === 'DesertTerrain');
-const castRay = terrain
-  ? createSurface(
-      terrain,
-      meshes.filter((m) => m !== terrain),
-    )
-  : null;
+// 即時陰影：只有幽靈投射；沙漠、船身、船帆的陰影已經烘焙好，不再投射（否則會暗兩次）
 
 // ───────── 月亮：永遠正對鏡頭的圓盤 ─────────
 // 球體不在畫面中央時，透視會把它拉成橢圓；和鏡頭平行的圓盤投影到畫面上一定是正圓
@@ -138,14 +130,14 @@ scenes.register(
       // 星空：夜空的漸層、星星、銀河（stars.ts）；穹頂跟著攝影機
       spawnStars(world, spawned.entities.get('camera') ?? null, moon ?? null);
       // 幽靈：在船的周圍飄來飄去（ghosts.ts）
-      // 影子沿著場景的「太陽」平行光照射的方向（它的 -Z）投在地面、船身上；在場景編輯器轉動太陽，影子方向也會跟著變
+      spawnGhosts(world);
+      // 表面細節的光：烘焙時的太陽方向（場景的「太陽」平行光照射的方向，它的 -Z）、月亮的位置（月光、船帆透光）；
+      // 太陽也投射即時陰影（幽靈、船帆的影子，surfaces.ts）：在場景編輯器轉動太陽，影子方向也會跟著變
       const sun = spawned.entities.get('sun');
       const sunTransform = sun === undefined ? undefined : world.get(sun, Transform);
       const lightDir = new Vector3(0, 0, -1).applyQuaternion(sunTransform?.rotation ?? new Quaternion());
-      spawnGhosts(world, castRay ? { castRay, lightDir } : undefined);
-      // 表面細節的光：烘焙時的太陽方向（和幽靈影子同一個方向）、月亮的位置（月光、船帆透光）
       const moonTransform = moon === undefined ? undefined : world.get(moon, Transform);
-      setSurfaceLights(lightDir, moonTransform?.position ?? null);
+      setSurfaceLights(lightDir, moonTransform?.position ?? null, sun ?? null);
       // 沙塵：風吹過的塵霧與貼地的沙粒（dust.ts）
       spawnDust(world);
       // 後製調控面板（postfx-panel.ts）：顯示場景檔套用後的設定

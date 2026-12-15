@@ -1,16 +1,14 @@
 /**
  * 幽靈：在幽靈船周圍飄來飄去。
  * 每隻幽靈沿著繞船的橢圓軌道飛，半徑、高度會慢慢起伏，身體上下浮動、微微伸縮，臉朝前進的方向。
- * 影子：沿著場景燈光的方向，找到打在地面或船身上的位置，畫一塊柔和的暗影
- * （沙漠和船是烘焙光影的材質，不會接收即時陰影，所以影子是自己畫上去的）。
- * 在場景的 setup 裡呼叫 spawnGhosts(world, { castRay, lightDir })；換場景時會和場景一起移除。
+ * 影子：身體投射即時陰影（場景檔「太陽」的陰影貼圖），由 surfaces.ts 疊在沙地、船身、船帆烘焙的光影上。
+ * 在場景的 setup 裡呼叫 spawnGhosts(world)；換場景時會和場景一起移除。
  */
-import { type Entity, type World, define } from '@engine/ecs';
-import { Color, MathUtils, Matrix4, Vector3 } from '@engine/math';
-import { type GeometryDesc, type MeshBasicMaterial, MeshRenderer, create, spawn } from '@engine/render';
+import { type World, define } from '@engine/ecs';
+import { Color, MathUtils, Vector3 } from '@engine/math';
+import { type GeometryDesc, create, spawn } from '@engine/render';
 import { Transform, math } from '@engine/scene';
-import { ecs, world as gameWorld } from './engine';
-import type { CastRay, SurfaceHit } from './ground';
+import { ecs } from './engine';
 import { ShaderLibrary, tsl } from '@engine/shaders';
 import { MAX_GHOST_LIGHTS, updateGhostLights } from './surfaces';
 
@@ -26,10 +24,6 @@ const ORBIT_YAW = MathUtils.degToRad(28);
 const GHOST_BRIGHTNESS = 3;
 /** 幽靈的大小（倍率；原本是 1.6） */
 const GHOST_SCALE = 1.1;
-/** 影子的大小（公尺，半徑；邊緣是漸層，看起來會小一點）：跟著幽靈的大小縮放 */
-const SHADOW_SIZE = 2.8 * (GHOST_SCALE / 1.6);
-/** 影子最深的不透明度（幽靈是半透明的，影子也淡一點） */
-const SHADOW_OPACITY = 0.5;
 
 /** 幽靈的移動資料 */
 interface GhostData {
@@ -47,10 +41,6 @@ interface GhostData {
   phase: number;
   /** 經過的時間（秒） */
   time: number;
-  /** 影子的實體 */
-  shadow: Entity | null;
-  /** 影子的材質（每隻各一份：依距離調整深淺） */
-  shadowMaterial: MeshBasicMaterial | null;
 }
 
 const Ghost = define.component<GhostData>('Ghost', () => ({
@@ -61,8 +51,6 @@ const Ghost = define.component<GhostData>('Ghost', () => ({
   height: 14,
   phase: 0,
   time: 0,
-  shadow: null,
-  shadowMaterial: null,
 }));
 
 // ───────── 外觀：半透明發光的身體（下襬是波浪）＋兩個黑眼睛＋張開的嘴 ─────────
@@ -129,22 +117,6 @@ const bodyLibrary = new ShaderLibrary().define({
 const bodyMaterial = bodyLibrary.createMaterial('ghost-body');
 const faceMaterial = create.material({ basic: { color: '#05070c', fog: false } });
 
-/** 影子的貼圖：中間黑、往外漸漸透明的圓 */
-function shadowTexture() {
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 128;
-  const g = canvas.getContext('2d')!;
-  const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-  grad.addColorStop(0, 'rgba(0,0,0,1)');
-  grad.addColorStop(0.45, 'rgba(0,0,0,0.75)');
-  grad.addColorStop(1, 'rgba(0,0,0,0)');
-  g.fillStyle = grad;
-  g.fillRect(0, 0, 128, 128);
-  return create.texture(canvas);
-}
-const shadowMap = shadowTexture();
-const shadowGeometry = create.geometry({ circle: [1, 32] });
-
 /** 建立一隻幽靈（臉朝 -Z，也就是前進的方向） */
 function spawnGhost(world: World, data: Partial<GhostData>): void {
   const ghost = spawn.mesh(world, {
@@ -152,27 +124,9 @@ function spawnGhost(world: World, data: Partial<GhostData>): void {
     geometry: geometries.body,
     material: bodyMaterial,
     renderOrder: 10, // 半透明的身體在船之後畫
+    castShadow: true, // 即時陰影（surfaces.ts 疊在沙地、船身上）
   });
-  // 影子：獨立的實體（不跟著幽靈的變換），每幀擺到表面上
-  const shadowMaterial = create.material({
-    basic: {
-      color: '#000000',
-      map: shadowMap,
-      transparent: true,
-      opacity: SHADOW_OPACITY,
-      depthWrite: false,
-      polygonOffset: true, // 貼在表面上不閃爍
-      polygonOffsetFactor: -4,
-    },
-  });
-  const shadow = spawn.mesh(world, {
-    name: '幽靈的影子',
-    geometry: shadowGeometry,
-    material: shadowMaterial,
-    renderOrder: 5, // 在船之後、幽靈之前畫
-    visible: false,
-  });
-  world.add(ghost, Ghost, { ...data, shadow, shadowMaterial });
+  world.add(ghost, Ghost, data);
   for (const x of [-0.38, 0.38]) {
     spawn.mesh(world, {
       geometry: geometries.eye,
@@ -191,16 +145,8 @@ function spawnGhost(world: World, data: Partial<GhostData>): void {
   });
 }
 
-/** 影子的設定：castRay 找表面（ground.ts 的 createSurface），lightDir 是燈光照射的方向（單位向量） */
-export interface GhostShadowOptions {
-  castRay: CastRay;
-  lightDir: Vector3;
-}
-let shadowOptions: GhostShadowOptions | null = null;
-
 /** 在船的周圍放 GHOST_COUNT 隻幽靈：平均分散在軌道上，速度、高度、方向各不相同 */
-export function spawnGhosts(world: World, shadows?: GhostShadowOptions): void {
-  shadowOptions = shadows ?? null;
+export function spawnGhosts(world: World): void {
   for (let i = 0; i < GHOST_COUNT; i++) {
     spawnGhost(world, {
       angle: (i / GHOST_COUNT) * Math.PI * 2,
@@ -259,38 +205,4 @@ ecs.each('ghost-wander', [Transform, Ghost], (_e, t, g, time) => {
   // 身體微微伸縮，像在呼吸
   const s = 1 + Math.sin(g.time * 2.4 + g.phase) * 0.06;
   t.scale.set(GHOST_SCALE / s, GHOST_SCALE * s, GHOST_SCALE / s);
-  placeShadow(g, t.position);
 });
-
-// ───────── 影子 ─────────
-
-const hit: SurfaceHit = { point: new Vector3(), normal: new Vector3() };
-const axisX = new Vector3();
-const axisY = new Vector3();
-const basis = new Matrix4();
-
-/** 從幽靈沿燈光方向找到表面，把影子貼上去：斜照時沿光線方向拉長，離越遠越大越淡 */
-function placeShadow(g: GhostData, from: Vector3): void {
-  if (g.shadow === null || !g.shadowMaterial) return;
-  const renderer = gameWorld.get(g.shadow, MeshRenderer);
-  const st = gameWorld.get(g.shadow, Transform);
-  if (!renderer || !st) return;
-  const ok = shadowOptions?.castRay(from, shadowOptions.lightDir, hit) ?? false;
-  renderer.visible = ok;
-  if (!ok || !shadowOptions) return;
-  const light = shadowOptions.lightDir;
-  const n = hit.normal;
-  st.position.copy(hit.point).addScaledVector(n, 0.05);
-  // 影子平面：法線當 Z 軸，光線投影在表面上的方向當 X 軸（拉長的方向）
-  axisX.copy(light).addScaledVector(n, -light.dot(n));
-  if (axisX.lengthSq() < 1e-6) axisX.set(1, 0, 0).addScaledVector(n, -n.x);
-  axisX.normalize();
-  axisY.crossVectors(n, axisX);
-  basis.makeBasis(axisX, axisY, n);
-  st.rotation.setFromRotationMatrix(basis);
-  const distance = hit.point.distanceTo(from);
-  const slant = Math.max(0.3, -light.dot(n)); // 光線越斜，影子拉得越長
-  const size = SHADOW_SIZE * (1 + distance * 0.012); // 離越遠，影子越模糊、越大
-  st.scale.set(size / slant, size, 1);
-  g.shadowMaterial.opacity = SHADOW_OPACITY * MathUtils.clamp(1.1 - distance / 70, 0.25, 1);
-}
