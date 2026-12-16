@@ -16,6 +16,7 @@ import { Text3D } from '../../text3d';
 import { UIPanel3D } from '../../ui3d';
 import { Brain, PathFollower, SteeringAgent } from '../../ai';
 import { StickToTerrain, Terrain } from '../../terrain';
+import { PostFxVolume } from '../../postfx/PostFxVolume';
 
 export type FieldKind =
   | 'number'
@@ -32,7 +33,16 @@ export type FieldKind =
   | 'duration';
 
 /** 文字欄位的建議清單：模型網址、音效網址、模型裡的動畫片段、粒子特效檔、行為樹檔案 */
-export type SuggestKind = 'models' | 'sounds' | 'clips' | 'particles' | 'behaviors' | 'anims' | 'animevs' | 'terrains';
+export type SuggestKind =
+  | 'models'
+  | 'sounds'
+  | 'clips'
+  | 'particles'
+  | 'behaviors'
+  | 'anims'
+  | 'animevs'
+  | 'terrains'
+  | 'postfx';
 
 export interface FieldDef {
   key: string;
@@ -683,6 +693,45 @@ export const SCHEMAS: readonly ComponentSchema[] = [
       { key: 'interactive', label: '可以操作', kind: 'bool', hint: '遊戲裡可以點擊（編輯器裡不能點）' },
     ],
   },
+  {
+    name: 'PostFxVolume',
+    label: '後製範圍',
+    type: PostFxVolume,
+    fields: [
+      {
+        key: 'preset',
+        label: '預設檔',
+        kind: 'text',
+        suggest: 'postfx',
+        placeholder: 'postfx/underwater.postfx.json',
+        hint: '攝影機進到範圍裡時套用的後製預設檔（後製編輯器做的）',
+      },
+      {
+        key: 'shape',
+        label: '形狀',
+        kind: 'select',
+        options: [
+          ['box', '方塊'],
+          ['sphere', '球'],
+          ['global', '整個場景'],
+        ],
+      },
+      { key: 'size', label: '大小', kind: 'vec3', step: 0.5, default: [10, 10, 10], when: kindOf('shape', 'box') },
+      { key: 'radius', label: '半徑', kind: 'number', step: 0.5, min: 0, when: kindOf('shape', 'sphere') },
+      {
+        key: 'blend',
+        label: '漸變距離',
+        kind: 'number',
+        step: 0.5,
+        min: 0,
+        when: (v) => v.shape !== 'global',
+        hint: '範圍外面多遠開始漸變（公尺）；0：一進去就完整套用',
+      },
+      { key: 'priority', label: '優先度', kind: 'number', step: 1, hint: '重疊時數字大的蓋在上面' },
+      { key: 'weight', label: '強度', kind: 'number', step: 0.05, min: 0, max: 1 },
+      { key: 'enabled', label: '啟用', kind: 'bool' },
+    ],
+  },
 ];
 
 export const schemaOf = (name: string) => SCHEMAS.find((s) => s.name === name);
@@ -753,6 +802,7 @@ export const NEW_COMPONENT: Record<string, unknown> = {
   CameraLayers: { layers: 'default minimap' },
   CameraViewport: { x: 0.72, y: 0.05, width: 0.25, height: 0.3 },
   UIPanel3D: {},
+  PostFxVolume: { preset: '', shape: 'box', size: [10, 6, 10] },
 };
 
 /** 元件的顯示名稱 */

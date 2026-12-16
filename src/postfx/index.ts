@@ -1,7 +1,19 @@
-import { defaultPostFxSettings } from './PostProcessingPlugin';
+import { defaultPostFxSettings } from './settings';
 export { PostProcessingPlugin, PostFxKey } from './PostProcessingPlugin';
-export type { PostFxSettings, PostFxEffect, ToneMappingName, AntialiasMode, PassStage } from './PostProcessingPlugin';
+export type { PostFxSettings, PostFxEffect, ToneMappingName, AntialiasMode, PassStage, RGBTriple } from './settings';
 export { ColorGradeEffect } from './ColorGradeEffect';
+// 預設檔（後製編輯器存的 .postfx.json）：通常用 postfx.apply('postfx/名稱.postfx.json') 就好，這些給工具、自己管理快取時用
+export {
+  type PostFxPresetFile,
+  type PostFxPresetSettings,
+  type PostFxPresetBase,
+  checkPostFxFile,
+  parsePostFxFile,
+  stringifyPostFxFile,
+  loadPostFxPreset,
+} from './postfxFile';
+export { PostFxVolume, type PostFxVolumeData, type PostFxVolumeShape } from './PostFxVolume';
+export { type LutData, parseCube, loadLut } from './lut';
 
 // ───────── 小工具函式（依用途分類）─────────
 

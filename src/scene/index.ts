@@ -34,6 +34,7 @@ export {
   plainCodec,
   registerSceneCodecs,
   registerSceneSettings,
+  registerScenePreloader,
   applySceneSettings,
   parseSceneFile,
   spawnSceneFile,

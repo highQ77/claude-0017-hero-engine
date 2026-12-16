@@ -25,6 +25,7 @@ const {
   screenSize,
   screenUV,
   texture,
+  texture3D,
   time,
   uniform,
   uv,
@@ -210,6 +211,8 @@ function blank(): THREE.DataTexture {
 
 /** 每個實例各自一份 uniform 節點（貼圖共用，向量等複製） */
 function uniformNode(input: unknown): UniformNode {
+  // 3D 貼圖（例如後製的 LUT）：texture3D 節點，之後換 value 也要是 3D 貼圖
+  if (input instanceof THREE.Data3DTexture) return texture3D(input);
   if (input === null || input instanceof THREE.Texture) return texture(input ?? blank());
   if (typeof input === 'boolean') return uniform(input ? 1 : 0);
   const v =

@@ -239,6 +239,16 @@ const hierarchy = new HierarchyPanel($('tree'), doc, {
     viewport.setHover(id, { name: e.name ?? id, detail });
   },
 });
+/** 專案的後製預設檔（後製範圍的「預設檔」建議清單） */
+let postfxPresets: string[] = [];
+function refreshPostfxPresets(): void {
+  request<{ name: string }[]>('/__postfx/files').then(
+    (list) => (postfxPresets = list.map((f) => `postfx/${f.name}`)),
+    () => {},
+  );
+}
+refreshPostfxPresets();
+
 const settingsPanel = new SettingsPanel($('props'), doc, {
   paintMode: () => paintMode,
   setPaintMode: (on) => {
@@ -253,6 +263,8 @@ const settingsPanel = new SettingsPanel($('props'), doc, {
   status: (m, kind) => showStatus(m, kind),
   uiFiles: () => listUIFiles(),
   openUI: (url) => openUIEditor(url),
+  postfxFiles: async () => (await request<{ name: string }[]>('/__postfx/files')).map((f) => `postfx/${f.name}`),
+  openPostfx: (url) => openPostfxEditor(url),
 });
 const inspector = new Inspector($('props'), doc, {
   entity: (id) => entityView(id),
@@ -266,6 +278,7 @@ const inspector = new Inspector($('props'), doc, {
     if (kind === 'anims') return assets.paths('anim');
     if (kind === 'animevs') return assets.paths('animev');
     if (kind === 'terrains') return assets.paths('terrain');
+    if (kind === 'postfx') return postfxPresets;
     const e = viewport.sync.entityOf(id);
     return (e !== undefined ? viewport.world.get(e, Model)?.animations : undefined)?.map((c) => c.name) ?? [];
   },
@@ -365,6 +378,11 @@ function behaviorFile(src: string): Promise<BTFile | null> {
 }
 if (import.meta.hot)
   import.meta.hot.on('hero:file-changed', (data: { path: string }) => {
+    // 後製預設檔：場景設定的「預設檔」清單更新（畫面由後製外掛自己重新載入）
+    if (data.path.endsWith('.postfx.json')) {
+      refreshPostfxPresets();
+      return settingsPanel.postfxFilesChanged();
+    }
     // 動畫狀態機：引擎自己會重新載入用到它的物件；這裡只更新素材清單（新增、刪除檔案）
     if (/\.anim(sm|ev)\.json$/.test(data.path)) return void assets.refresh();
     if (!data.path.endsWith('.bt.json')) return;
@@ -953,6 +971,19 @@ function openUIEditor(url: string): void {
   const win = window.open(`ui-editor.html?file=${encodeURIComponent(name)}`, 'hero-ui-editor');
   if (!win) showStatus('瀏覽器擋住了新分頁，請允許這個網站開啟彈出視窗', 'warn', 6000);
   else showStatus(`已在 UI 編輯器打開 ${url}：修改會即時顯示在 UI 層`);
+}
+
+/** 在後製編輯器打開預設檔（同一個分頁重複使用），用目前的場景預覽；存檔後這裡的畫面會自動更新 */
+function openPostfxEditor(url: string | null): void {
+  const q = new URLSearchParams();
+  if (url) q.set('file', url.replace(/^\/?postfx\//, ''));
+  if (current?.kind === 'scene') q.set('scene', `scenes/${current.name}`);
+  const win = window.open(`postfx-editor.html?${q}`, 'hero-postfx-editor');
+  if (!win) showStatus('瀏覽器擋住了新分頁，請允許這個網站開啟彈出視窗', 'warn', 6000);
+  else
+    showStatus(
+      url ? `已在後製編輯器打開 ${url}：存檔後這裡的畫面會更新` : '在後製編輯器新增預設檔，存好後回來在「預設檔」選它',
+    );
 }
 
 /** 「編輯 UI」：打開場景最上層的介面檔（通常是這個場景自己的 HUD） */

@@ -29,6 +29,7 @@ import { handleExport } from './project-export';
 import { buildSettingsPlugin } from './build-settings-plugin';
 import { packedFilesPlugin } from './packed-files-plugin';
 import { particleFilesPlugin } from './particle-files-plugin';
+import { postfxFilesPlugin } from './postfx-files-plugin';
 import { btFilesPlugin } from './bt-files-plugin';
 import { animsmFilesPlugin } from './animsm-files-plugin';
 import { terrainFilesPlugin } from './terrain-files-plugin';
@@ -50,6 +51,7 @@ const EDITORS = [
   'bt-editor',
   'anim-editor',
   'terrain-editor',
+  'postfx-editor',
   'obone-viewer',
   'build-editor',
   'portal',
@@ -89,6 +91,7 @@ export function defineProject(projectDir: string): UserConfig {
       shaderFilesPlugin(),
       soundFilesPlugin(),
       particleFilesPlugin(),
+      postfxFilesPlugin(),
       btFilesPlugin(),
       animsmFilesPlugin(),
       terrainFilesPlugin(),

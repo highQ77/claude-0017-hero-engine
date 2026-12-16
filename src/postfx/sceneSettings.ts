@@ -4,70 +4,58 @@
  * 欄位和 PostFxSettings 一樣（只寫要改的），dof.focusOn 不能寫在檔案裡；卸載場景時恢復原本的設定。
  * 自訂效果寫在 effects（整個清單替換）：
  *   "effects": ["pixelate", { "graph": "shaders/crt.shader.json", "uniforms": { "uMouse": [0.5, 0.5] } }]
+ * 引用預設檔（public/postfx/*.postfx.json）：
+ *   "postfx": { "src": "postfx/night.postfx.json", "exposure": 0.7 }
+ * 先套預設檔，再套同一個設定裡直接寫的欄位（場景可以局部覆寫）。
+ * 檢查規則在 postfxFile.ts（checkPostFxSettings），預設檔、編輯器共用。
  */
 import type { SceneSettingHandler } from '../scene/SceneFile';
-import type { PostFxSettings } from './PostProcessingPlugin';
-import { isObject } from '../scene/json';
+import { checkPostFxSettings } from './postfxFile';
+import type { DeepPartial, PostFxSettings } from './settings';
 
-const EFFECT_KEYS = ['name', 'graph', 'uniforms', 'stage', 'enabled'];
-
-/** 檢查 effects：效果名稱，或 { name、graph、uniforms、stage、enabled } */
-function checkEffects(value: unknown): void {
-  if (!Array.isArray(value))
-    throw new Error('effects 要是陣列（例如 ["pixelate", { "graph": "shaders/crt.shader.json" }]）');
-  value.forEach((e, i) => {
-    const path = `effects[${i}]`;
-    if (typeof e === 'string') return;
-    if (!isObject(e)) throw new Error(`${path} 要是效果名稱或物件`);
-    for (const k of Object.keys(e)) if (!EFFECT_KEYS.includes(k)) throw new Error(`不認識的欄位「${path}.${k}」`);
-    if (e.name === undefined && e.graph === undefined) throw new Error(`${path} 需要 name 或 graph`);
-    if (e.name !== undefined && typeof e.name !== 'string') throw new Error(`${path}.name 要是文字`);
-    if (e.graph !== undefined && typeof e.graph !== 'string')
-      throw new Error(`${path}.graph 要是文字（節點圖檔的路徑）`);
-    if (e.uniforms !== undefined && !isObject(e.uniforms)) throw new Error(`${path}.uniforms 要是物件`);
-    if (e.stage !== undefined && e.stage !== 'scene' && e.stage !== 'display')
-      throw new Error(`${path}.stage 要是 "scene" 或 "display"`);
-    if (e.enabled !== undefined && typeof e.enabled !== 'boolean')
-      throw new Error(`${path}.enabled 要是 true 或 false`);
-  });
+/** 場景設定引用預設檔時，由後製外掛處理（載入、套用、存檔後重新套用） */
+export interface PostFxSceneHost {
+  /**
+   * 套用預設檔與覆寫的欄位；回傳恢復原本設定的函式
+   * @param src 預設檔的路徑
+   * @param overrides 同一個設定裡直接寫的欄位
+   */
+  applySceneSrc(src: string, overrides: DeepPartial<PostFxSettings>): () => void;
 }
 
-/** 檢查一個值的型別和預設值一樣（顏色可以是文字或數字） */
-function check(path: string, value: unknown, def: unknown): void {
-  if (path === 'effects') return checkEffects(value);
-  if (isObject(def)) {
-    if (!isObject(value)) throw new Error(`${path} 要是物件`);
-    for (const [k, v] of Object.entries(value)) {
-      if (!(k in def) || k === 'focusOn') throw new Error(`不認識的欄位「${path}.${k}」`);
-      check(`${path}.${k}`, v, def[k]);
-    }
-    return;
-  }
-  const ok =
-    typeof value === typeof def || (path.endsWith('.tint') && (typeof value === 'string' || typeof value === 'number'));
-  if (!ok) throw new Error(`${path} 的型別不對，收到 ${JSON.stringify(value)}`);
-}
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-export function postfxSettings(settings: () => PostFxSettings, defaults: () => PostFxSettings): SceneSettingHandler[] {
+/**
+ * 建立場景設定 postfx 的處理方式
+ * @param settings 取得目前的設定
+ * @param _defaults 預設值（舊的參數，保留相容）
+ * @param host 處理 src（引用預設檔）的後製外掛；沒有時不能寫 src
+ */
+export function postfxSettings(
+  settings: () => PostFxSettings,
+  _defaults?: () => PostFxSettings,
+  host?: PostFxSceneHost,
+): SceneSettingHandler[] {
   return [
     {
       key: 'postfx',
       apply(value) {
-        if (!isObject(value)) throw new Error('要是物件（例如 { "bloom": { "enabled": true } }）');
-        const def = defaults() as unknown as Record<string, unknown>;
-        for (const [k, v] of Object.entries(value)) {
-          if (!(k in def)) throw new Error(`不認識的欄位「${k}」`);
-          check(k, v, def[k]);
+        const errors = checkPostFxSettings(value, { allowSrc: true });
+        if (errors.length) throw new Error(errors.join('；'));
+        const { src, ...rest } = value as Record<string, unknown>;
+        if (typeof src === 'string') {
+          if (!host) throw new Error('src（引用預設檔）需要安裝後製外掛');
+          return host.applySceneSrc(src, rest as DeepPartial<PostFxSettings>);
         }
         const target = settings() as unknown as Record<string, unknown>;
         // 記下要改的欄位原本的值（巢狀的只記改到的那幾個）
         const before: [Record<string, unknown>, string, unknown][] = [];
-        for (const [k, v] of Object.entries(value)) {
+        for (const [k, v] of Object.entries(rest)) {
           if (isObject(v)) {
             const obj = target[k] as Record<string, unknown>;
             for (const [kk, vv] of Object.entries(v)) {
               before.push([obj, kk, obj[kk]]);
-              obj[kk] = vv;
+              obj[kk] = Array.isArray(vv) ? [...vv] : vv;
             }
           } else {
             before.push([target, k, target[k]]);

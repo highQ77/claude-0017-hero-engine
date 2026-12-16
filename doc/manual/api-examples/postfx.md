@@ -31,6 +31,34 @@ engine.timers.after(0.5, () => console.log('效果清單：', postfx.passNames.j
 engine.start();
 ```
 
+切換畫面風格：`postfx.apply` 套用後製編輯器做的預設檔（`public/postfx/名稱.postfx.json`），`duration` 秒內慢慢漸變過去。這裡用暫時的網址代替檔案；點畫面在白天、夜晚之間切換。`prewarmPresets` 先編譯會用到的效果組合，第一次切換也不會頓一下。
+
+```ts
+spawn.camera(world, { position: [0, 1.5, 5], target: [0, 0.5, 0] });
+spawn.defaultLights(world);
+spawn.mesh(world, { geometry: { plane: 12 }, material: '#777777', rotation: [-Math.PI / 2, 0, 0] });
+for (let i = 0; i < 4; i++)
+  spawn.mesh(world, { geometry: { box: 0.8 }, material: `hsl(${i * 80}, 70%, 55%)`, position: [i * 1.4 - 2.1, 0.4, 0] });
+const file = (settings: object) =>
+  URL.createObjectURL(new Blob([JSON.stringify({ format: 'hero-postfx', version: 1, settings })], { type: 'application/json' }));
+const day = file({ color: { enabled: true, saturation: 1.15, tint: '#fff4e0' } });
+const night = file({
+  exposure: 0.6,
+  vignette: { enabled: true, darkness: 1.4 },
+  color: { enabled: true, saturation: 0.4, temperature: -0.5, lift: [0, 0.01, 0.04] },
+});
+await postfx.prewarmPresets([day, night]);
+await postfx.apply(day);
+let isDay = true;
+addEventListener('pointerdown', async () => {
+  isDay = !isDay;
+  await postfx.apply(isDay ? day : night, { duration: 1.5 });
+  console.log('換好了：', isDay ? '白天' : '夜晚');
+});
+console.log('點畫面切換白天／夜晚');
+engine.start();
+```
+
 ## ColorGradeEffect
 內建的調色加暗角（合併成一次全螢幕繪製），是 ShaderLibrary 的全螢幕效果（名稱 `postfx.colorGrade`）：開啟 `settings.color` 或 `settings.vignette` 時由後製註冊、建立。可以讀它的定義，也可以用 `shaders.update` 在執行中修改（`color` 函式，TSL）。
 
@@ -171,3 +199,222 @@ addEventListener('pointerdown', () => {
 engine.timers.after(1, () => console.log('效果清單：', postfx.passNames.join(' → ')));
 engine.start();
 ```
+
+## PostFxPresetFile
+後製預設檔的內容（`.postfx.json`）：`settings` 只寫要改的欄位；`base` 決定沒寫的欄位回到預設值（`defaults`）還是沿用目前的值（`current`）。也可以直接把物件交給 `postfx.apply`。
+
+```ts
+spawn.camera(world, { position: [0, 1, 3], target: [0, 0, 0] });
+spawn.defaultLights(world);
+spawn.mesh(world, { geometry: { torusKnot: [0.6, 0.2] }, material: '#4cc9f0' });
+const mono: PostFxPresetFile = {
+  format: 'hero-postfx',
+  version: 1,
+  name: '黑白',
+  settings: { color: { enabled: true, saturation: 0, contrast: 1.2 }, vignette: { enabled: true } },
+};
+await postfx.apply(mono, { duration: 1 });
+console.log('目前的飽和度：', postfx.settings.color.saturation);
+engine.start();
+```
+
+## PostFxPresetBase
+`defaults`：沒寫的欄位回到預設值（一般的風格）；`current`：只改寫在檔案裡的欄位（疊加用的小預設，例如受傷時畫面變紅，不會關掉原本的光暈）。點畫面受傷一下。
+
+```ts
+spawn.camera(world, { position: [0, 1, 3], target: [0, 0, 0] });
+spawn.defaultLights(world);
+spawn.mesh(world, { geometry: { sphere: 0.7 }, material: { standard: { color: '#222', emissive: '#ffd166', emissiveIntensity: 3 } } });
+postfx.settings.bloom.enabled = true;
+const base: PostFxPresetBase = 'current';
+const hurt: PostFxPresetFile = { format: 'hero-postfx', version: 1, base, settings: { color: { enabled: true, tint: '#ff6b6b' } } };
+const healed: PostFxPresetFile = { ...hurt, settings: { color: { tint: '#ffffff' } } };
+addEventListener('pointerdown', async () => {
+  await postfx.apply(hurt, { duration: 0.1 });
+  await postfx.apply(healed, { duration: 0.6 });
+  console.log('光暈還開著：', postfx.settings.bloom.enabled);
+});
+console.log('點畫面');
+engine.start();
+```
+
+## PostFxPresetSettings
+預設檔裡 `settings` 的型別：和 `postfx.settings` 一樣的欄位，但全部可以省略（只寫要改的）。
+
+```ts
+const warm: PostFxPresetSettings = { color: { enabled: true, temperature: 0.4 } };
+const cool: PostFxPresetSettings = { color: { enabled: true, temperature: -0.4 }, exposure: 0.9 };
+spawn.camera(world, { position: [0, 1, 3], target: [0, 0, 0] });
+spawn.defaultLights(world);
+spawn.mesh(world, { geometry: { box: 1 }, material: '#dddddd' });
+let i = 0;
+addEventListener('pointerdown', () => void postfx.apply(++i % 2 ? warm : cool, { duration: 0.5 }));
+console.log('點畫面切換冷暖');
+engine.start();
+```
+
+## parsePostFxFile
+讀預設檔的文字（JSON），檢查格式；不對時丟出錯誤，訊息會列出所有問題。
+
+```ts
+const file = parsePostFxFile('{"format":"hero-postfx","version":1,"settings":{"exposure":1.2}}');
+console.log('曝光：', file.settings.exposure);
+try {
+  parsePostFxFile('{"format":"hero-postfx","version":1,"settings":{"exposure":"亮"}}');
+} catch (error) {
+  console.log('錯誤：', (error as Error).message);
+}
+```
+
+## stringifyPostFxFile
+預設檔寫成文字：欄位順序固定、數字陣列寫在同一行，和後製編輯器存的檔案一樣（版本控制的差異比較乾淨）。
+
+```ts
+const text = stringifyPostFxFile({
+  format: 'hero-postfx',
+  version: 1,
+  name: '夜晚',
+  settings: { exposure: 0.6, color: { enabled: true, lift: [0, 0.01, 0.04] } },
+});
+console.log(text);
+```
+
+## checkPostFxFile
+檢查預設檔（已經是物件時），回傳所有問題（沒有問題時是空陣列）。
+
+```ts
+const problems = checkPostFxFile({ format: 'hero-postfx', version: 1, settings: { bloom: { strength: '很亮' }, toneMapping: 'film' } });
+console.log(problems.length ? problems.join('\n') : '沒有問題');
+```
+
+## loadPostFxPreset
+下載預設檔（同一個檔案只下載一次，之後用快取；開發時存檔後自動重新下載）。通常不用自己呼叫：`postfx.apply('postfx/名稱.postfx.json')` 會載入。
+
+```ts
+const url = URL.createObjectURL(
+  new Blob([JSON.stringify({ format: 'hero-postfx', version: 1, name: '電影', settings: { film: { enabled: true } } })]),
+);
+const file = await loadPostFxPreset(url);
+console.log('名稱：', file.name, '，設定：', JSON.stringify(file.settings));
+console.log('第二次是同一個：', (await loadPostFxPreset(url)) === file);
+```
+
+## PostFxVolume
+後製範圍：攝影機進到範圍裡時套用一個預設檔（水下、洞穴、毒氣區），邊緣 `blend` 公尺內慢慢漸變。這裡攝影機前後移動，穿過一個藍綠色的方塊範圍。
+
+```ts
+const cam = spawn.camera(world, { position: [0, 1.5, 8], target: [0, 1, 0] });
+spawn.defaultLights(world);
+spawn.mesh(world, { geometry: { plane: 20 }, material: '#c2a878', rotation: [-Math.PI / 2, 0, 0] });
+for (let i = 0; i < 5; i++) spawn.mesh(world, { geometry: { box: 0.6 }, material: '#ff8c42', position: [i - 2, 0.3, -3] });
+const water = URL.createObjectURL(
+  new Blob([JSON.stringify({ format: 'hero-postfx', version: 1, settings: { color: { enabled: true, tint: '#4fb3bf', saturation: 0.6 }, dof: { enabled: true, focus: 2, aperture: 0.01 } } })]),
+);
+const zone = spawn.entity(world, { position: [0, 1, 0], name: '水下' });
+world.add(zone, PostFxVolume, { preset: water, shape: 'box', size: { x: 6, y: 4, z: 6 }, blend: 1.5 });
+engine.on('update', (t) => (world.require(cam, Transform).position.z = Math.cos(t.elapsed * 0.4) * 8));
+engine.start();
+```
+
+## PostFxVolumeData
+後製範圍的欄位：`preset`、`shape`（`box`／`sphere`／`global`）、`size`、`radius`、`blend`、`priority`（重疊時大的蓋在上面）、`weight`（最多套用多少）、`enabled`。
+
+```ts
+const cam = spawn.camera(world, { position: [0, 1.5, 6], target: [0, 1, 0] });
+spawn.defaultLights(world);
+spawn.mesh(world, { geometry: { sphere: 1 }, material: '#9acd32', position: [0, 1, 0] });
+const gray = URL.createObjectURL(new Blob([JSON.stringify({ format: 'hero-postfx', version: 1, settings: { color: { enabled: true, saturation: 0 } } })]));
+const data: Partial<PostFxVolumeData> = { preset: gray, shape: 'sphere', radius: 3, blend: 2, weight: 0.8 };
+world.add(spawn.entity(world, { position: [0, 1, 0] }), PostFxVolume, data);
+engine.on('update', (t) => (world.require(cam, Transform).position.x = Math.sin(t.elapsed * 0.5) * 7));
+engine.start();
+```
+
+## PostFxVolumeShape
+範圍的形狀：`box`（方塊，`size` 是長寬高）、`sphere`（球，`radius`）、`global`（整個場景，常搭配 `priority`、`weight` 做全場景的疊加）。
+
+```ts
+const shapes: PostFxVolumeShape[] = ['box', 'sphere', 'global'];
+spawn.camera(world, { position: [0, 1.5, 5], target: [0, 0.5, 0] });
+spawn.defaultLights(world);
+spawn.mesh(world, { geometry: { torusKnot: [0.6, 0.2] }, material: '#ffa94f', position: [0, 0.8, 0] });
+const sepia = URL.createObjectURL(new Blob([JSON.stringify({ format: 'hero-postfx', version: 1, settings: { color: { enabled: true, saturation: 0.2, tint: '#e8c79a' } } })]));
+const zone = spawn.entity(world, { position: [0, 0, 0] });
+world.add(zone, PostFxVolume, { preset: sepia, shape: 'global', weight: 0.7 });
+console.log('形狀：', shapes.join('、'), '；這裡用 global（整個場景都套用 70%）');
+engine.start();
+```
+
+## RGBTriple
+三個數字（紅、綠、藍）：調色的陰影（`lift`，加上去）、中間調（`gamma`）、亮部（`gain`，乘上去）。
+
+```ts
+spawn.camera(world, { position: [0, 1, 3], target: [0, 0.3, 0] });
+spawn.defaultLights(world);
+for (let i = 0; i < 6; i++) spawn.mesh(world, { geometry: { box: 0.4 }, material: `hsl(0, 0%, ${10 + i * 16}%)`, position: [i * 0.5 - 1.25, 0.2, 0] });
+const shadows: RGBTriple = [0, 0.02, 0.06]; // 暗部偏藍
+const highlights: RGBTriple = [1.08, 1.02, 0.92]; // 亮部偏暖
+Object.assign(postfx.settings.color, { enabled: true, lift: shadows, gain: highlights });
+engine.start();
+```
+
+## LutData
+LUT（色彩查找表）的資料：`size`（每一邊幾格，常見 32）、`data`（RGB 浮點數，紅色變化最快）。`postfx.setLut(名稱, 資料)` 交給後製，`settings.lut.src` 用同一個名稱。這裡自己算一個「反相」的 LUT。
+
+```ts
+spawn.camera(world, { position: [0, 1, 3], target: [0, 0, 0] });
+spawn.defaultLights(world);
+spawn.mesh(world, { geometry: { torusKnot: [0.6, 0.2] }, material: '#4cc9f0' });
+const size = 16;
+const data = new Float32Array(size * size * size * 3);
+for (let b = 0, i = 0; b < size; b++)
+  for (let g = 0; g < size; g++)
+    for (let r = 0; r < size; r++, i += 3) data.set([1 - r / (size - 1), 1 - g / (size - 1), 1 - b / (size - 1)], i);
+const invert: LutData = { size, data };
+postfx.setLut('invert', invert);
+Object.assign(postfx.settings.lut, { enabled: true, src: 'invert', intensity: 0.5 });
+engine.start();
+```
+
+## parseCube
+讀 `.cube` 檔（Photoshop、DaVinci Resolve、Premiere 匯出的 LUT）。後製編輯器也能直接匯入 `.cube`，存成 `public/postfx/luts/` 的 PNG。
+
+```ts
+const cube = `TITLE "warm"
+LUT_3D_SIZE 2
+0 0 0
+1 0.1 0
+0 0.9 0
+1 1 0
+0 0 0.8
+1 0.1 0.8
+0 0.9 0.8
+1 1 0.8`;
+const lut = parseCube(cube);
+console.log('大小：', lut.size, '，格數：', lut.data.length / 3);
+spawn.camera(world, { position: [0, 1, 3], target: [0, 0, 0] });
+spawn.defaultLights(world);
+spawn.mesh(world, { geometry: { sphere: 0.8 }, material: '#cccccc' });
+postfx.setLut('warm', lut);
+Object.assign(postfx.settings.lut, { enabled: true, src: 'warm' });
+engine.start();
+```
+
+## loadLut
+下載 LUT：`.cube`，或 PNG 條（後製編輯器存的 `*.lut.png`：32 張 32×32 的切片橫排，1024×32）。通常不用自己呼叫：設定 `settings.lut.src` 時後製會載入。
+
+```ts
+// 畫一張 4×4×4 的 PNG 條（16×4）：每格的顏色就是它的座標（不改變顏色的 LUT）
+const canvas = new OffscreenCanvas(16, 4);
+const ctx = canvas.getContext('2d')!;
+for (let b = 0; b < 4; b++)
+  for (let g = 0; g < 4; g++)
+    for (let r = 0; r < 4; r++) {
+      ctx.fillStyle = `rgb(${(r / 3) * 255}, ${(g / 3) * 255}, ${(b / 3) * 255})`;
+      ctx.fillRect(b * 4 + r, g, 1, 1);
+    }
+const url = URL.createObjectURL(await canvas.convertToBlob({ type: 'image/png' }));
+const lut = await loadLut(url);
+console.log('大小：', lut.size, '，最後一格：', Array.from(lut.data.slice(-3)).map((v) => v.toFixed(2)).join(' '));
+```
+

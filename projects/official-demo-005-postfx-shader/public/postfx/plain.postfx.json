@@ -1,0 +1,14 @@
+{
+  "format": "hero-postfx",
+  "version": 1,
+  "name": "原始",
+  "settings": {
+    "bloom": {
+      "strength": 0.8,
+      "threshold": 0.6
+    },
+    "dof": {
+      "aperture": 0.012
+    }
+  }
+}

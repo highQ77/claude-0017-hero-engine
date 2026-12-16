@@ -1,0 +1,27 @@
+{
+  "format": "hero-postfx",
+  "version": 1,
+  "name": "復古",
+  "settings": {
+    "toneMapping": "reinhard",
+    "exposure": 1.2,
+    "bloom": {
+      "strength": 0.8,
+      "threshold": 0.6
+    },
+    "dof": {
+      "aperture": 0.012
+    },
+    "film": {
+      "enabled": true,
+      "grayscale": true
+    },
+    "vignette": {
+      "enabled": true
+    },
+    "color": {
+      "enabled": true,
+      "contrast": 1.3
+    }
+  }
+}

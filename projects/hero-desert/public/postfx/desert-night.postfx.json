@@ -1,0 +1,28 @@
+{
+  "format": "hero-postfx",
+  "version": 1,
+  "name": "沙漠夜晚",
+  "settings": {
+    "exposure": 0.55,
+    "bloom": {
+      "enabled": true,
+      "strength": 0.25,
+      "radius": 0.7,
+      "threshold": 2.5
+    },
+    "film": {
+      "enabled": true,
+      "intensity": 0.25
+    },
+    "vignette": {
+      "enabled": true,
+      "darkness": 1.3
+    },
+    "color": {
+      "brightness": -0.03,
+      "contrast": 1.15,
+      "saturation": 0.35,
+      "tint": "#7f9bd6"
+    }
+  }
+}

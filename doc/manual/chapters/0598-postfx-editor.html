@@ -1,0 +1,120 @@
+<!-- group: 核心 -->
+<h1>後製編輯器</h1>
+<p class="lead">後製編輯器是開發時使用的網頁工具，用來調整畫面的<b>風格</b>：色調映射、曝光、光暈、景深、暗角、調色（白平衡、陰影／中間調／亮部、分離色調）、LUT。調好的一組設定存成<b>預設檔</b> <code>public/postfx/名稱.postfx.json</code>，遊戲用 <code>postfx.apply('postfx/名稱.postfx.json', { duration: 1.5 })</code> 慢慢換過去，場景檔用 <code>&lt;postfx src="…"/&gt;</code> 引用，水下、洞穴這種「進到某個地方畫面就變」用 <code>PostFxVolume</code>。預覽用引擎本身繪製，看到的就是遊戲裡的樣子。它只在 <code>node hero dev</code> 時提供。</p>
+
+<h2>開啟</h2>
+<p>執行 <code>node hero dev</code> 後打開 <code>/postfx-editor.html</code>，或在任何一個編輯器頁首按「工具」，選「後製」。網址參數：<code>?file=night.postfx.json</code> 打開這個預設檔，<code>&amp;scene=scenes/main.xml</code> 用這個場景預覽（<a href="#/scene-editor">3D 場景編輯器</a>的「編輯」按鈕就是這樣打開的）。</p>
+
+<h2>畫面配置</h2>
+<ul>
+  <li><b>工具列</b>：第一排是檔案（開啟、新增、複製、改名、刪除、在遊戲裡使用、儲存 ⌘/Ctrl+S）；第二排是復原／重做、預覽的畫面、光線、比較、示波器、像素比、連到遊戲。右邊是每秒幀數與這一幀的繪製時間。</li>
+  <li><b>左邊</b>：專案的預設檔（縮圖、被幾個場景引用）。按住 Alt（⌥）移到別的預設上：暫時預覽它，放開就回來。下面的「漸變預覽」從另一個預設漸變到目前編輯的，和遊戲裡 <code>postfx.apply</code> 的 <code>duration</code> 一樣。</li>
+  <li><b>中間</b>：預覽。左鍵拖曳轉動、滾輪縮放、右鍵平移。左下角是實際用到的效果（例如 <code>ao → bloom → output → grade.wl → fxaa</code>）與比較耗效能的項目。</li>
+  <li><b>右邊</b>：所有設定，一組一個區塊（標題可以收合，「開／關」開啟這組效果，「重設」回到預設值）。和預設值不同的欄位名稱會加粗；雙擊或右鍵欄位名稱回到預設值。</li>
+</ul>
+
+<h2>預覽的畫面</h2>
+<ul>
+  <li><b>內建測試場景</b>：色卡（24 色）、灰階漸層、膚色球、會發光的球、遠近排列的柱子（看景深）、角落與箱子（看環境光遮蔽）、細桿（看反鋸齒）。「燈光」可以換成真實光影的白天、黃昏、夜晚（真實光影開著時，色調映射用它的設定，曝光是兩邊相乘，和遊戲一樣）。</li>
+  <li><b>專案的場景</b>：載入場景檔，從場景的攝影機看。場景檔裡原本的後製設定不套用（看的是編輯中的預設）。場景的內容是遊戲用程式產生的時候畫面會是空的，這時用「連到遊戲」直接在遊戲裡看。</li>
+  <li><b>圖片</b>：用一張截圖當畫面（色調映射當作 none、曝光 1；沒有深度，環境光遮蔽與景深不顯示）。適合拿遊戲的截圖快速試顏色。</li>
+</ul>
+
+<h2>比較與檢查</h2>
+<ul>
+  <li><b>比較</b>（C）：畫面左邊是只有色調映射與曝光的原始畫面，右邊是完成的畫面；拖曳中間的把手移動分隔線。<b>按住空白鍵</b>：暫時關掉所有效果。</li>
+  <li><b>示波器</b>：直方圖（左暗右亮，紅綠藍各一條）或波形（橫軸是畫面左右，縱軸是亮度），顯示過曝（全白）與死黑（全黑）佔畫面的比例，超過 2% 時變成警告色。</li>
+  <li><b>像素比</b>：模擬高解析度螢幕（2×）。反鋸齒是 <code>auto</code> 時，高解析度螢幕改用 fxaa（MSAA 在 Retina 上很貴）；後製的成本大約是 4 倍。</li>
+</ul>
+
+<h2>設定</h2>
+<ul>
+  <li><b>預設檔</b>：顯示用的名稱；「沒寫的欄位」決定套用時檔案沒寫的欄位怎麼處理：<b>回到預設值</b>（一般的風格），或<b>沿用目前的值</b>（疊加用的小預設，例如受傷時畫面變紅，不會關掉原本的光暈）。</li>
+  <li><b>色調映射與曝光</b>、<b>光暈</b>、<b>環境光遮蔽</b>、<b>景深</b>、<b>底片顆粒</b>、<b>暗角</b>：和 <code>postfx.settings</code> 的欄位一樣。景深的「點畫面對焦」：在預覽上點一個物體，對焦距離設成它到攝影機的距離。</li>
+  <li><b>調色</b>（色調映射之後，依序）：
+    <ul>
+      <li>白平衡：色溫（-1 偏冷藍 ～ 1 偏暖黃）、色偏（-1 偏綠 ～ 1 偏洋紅），和 Unity 的 White Balance 一樣的算法。</li>
+      <li>亮度、對比、飽和度、色調（乘上去的顏色）。</li>
+      <li>陰影／中間調／亮部（lift／gamma／gain）：三個色輪。拖曳圓盤裡的點決定色偏（方向是色相，越外圈越強），下面的滑桿是整體的值；雙擊圓盤回到原樣。</li>
+      <li>分離色調：暗部、亮部各染一種顏色（只看色相與濃度，白色不變），平衡決定兩邊的範圍。</li>
+      <li>色相旋轉（度）、自然飽和度（只加強原本不鮮豔的顏色，膚色不會過飽和）。</li>
+    </ul>
+    只有用到的部分會放進著色器（沒調白平衡就不算白平衡），所以不調的部分沒有成本。</li>
+  <li><b>LUT</b>（色彩查找表，在調色之後）：
+    <ul>
+      <li>「匯入…」：<code>.cube</code>（Photoshop、DaVinci Resolve、Premiere 匯出的）或 PNG 條（1024×32、256×16），存到 <code>public/postfx/luts/名稱.lut.png</code>。有些 Unity 的 LUT 綠色是往上增加的，勾選下面的選項。</li>
+      <li>「從目前的調色烘焙…」：把現在的調色（加上目前的 LUT）存成一張新的 LUT，可以選擇把調色歸零（不然會套兩次）。暗角、光暈這些和位置有關的效果不在 LUT 裡。</li>
+      <li>「匯出 .cube」／「匯出 PNG」：交給 Photoshop、DaVinci Resolve 繼續修，修完再匯入。</li>
+    </ul></li>
+  <li><b>自訂效果</b>：全螢幕效果，依順序套用。內建的（<code>EffectPresets</code>：色差、像素化、雨落窗…）或專案的節點圖（<a href="#/shader-editor">著色器編輯器</a>做的 Effect Output），參數自動列出來；「編輯」在著色器編輯器打開節點圖。</li>
+  <li><b>反鋸齒</b>：方式與 MSAA 取樣數；下面顯示預覽實際用的是哪一種。</li>
+</ul>
+
+<h2>存檔</h2>
+<p>存成 <code>public/postfx/名稱.postfx.json</code>，只寫和預設值不同的欄位（數字陣列寫在同一行，版本控制的差異很乾淨）。另外記下預覽的畫面與攝影機角度（<code>editor</code> 欄位，遊戲不看），下次打開同一個預設時回到同樣的畫面。改名時，場景檔、預製物件裡引用它的 <code>src="…"</code>、<code>preset="…"</code> 會一起改。編輯中的內容每秒自動備份在瀏覽器裡，沒存檔就關掉時，下次打開會問要不要恢復。</p>
+
+<h2>連到遊戲</h2>
+<p>同一個瀏覽器裡開著遊戲（<code>node hero dev</code>）時，「連到遊戲」會列出開著的遊戲分頁：</p>
+<ul>
+  <li><b>從遊戲取得</b>：把遊戲目前的後製設定讀進編輯器（例如遊戲裡調到一半的設定）。</li>
+  <li><b>即時套用</b>：編輯器的每個修改馬上出現在遊戲裡，在真正的畫面、真正的光線下調；再按一次停止，遊戲恢復原本的設定。</li>
+</ul>
+<p>存檔之後，正在用這個預設檔的遊戲、3D 場景編輯器會自動重新載入。</p>
+
+<h2>在遊戲裡使用</h2>
+<p>工具列的「在遊戲裡使用」列出這些寫法（點一下複製）：</p>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="切換畫面風格">
+import { postfx } from './engine';
+
+// 開場先預先編譯會用到的組合（第一次切換不會頓一下）
+await postfx.prewarmPresets(['postfx/day.postfx.json', 'postfx/night.postfx.json']);
+// 立刻套用
+await postfx.apply('postfx/day.postfx.json');
+// 1.5 秒內慢慢換成夜晚（數字、顏色內插；效果的開關不會突然跳）
+await postfx.apply('postfx/night.postfx.json', { duration: 1.5 });
+</script>
+<ul>
+  <li><code>apply</code> 也可以給設定物件（只寫要改的，沒寫的保持目前的值）：<code>postfx.apply({ color: { enabled: true, saturation: 0 } }, { duration: 0.5 })</code>。漸變中再呼叫 <code>apply</code>，會從目前的樣子接著漸變；<code>postfx.stopTransition()</code> 停在目前的樣子。</li>
+  <li>場景檔：<code>&lt;Settings&gt;&lt;postfx src="postfx/night.postfx.json" exposure="0.8"/&gt;&lt;/Settings&gt;</code>。同一個節點上再寫的欄位會覆寫預設檔的值；載入場景時會先下載預設檔，第一幀就是對的。在 3D 場景編輯器的場景設定「後製特效」選「預設檔」。</li>
+  <li>後製範圍（<code>PostFxVolume</code> 元件）：攝影機進到範圍裡時套用一個預設檔，邊緣 <code>blend</code> 公尺內慢慢漸變；形狀可以是方塊、球、整個場景，重疊時 <code>priority</code> 大的蓋在上面。範圍只影響畫面，不改 <code>postfx.settings</code>。在 3D 場景編輯器「加入元件」選「後製範圍」，畫面上會顯示範圍的線框（淡的外框是開始漸變的地方）。
+    <script type="text/plain" class="example" data-lang="xml" data-run="false" data-title="水下的範圍">
+<Entity id="lake" name="湖（水下）">
+  <Transform position="0 -3 0"/>
+  <PostFxVolume preset="postfx/underwater.postfx.json" shape="box" size="40 6 40" blend="1"/>
+</Entity>
+    </script></li>
+  <li>開發時在後製編輯器存檔，遊戲裡正在用的預設檔（<code>apply</code>、場景設定、後製範圍）會立刻更新。</li>
+</ul>
+<div class="tip">範例：<code>projects/hero-racing</code> 的電影視角（按 V）用 <code>postfx.apply</code> 在 <code>normal</code>、<code>cinematic</code> 兩個預設之間漸變；<code>projects/official-demo-005-postfx-shader</code> 的四個風格按鈕是 <code>public/postfx/</code> 的四個預設檔；<code>projects/hero-desert</code> 的場景檔用 <code>&lt;postfx src="postfx/desert-night.postfx.json"/&gt;</code>。</div>
+
+<h2>預設檔的格式</h2>
+<script type="text/plain" class="example" data-lang="json" data-run="false" data-title="public/postfx/night.postfx.json">
+{
+  "format": "hero-postfx",
+  "version": 1,
+  "name": "夜晚",
+  "settings": {
+    "exposure": 0.6,
+    "vignette": {
+      "enabled": true,
+      "darkness": 1.4
+    },
+    "color": {
+      "enabled": true,
+      "saturation": 0.5,
+      "temperature": -0.4,
+      "lift": [0, 0.01, 0.04]
+    },
+    "lut": {
+      "enabled": true,
+      "src": "postfx/luts/moonlight.lut.png",
+      "intensity": 0.6
+    }
+  }
+}
+</script>
+<ul>
+  <li><code>settings</code> 和 <code>postfx.settings</code> 的欄位一樣，只寫要改的；景深不能寫 <code>focusOn</code>（是遊戲裡的實體）。<code>base</code>：<code>"defaults"</code>（省略時）或 <code>"current"</code>。</li>
+  <li>程式裡讀寫：<code>parsePostFxFile</code>、<code>stringifyPostFxFile</code>、<code>checkPostFxFile</code>、<code>loadPostFxPreset</code>（<code>@engine/postfx</code>）。</li>
+  <li>LUT：<code>settings.lut.src</code> 是 <code>.cube</code> 或 PNG 條；程式產生的 LUT 用 <code>postfx.setLut(名稱, 資料)</code> 交給後製。</li>
+</ul>

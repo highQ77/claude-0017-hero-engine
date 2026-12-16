@@ -914,6 +914,21 @@ async function fetchSceneFile(url: string, label: string): Promise<SceneFileData
   }
 }
 
+/** 載入場景檔時，在場景開始前先準備的東西（例如場景設定引用的後製預設檔） */
+const preloaders = new Set<(data: SceneFileData) => Promise<unknown> | undefined>();
+
+/**
+ * 登記載入場景檔時要先準備的東西（外掛安裝時登記）：loadSceneFile 會等它完成（失敗只警告，不影響載入）。
+ * 回傳取消登記的函式
+ * @param fn 拿到場景檔的資料，回傳要等的 Promise（不用等時回傳 undefined）
+ */
+export function registerScenePreloader(fn: (data: SceneFileData) => Promise<unknown> | undefined): () => void {
+  preloaders.add(fn);
+  return () => {
+    preloaders.delete(fn);
+  };
+}
+
 /**
  * 下載並檢查場景檔，連同用到的預製物件（填進 prefabs）。
  * 網址相對於頁面：'scenes/forest.xml' 對應專案的 public/scenes/forest.xml；預製物件的路徑也一樣（'prefabs/tree.xml'）。
@@ -930,6 +945,13 @@ export async function loadSceneFile(url: string): Promise<SceneFileData> {
     todo.forEach((p, i) => {
       prefabs[p] = loaded[i];
     });
+  }
+  if (preloaders.size) {
+    await Promise.all(
+      [...preloaders].map((fn) =>
+        Promise.resolve(fn(data)).catch((error: Error) => log.warn(`場景檔 ${url}：${error.message}`)),
+      ),
+    );
   }
   sourceUrls.set(data, url);
   return data;

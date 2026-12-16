@@ -100,6 +100,18 @@ export const TOOLS: readonly ToolInfo[] = [
     colors: ['#ff93b6', '#d63f76'],
   },
   {
+    id: 'postfx-editor',
+    href: '/postfx-editor.html',
+    target: 'hero-postfx-editor',
+    name: '後製',
+    title: '後製／調色預設編輯器',
+    desc: '調畫面的風格：曝光、光暈、景深、調色、LUT，和原本的畫面左右比較，存成預設檔在遊戲裡切換（白天、夜晚、水下）。',
+    files: 'public/postfx/*.postfx.json',
+    category: 'fx',
+    icon: '<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none" opacity="0.45"/>',
+    colors: ['#ffb36b', '#d1611a'],
+  },
+  {
     id: 'se-editor',
     href: '/se-editor.html',
     target: 'hero-se-editor',

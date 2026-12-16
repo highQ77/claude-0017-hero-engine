@@ -1,0 +1,32 @@
+{
+  "format": "hero-postfx",
+  "version": 1,
+  "name": "電影",
+  "settings": {
+    "toneMapping": "agx",
+    "bloom": {
+      "enabled": true,
+      "strength": 0.5,
+      "threshold": 0.7
+    },
+    "ao": {
+      "enabled": true
+    },
+    "dof": {
+      "enabled": true,
+      "aperture": 0.008
+    },
+    "film": {
+      "enabled": true
+    },
+    "vignette": {
+      "enabled": true
+    },
+    "color": {
+      "enabled": true,
+      "contrast": 1.15,
+      "saturation": 0.85,
+      "tint": "#ffe8cc"
+    }
+  }
+}

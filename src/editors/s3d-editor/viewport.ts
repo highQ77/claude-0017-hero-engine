@@ -34,6 +34,7 @@ import { colliderCodec, rigidBodyCodec } from '../../physics/sceneCodecs';
 import { scriptListCodec } from '../../scripts/ScriptList';
 import { ParticlePlugin } from '../../particles';
 import { PostProcessingPlugin } from '../../postfx';
+import { PostFxVolume, type PostFxVolumeData, postFxVolumeCodec } from '../../postfx/PostFxVolume';
 import { AIPlugin, navGridFromFile, type NavGrid } from '../../ai';
 import { applySceneSettings, tick } from '../../scene';
 import { AudioPlugin } from '../../audio';
@@ -125,6 +126,15 @@ export class SceneViewport {
     transparent: true,
   });
   private collidersWanted = true;
+  /** 後製範圍的線框：實線是完整套用的範圍，淡的是開始漸變的地方（範圍外 blend 公尺） */
+  private readonly volumes = new Map<string, { lines: THREE.Group; key: string }>();
+  private readonly volumeMaterial = new THREE.LineBasicMaterial({ color: 0xffa94d, transparent: true, opacity: 0.6 });
+  private readonly volumeFade = new THREE.LineBasicMaterial({ color: 0xffa94d, transparent: true, opacity: 0.2 });
+  private readonly volumeSelected = new THREE.LineBasicMaterial({
+    color: 0xffd8a8,
+    depthTest: false,
+    transparent: true,
+  });
   private readonly raycaster = new THREE.Raycaster();
   /** 主要選取（控制器在它身上） */
   private selected: string | null = null;
@@ -183,7 +193,14 @@ export class SceneViewport {
     this.markers.renderOrder = 10;
     // 物理、音效的存讀規則平常就要有（這兩個外掛只在試玩時安裝）：編輯時可以加剛體、碰撞體、音源
     // 腳本（ScriptList）：編輯器不執行遊戲的腳本，只編輯要掛哪些腳本、參數是多少
-    registerSceneCodecs(this.world, [rigidBodyCodec, colliderCodec, audioSourceCodec, scriptListCodec] as never[]);
+    // 後製範圍（PostFxVolume）：後製外掛只在場景有 postfx 設定時安裝，但範圍隨時都可以加
+    registerSceneCodecs(this.world, [
+      rigidBodyCodec,
+      colliderCodec,
+      audioSourceCodec,
+      scriptListCodec,
+      postFxVolumeCodec,
+    ] as never[]);
     this.sync = new WorldSync(this.world);
     this.uiLayer = new UILayer(this.engine, {
       onStatus: (error) => events.onUIStatus?.(error),
@@ -631,6 +648,7 @@ export class SceneViewport {
     const cam = this.render.activeCameraObject;
     if (cam && this.gizmo.camera !== cam) this.gizmo.camera = cam;
     this.updateColliders();
+    this.updateVolumes();
   }
 
   // ───────── 階層的滑鼠提示 ─────────
@@ -751,6 +769,42 @@ export class SceneViewport {
     this.render.scene.remove(entry.lines);
     entry.lines.geometry.dispose();
     this.colliders.delete(id);
+  }
+
+  // ───────── 後製範圍線框 ─────────
+
+  private updateVolumes(): void {
+    const seen = new Set<string>();
+    if (!this._playing)
+      for (const [id, e] of this.sync.entries()) {
+        const v = this.world.get(e, PostFxVolume);
+        const t = this.world.get(e, Transform);
+        if (!v || !t || v.shape === 'global') continue;
+        const key = JSON.stringify([v.shape, v.size, v.radius, v.blend]);
+        let entry = this.volumes.get(id);
+        if (!entry || entry.key !== key) {
+          if (entry) this.removeVolume(id);
+          entry = { lines: volumeLines(v, this.volumeMaterial, this.volumeFade), key };
+          entry.lines.matrixAutoUpdate = false;
+          entry.lines.renderOrder = 997;
+          this.render.scene.add(entry.lines);
+          this.volumes.set(id, entry);
+        }
+        entry.lines.matrix.copy(t.worldMatrix);
+        entry.lines.matrixWorldNeedsUpdate = true;
+        const inner = entry.lines.children[0] as THREE.LineSegments;
+        inner.material = this.selection.includes(id) ? this.volumeSelected : this.volumeMaterial;
+        seen.add(id);
+      }
+    for (const id of [...this.volumes.keys()]) if (!seen.has(id)) this.removeVolume(id);
+  }
+
+  private removeVolume(id: string): void {
+    const entry = this.volumes.get(id);
+    if (!entry) return;
+    this.render.scene.remove(entry.lines);
+    for (const c of entry.lines.children) (c as THREE.LineSegments).geometry.dispose();
+    this.volumes.delete(id);
   }
 
   // ───────── 給編輯器用的座標資訊 ─────────
@@ -1068,7 +1122,31 @@ export class SceneViewport {
     for (const id of [...this.colliders.keys()]) this.removeCollider(id);
     this.colliderMaterial.dispose();
     this.colliderSelected.dispose();
+    for (const id of [...this.volumes.keys()]) this.removeVolume(id);
+    this.volumeMaterial.dispose();
+    this.volumeFade.dispose();
+    this.volumeSelected.dispose();
     this.uiLayer.dispose();
     this.engine.destroy();
   }
+}
+
+/**
+ * 後製範圍的線框（實體自己的座標）：第一個是範圍本身，第二個（blend > 0 時）是開始漸變的外框。
+ * 外框用世界的公尺算，實體有縮放時近似（和 volumeWeight 一樣用平均縮放）
+ */
+function volumeLines(v: PostFxVolumeData, inner: THREE.Material, fade: THREE.Material): THREE.Group {
+  const group = new THREE.Group();
+  const make = (grow: number, material: THREE.Material) => {
+    const g =
+      v.shape === 'sphere'
+        ? new THREE.EdgesGeometry(new THREE.SphereGeometry(Math.max(v.radius + grow, 1e-3), 16, 8), 1)
+        : new THREE.EdgesGeometry(new THREE.BoxGeometry(v.size.x + grow * 2, v.size.y + grow * 2, v.size.z + grow * 2));
+    const lines = new THREE.LineSegments(g, material);
+    lines.renderOrder = 997;
+    return lines;
+  };
+  group.add(make(0, inner));
+  if (v.blend > 0) group.add(make(v.blend, fade));
+  return group;
 }

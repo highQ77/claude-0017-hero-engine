@@ -231,7 +231,7 @@ scenePlugin.codecs.register(plainCodec(Health)); // 檔案裡寫 "Health": { "cu
     <tr><td><code>background</code></td><td><code>"#223344"</code>，或 <code>null</code>（透明）</td><td><code>RenderPlugin</code></td></tr>
     <tr><td><code>fog</code></td><td><code>{ "color", "near", "far" }</code>（線性）或 <code>{ "color", "density" }</code>（指數）</td><td><code>RenderPlugin</code></td></tr>
     <tr><td><code>environment</code></td><td>真實光影：<code>{ "hour": 16, "clouds": 0.3 }</code>，沒寫的欄位用預設值（見下面）</td><td><code>RenderPlugin</code></td></tr>
-    <tr><td><code>postfx</code></td><td>和 <code>PostFxSettings</code> 一樣，只寫要改的，例如 <code>{ "bloom": { "enabled": true } }</code></td><td><code>PostProcessingPlugin</code></td></tr>
+    <tr><td><code>postfx</code></td><td>和 <code>PostFxSettings</code> 一樣，只寫要改的，例如 <code>{ "bloom": { "enabled": true } }</code>；<code>src</code> 引用<a href="#/postfx-editor">後製編輯器</a>的預設檔（<code>&lt;postfx src="postfx/night.postfx.json" exposure="0.8"/&gt;</code>，同一個節點上的欄位覆寫預設檔的值）</td><td><code>PostProcessingPlugin</code></td></tr>
     <tr><td><code>navGrid</code></td><td><code>{ "min": [x, z], "max": [x, z], "cellSize", "y", "walkable": [可走, 擋住, 可走…] }</code></td><td><code>AIPlugin</code></td></tr>
   </tbody>
 </table>

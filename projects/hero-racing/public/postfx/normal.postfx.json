@@ -1,0 +1,29 @@
+{
+  "format": "hero-postfx",
+  "version": 1,
+  "name": "一般",
+  "settings": {
+    "exposure": 1.05,
+    "bloom": {
+      "enabled": true,
+      "strength": 0.35,
+      "radius": 0.5,
+      "threshold": 0.95
+    },
+    "ao": {
+      "enabled": true,
+      "radius": 0.8,
+      "intensity": 1.1
+    },
+    "vignette": {
+      "enabled": true,
+      "offset": 1.05,
+      "darkness": 0.85
+    },
+    "color": {
+      "enabled": true,
+      "contrast": 1.06,
+      "saturation": 1.08
+    }
+  }
+}

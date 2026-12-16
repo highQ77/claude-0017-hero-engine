@@ -180,6 +180,21 @@ try {
 }
 ```
 
+## registerScenePreloader
+外掛登記「載入場景檔時要先準備的東西」：`loadSceneFile` 會等它完成，場景一開始就是對的（例如後製外掛先下載場景設定 `<postfx src="…">` 用到的預設檔，第一幀不會閃一下）。失敗只會警告。
+
+```ts
+const off = registerScenePreloader((data) => {
+  const count = data.entities.length;
+  console.log('準備場景：', count, '個實體');
+  return new Promise((resolve) => setTimeout(resolve, 300)); // 例如先下載用到的檔案
+});
+const xml = `<Scene version="1"><Entity id="a"><Transform/></Entity><Entity id="b"><Transform/></Entity></Scene>`;
+const file = await loadSceneFile(URL.createObjectURL(new Blob([xml], { type: 'application/xml' })));
+console.log('載入完成：', file.entities.map((e) => e.id).join('、'));
+off();
+```
+
 ## registerSceneCodecs
 外掛安裝時登記自己元件的存讀規則；回傳取消登記的函式。
 

@@ -8,161 +8,81 @@ import { film } from 'three/examples/jsm/tsl/display/FilmNode.js';
 import { fxaa } from 'three/examples/jsm/tsl/display/FXAANode.js';
 import { smaa } from 'three/examples/jsm/tsl/display/SMAANode.js';
 import type { Engine, Plugin } from '../core/Engine';
-import type { EcsPlugin, Entity, World } from '../ecs';
+import type { EcsPlugin, World } from '../ecs';
 import type { OverlayCompositor, RenderPlugin } from '../render/RenderPlugin';
 import { getEnvironment } from '../render/environment';
 import { Transform } from '../scene';
-import { ColorGradeEffect } from './ColorGradeEffect';
+import { ColorGradeEffect, colorGradeEffect } from './ColorGradeEffect';
+import { type Easing, blendSettings, blendStops, smoothEasing } from './blend';
+import { gradeFeatures, gradeUniformValues } from './grade';
+import type { LutData } from './lut';
+import { lutTexture } from './lutTexture';
+import {
+  type PostFxPresetBase,
+  type PostFxPresetFile,
+  cachedPostFxPreset,
+  loadPostFxPreset,
+  normalizePresetUrl,
+  presetSettings,
+  setCachedPostFxPreset,
+} from './postfxFile';
+import { PostFxVolume, postFxVolumeCodec, volumeWeight } from './PostFxVolume';
+import { startPostFxDebug } from './postfxDebug';
+import {
+  type AntialiasMode,
+  type DeepPartial,
+  type PassStage,
+  type PostFxSettings,
+  type ToneMappingName,
+  assignSettings,
+  cloneSettings,
+  defaultPostFxSettings,
+  mergeSettings,
+} from './settings';
 import { ShaderLibrary, type CustomEffect, type PostFxPass } from '../shaders/ShaderLibrary';
 import { ShadersKey } from '../shaders/keys';
 import { type ShaderNode, tsl } from '../shaders/tsl';
 import { createLogger } from '../core/Logger';
 import { PostFxKey } from './keys';
-import { registerSceneSettings } from '../scene/SceneFile';
+import { registerSceneCodecs, registerScenePreloader, registerSceneSettings } from '../scene/SceneFile';
 import { postfxSettings } from './sceneSettings';
 export { PostFxKey } from './keys';
 
-/** 色調映射：把亮度很高的顏色壓回螢幕能顯示的範圍（aces 電影感、agx、neutral…） */
-export type ToneMappingName = 'none' | 'linear' | 'reinhard' | 'cineon' | 'aces' | 'agx' | 'neutral';
-/** 反鋸齒：auto（依螢幕自動選）、msaa、fxaa、smaa、none */
-export type AntialiasMode = 'auto' | 'none' | 'msaa' | 'fxaa' | 'smaa';
-
-/** 後製設定（修改後下一幀生效） */
-export interface PostFxSettings {
-  /** 色調映射：把高亮度的顏色壓回可顯示範圍（不需要開任何效果也會生效）；開著真實光影（environment）時用它的 */
-  toneMapping: ToneMappingName;
-  /** 曝光；開著真實光影時乘上它的曝光 */
-  exposure: number;
-  /** 光暈：亮的地方向外發光 */
-  bloom: {
-    /** 是否開啟 */
-    enabled: boolean;
-    /** 強度：光暈有多亮，預設 0.6 */
-    strength: number;
-    /** 擴散範圍 0~1：越大光暈散得越開，預設 0.4 */
-    radius: number;
-    /** 亮度門檻：比這個亮的地方才發光（0~1，越低越多地方發光），預設 0.85 */
-    threshold: number;
-  };
-  /** 環境光遮蔽：角落、縫隙變暗，增加立體感（較耗效能） */
-  ao: {
-    /** 是否開啟 */
-    enabled: boolean;
-    /** 取樣半徑（世界單位）：多遠以內的物體會互相遮蔽，預設 0.5 */
-    radius: number;
-    /** 強度：遮蔽處變暗的程度，預設 1 */
-    intensity: number;
-  };
-  /** 景深：對焦距離以外變模糊 */
-  dof: {
-    /** 是否開啟 */
-    enabled: boolean;
-    /** 對焦距離（世界單位）；設定 focusOn 時會自動計算 */
-    focus: number;
-    /** 光圈：越大，離對焦距離越近就開始模糊（完全模糊的距離約是 0.02 / aperture 世界單位） */
-    aperture: number;
-    /** 最大模糊：模糊半徑約是畫面高度的 maxBlur × 0.2（0.01 時約 2%；和解析度、像素比無關） */
-    maxBlur: number;
-    /** 自動對焦到這個實體 */
-    focusOn: Entity | null;
-  };
-  /** 底片顆粒 */
-  film: {
-    /** 是否開啟 */
-    enabled: boolean;
-    /** 顆粒強度 0~1，預設 0.35 */
-    intensity: number;
-    /** true：畫面變成黑白 */
-    grayscale: boolean;
-  };
-  /** 暗角：畫面四周變暗 */
-  vignette: {
-    /** 是否開啟 */
-    enabled: boolean;
-    /** 暗角的範圍：越大，暗角越往中央延伸、四角也越暗，預設 1 */
-    offset: number;
-    /** 變暗的程度：1 時畫面四角大約暗一半，預設 1.1 */
-    darkness: number;
-  };
-  /** 調色 */
-  color: {
-    /** 是否開啟 */
-    enabled: boolean;
-    /** 亮度：加在每個顏色上，0 不變（-1~1） */
-    brightness: number;
-    /** 對比：1 不變，大於 1 對比更強，0 變成一片灰 */
-    contrast: number;
-    /** 飽和度：1 不變，0 黑白，大於 1 更鮮豔 */
-    saturation: number;
-    /** 色調：乘在畫面上的顏色，白色（預設）不變，例如 '#ffe0c0' 偏暖 */
-    tint: THREE.ColorRepresentation;
-  };
-  /**
-   * 反鋸齒：
-   * - auto（預設）：像素比 1.25 以下用 msaa，高解析度螢幕用 fxaa
-   *   （後製畫布是半精度浮點，Retina 上的 4 倍 MSAA 會把 FPS 從 60 拖到 30）
-   * - msaa：多重取樣，品質好；高解析度螢幕上成本很高（見 msaaSamples）。開了環境光遮蔽（ao）時改用 fxaa
-   * - fxaa：最便宜，邊緣略糊
-   * - smaa：比 fxaa 銳利
-   */
-  antialias: AntialiasMode;
-  /** MSAA 取樣數（2 或 4，預設 4）。後製用半精度浮點畫布，Retina 螢幕上 4 倍取樣非常耗頻寬 */
-  msaaSamples: number;
-  /**
-   * 自訂的全螢幕效果（依順序套用），每一項可以是：
-   * - 效果名稱：shaders.defineEffect 註冊的，或內建的 EffectPresets（chromaticAberration、rainOnWindow、pixelate…，會自動註冊）
-   * - { graph: 'shaders/crt.shader.json' }：著色器編輯器做的全螢幕效果，自動載入；開發時存檔後立刻更新
-   * 物件寫法還可以加 uniforms（每幀寫入，隨時可以改）、stage（預設 display）、enabled: false（暫時關閉）。
-   * 載入中的效果先不套用，載入完成後自動加進來
-   */
-  effects: PostFxEffect[];
-}
-
-/** 後製設定裡的一個自訂效果（見 PostFxSettings.effects） */
-export type PostFxEffect =
-  | string
-  | {
-      /** 效果名稱（已註冊的、EffectPresets 的）；有 graph 時是註冊用的名稱（省略時用檔名） */
-      name?: string;
-      /** 著色器編輯器的全螢幕效果節點圖檔（相對於 public，例如 'shaders/crt.shader.json'） */
-      graph?: string;
-      /** uniform 的值（每幀寫入）：數字、布林、顏色（'#ff0000'）、向量（[x, y]） */
-      uniforms?: Record<string, unknown>;
-      /** 放在哪個階段：display（預設，色調映射之後、畫面上的顏色）或 scene（之前，線性、高動態範圍） */
-      stage?: PassStage;
-      /** false：暫時不套用 */
-      enabled?: boolean;
-    };
+export type {
+  AntialiasMode,
+  DeepPartial,
+  PassStage,
+  PostFxEffect,
+  PostFxSettings,
+  RGBTriple,
+  ToneMappingName,
+} from './settings';
+export { defaultPostFxSettings } from './settings';
 
 const log = createLogger('postfx');
 
 /** 節點圖網址整理成相對於 public 的寫法（shaders/crt.shader.json） */
 const normalizeUrl = (url: string) => url.replace(/^\.?\//, '');
 
+/** LUT 檔（.cube、圖片） */
+const LUT_FILE = /\.(cube|png|jpe?g|webp)$/i;
+
 /** 安裝中的後製外掛（開發時節點圖存檔後通知它們重新載入） */
 const installed = new Set<PostProcessingPlugin>();
 if (import.meta.hot) {
   import.meta.hot.on('hero:file-changed', (data: { path: string }) => {
     if (data.path.endsWith('.shader.json')) for (const p of installed) p.reloadGraph(data.path);
+    // 後製預設檔、LUT 存檔後：清掉快取，用到它們的外掛重新套用
+    if (data.path.endsWith('.postfx.json')) {
+      setCachedPostFxPreset(data.path, null);
+      for (const p of installed) p.reloadPreset(data.path);
+    }
+    if (LUT_FILE.test(data.path))
+      void import('./lut').then(({ setCachedLut }) => {
+        setCachedLut(data.path, null);
+        for (const p of installed) p.reloadLut(data.path);
+      });
   });
-}
-
-type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? Partial<T[K]> : T[K] };
-
-export function defaultPostFxSettings(): PostFxSettings {
-  return {
-    toneMapping: 'aces',
-    exposure: 1,
-    bloom: { enabled: false, strength: 0.6, radius: 0.4, threshold: 0.85 },
-    ao: { enabled: false, radius: 0.5, intensity: 1 },
-    dof: { enabled: false, focus: 10, aperture: 0.002, maxBlur: 0.01, focusOn: null },
-    film: { enabled: false, intensity: 0.35, grayscale: false },
-    vignette: { enabled: false, offset: 1, darkness: 1.1 },
-    color: { enabled: false, brightness: 0, contrast: 1, saturation: 1, tint: 0xffffff },
-    antialias: 'auto',
-    msaaSamples: 4,
-    effects: [],
-  };
 }
 
 const TONE_MAPPING: Record<ToneMappingName, THREE.ToneMapping> = {
@@ -175,9 +95,6 @@ const TONE_MAPPING: Record<ToneMappingName, THREE.ToneMapping> = {
   neutral: THREE.NeutralToneMapping,
 };
 
-/** 自訂效果放在哪個階段：scene 為色調映射前（線性、高動態範圍），display 為之後（最終顏色） */
-export type PassStage = 'scene' | 'display';
-
 /** 一條建好的後製管線（效果組合改變時重建；數值每幀寫進 uniform） */
 interface Chain {
   signature: string;
@@ -186,7 +103,10 @@ interface Chain {
   bloom: ShaderNode | null;
   ao: ShaderNode | null;
   /** 這條管線自己的 uniform */
-  u: Record<'aoIntensity' | 'focus' | 'focalLength' | 'bokeh' | 'filmIntensity' | 'filmGray', ShaderNode>;
+  u: Record<
+    'aoIntensity' | 'focus' | 'focalLength' | 'bokeh' | 'filmIntensity' | 'filmGray' | 'comparePos',
+    ShaderNode
+  >;
   grade: CustomEffect | null;
   /** settings.effects 建立的效果：第幾項 → 效果 */
   effects: { index: number; pass: CustomEffect }[];
@@ -264,21 +184,6 @@ function compileInBackground(renderer: WebGPURenderer, pending: Promise<void>[])
   };
 }
 
-/** 合併設定：每一組效果的欄位各自合併 */
-function mergeSettings(base: PostFxSettings, settings: DeepPartial<PostFxSettings>): PostFxSettings {
-  return {
-    ...base,
-    ...settings,
-    bloom: { ...base.bloom, ...settings.bloom },
-    ao: { ...base.ao, ...settings.ao },
-    dof: { ...base.dof, ...settings.dof },
-    film: { ...base.film, ...settings.film },
-    vignette: { ...base.vignette, ...settings.vignette },
-    color: { ...base.color, ...settings.color },
-    effects: [...((settings.effects as PostFxEffect[] | undefined) ?? base.effects)],
-  } as PostFxSettings;
-}
-
 /** 釋放一條管線 */
 function releaseChain(c: Chain): void {
   for (const node of c.owned) node.dispose?.();
@@ -328,12 +233,313 @@ export class PostProcessingPlugin implements Plugin {
   private readonly presetTried = new Set<string>();
   /** 取消登記場景設定 */
   private offSettings: () => void = () => {};
+  private engine: Engine | null = null;
+  /** 這一幀實際用來繪製的設定：settings，或疊上後製範圍（PostFxVolume）之後的結果 */
+  private view: PostFxSettings;
+  /** 疊上後製範圍用的設定（重複使用，不每幀配置） */
+  private readonly volumeView: PostFxSettings;
+  /** LUT 檔：路徑 → 3D 貼圖（載入中的沒有 texture） */
+  private readonly luts = new Map<string, { texture: THREE.Data3DTexture | null; size: number; failed?: boolean }>();
+  /** 進行中的漸變（apply 的 duration） */
+  private transition: {
+    from: PostFxSettings;
+    to: PostFxSettings;
+    time: number;
+    duration: number;
+    easing: Easing;
+    done: () => void;
+  } | null = null;
+  /** apply 的序號（後呼叫的蓋掉先呼叫、還在載入的） */
+  private applyId = 0;
+  /** 場景設定引用的預設檔（存檔後重新套用用） */
+  private sceneSrc: { src: string; overrides: DeepPartial<PostFxSettings>; id: number } | null = null;
+  private offPreload: () => void = () => {};
+  private offCodecs: () => void = () => {};
+  private offDebug: () => void = () => {};
+  /** 目前套用的預設檔（apply、場景設定的 src；直接改 settings 不會清掉它） */
+  preset: string | null = null;
+  /**
+   * 比較模式（後製編輯器用，不存檔）：split 時畫面左邊是「只有色調映射與曝光」的原始畫面，
+   * 右邊是完成的畫面，分隔線在 position（0~1，從左邊算）
+   */
+  readonly compare: {
+    /** off：不比較；split：左右比較 */
+    mode: 'off' | 'split';
+    /** 分隔線的位置（0~1，從左邊算） */
+    position: number;
+  } = { mode: 'off', position: 0.5 };
+  /** 後製範圍（PostFxVolume）的效果：false 時不套用（編輯器預覽用） */
+  volumesEnabled = true;
+  /**
+   * 調色時一定放進著色器的部分（旗標，例如 'wlsh'，見 gradeFeatures）：中性的值顏色不變，
+   * 編輯器拖曳滑桿經過中性值時才不會換著色器（重新編譯會卡一下）。遊戲用預設的空字串（只放用到的部分）
+   */
+  gradeHold = '';
 
   /**
    * @param settings 一開始的後製設定（沒給的用預設值）
    */
   constructor(settings: DeepPartial<PostFxSettings> = {}) {
     this.settings = mergeSettings(defaultPostFxSettings(), settings);
+    this.view = this.settings;
+    this.volumeView = cloneSettings(this.settings);
+  }
+
+  // ───────── 預設檔與漸變 ─────────
+
+  /**
+   * 套用一組設定：預設檔的路徑、讀進來的預設檔，或設定物件（寫法和 settings 一樣，只寫要改的）。
+   * duration 大於 0 時從目前的畫面慢慢漸變過去（數字、顏色內插；效果的開關不會突然跳，見 blend.ts）。
+   * 漸變前會先預先編譯會用到的效果組合、載入 LUT，第一次切換也不會頓一下。
+   * 中途再呼叫 apply 時，從目前的樣子接著漸變；先前的 Promise 也會結束。
+   * 引擎還沒開始（engine.start 之前）時直接套用，不漸變。
+   * @param preset 預設檔的路徑（例如 'postfx/night.postfx.json'）、預設檔，或設定
+   * @param options duration：漸變秒數（預設 0，立刻套用）；easing：曲線（預設慢進慢出）；
+   *   base：沒寫的欄位回到預設值（defaults）或沿用目前的值（current），預設看檔案（設定物件是 current）；
+   *   prewarm：false 時不先編譯（預設 true）
+   * @example
+   * await postfx.apply('postfx/night.postfx.json', { duration: 2 });
+   * postfx.apply({ color: { enabled: true, saturation: 0 } }, { duration: 0.5 });
+   */
+  async apply(
+    preset: string | PostFxPresetFile | DeepPartial<PostFxSettings>,
+    options: {
+      /** 漸變秒數（預設 0：立刻套用） */
+      duration?: number;
+      /** 漸變的曲線（預設慢進慢出） */
+      easing?: Easing;
+      /** 沒寫的欄位：defaults 回到預設值、current 沿用目前的值（預設看檔案；設定物件是 current） */
+      base?: PostFxPresetBase;
+      /** false：漸變前不先預先編譯（預設 true） */
+      prewarm?: boolean;
+    } = {},
+  ): Promise<void> {
+    const id = ++this.applyId;
+    let file: Pick<PostFxPresetFile, 'settings' | 'base'>;
+    let url: string | null = null;
+    if (typeof preset === 'string') {
+      url = normalizePresetUrl(preset);
+      file = cachedPostFxPreset(url) ?? (await loadPostFxPreset(url));
+      if (id !== this.applyId) return; // 載入時又呼叫了 apply
+    } else if ('format' in preset && 'settings' in preset) file = preset as PostFxPresetFile;
+    else file = { settings: preset as DeepPartial<PostFxSettings>, base: 'current' };
+    const target = presetSettings(file, this.settings, options.base);
+    if (target.lut.enabled && target.lut.src) await this.ensureLut(target.lut.src);
+    if (id !== this.applyId) return;
+    // 引擎還沒開始時沒有畫面可以漸變（也不會前進）：直接套用
+    const duration = this.drawing ? Math.max(0, options.duration ?? 0) : 0;
+    this.endTransition();
+    if (duration === 0) {
+      assignSettings(this.settings, target);
+      this.preset = url;
+      return;
+    }
+    const from = cloneSettings(this.settings);
+    if (options.prewarm !== false && this.render) await this.prewarm(blendStops(from, target));
+    if (id !== this.applyId) return;
+    this.preset = url;
+    await new Promise<void>((done) => {
+      this.endTransition();
+      this.transition = {
+        from: cloneSettings(this.settings),
+        to: target,
+        time: 0,
+        duration,
+        easing: options.easing ?? smoothEasing,
+        done,
+      };
+    });
+  }
+
+  /** 正在漸變中（apply 的 duration） */
+  get transitioning(): boolean {
+    return this.transition !== null;
+  }
+
+  /** 停止漸變：停在目前的樣子，先前 apply 的 Promise 結束 */
+  stopTransition(): void {
+    this.applyId++;
+    this.endTransition();
+  }
+
+  private endTransition(): void {
+    const t = this.transition;
+    this.transition = null;
+    t?.done();
+  }
+
+  /** 每幀推進漸變 */
+  private stepTransition(): void {
+    const t = this.transition;
+    if (!t) return;
+    t.time += this.engine?.time.unscaledDelta ?? 0;
+    const k = Math.min(1, t.time / t.duration);
+    // 對焦的實體是遊戲自己設定的，漸變不動它
+    const focusOn = this.settings.dof.focusOn;
+    blendSettings(this.settings, t.from, t.to, t.easing(k));
+    if (k >= 1) assignSettings(this.settings, t.to);
+    this.settings.dof.focusOn = focusOn;
+    if (k >= 1) this.endTransition();
+  }
+
+  /**
+   * 預先載入並編譯這些預設檔（遊戲載入完成後呼叫：之後切換到它們時不會頓一下）
+   * @param urls 預設檔的路徑
+   */
+  async prewarmPresets(urls: string[]): Promise<void> {
+    const files = await Promise.all(urls.map((u) => loadPostFxPreset(u)));
+    const targets = files.map((f) => presetSettings(f, this.settings));
+    await Promise.all(targets.filter((t) => t.lut.enabled && t.lut.src).map((t) => this.ensureLut(t.lut.src)));
+    await this.prewarm(targets);
+  }
+
+  /**
+   * 預設檔改了（開發時存檔後自動呼叫）：正在用它時重新套用
+   * @param url 預設檔的路徑
+   */
+  reloadPreset(url: string): void {
+    const key = normalizePresetUrl(url);
+    if (this.sceneSrc?.src === key) {
+      const { src, overrides } = this.sceneSrc;
+      void loadPostFxPreset(src).then((file) => {
+        if (this.sceneSrc?.src !== src) return;
+        assignSettings(this.settings, mergeSettings(presetSettings(file, this.settings), overrides));
+      });
+    } else if (this.preset === key) void this.apply(key);
+  }
+
+  /**
+   * LUT 檔改了（開發時存檔後自動呼叫）：重新載入
+   * @param url LUT 檔的路徑
+   */
+  reloadLut(url: string): void {
+    const key = normalizeUrl(url);
+    const entry = this.luts.get(key);
+    if (!entry) return;
+    this.luts.delete(key);
+    void this.ensureLut(key).then(() => entry.texture?.dispose());
+  }
+
+  /**
+   * 場景設定 postfx 的 src：套用預設檔與覆寫的欄位（見 sceneSettings.ts；場景載入時自動呼叫）
+   * @param src 預設檔的路徑
+   * @param overrides 場景檔同一個節點上寫的欄位（蓋在預設檔上面）
+   * @returns 恢復原本設定的函式（場景卸載時呼叫）
+   */
+  applySceneSrc(src: string, overrides: DeepPartial<PostFxSettings>): () => void {
+    const key = normalizePresetUrl(src);
+    const before = cloneSettings(this.settings);
+    const prevPreset = this.preset;
+    const prevScene = this.sceneSrc;
+    const id = ++this.applyId;
+    this.endTransition();
+    const entry = { src: key, overrides, id };
+    this.sceneSrc = entry;
+    const run = (file: PostFxPresetFile) => {
+      if (this.sceneSrc !== entry) return;
+      assignSettings(this.settings, mergeSettings(presetSettings(file, this.settings), overrides));
+      this.preset = key;
+    };
+    // 先套覆寫的欄位；預設檔（通常 loadSceneFile 時已經先載入了）好了再整組套用
+    assignSettings(this.settings, mergeSettings(this.settings, overrides));
+    const cached = cachedPostFxPreset(key);
+    if (cached) run(cached);
+    else
+      loadPostFxPreset(key)
+        .then((file) => {
+          if (id === this.applyId) run(file);
+        })
+        .catch((error: Error) => log.warn(error.message));
+    return () => {
+      if (this.sceneSrc === entry) this.sceneSrc = prevScene;
+      this.endTransition();
+      const focusOn = this.settings.dof.focusOn;
+      assignSettings(this.settings, before);
+      this.settings.dof.focusOn = focusOn;
+      this.preset = prevPreset;
+    };
+  }
+
+  // ───────── LUT ─────────
+
+  /** 載入 LUT 並建立貼圖（已經有了就直接回傳） */
+  private async ensureLut(url: string): Promise<void> {
+    const key = normalizeUrl(url);
+    const entry = this.luts.get(key);
+    if (entry?.texture || entry?.failed) return;
+    if (!entry) this.luts.set(key, { texture: null, size: 0 });
+    try {
+      // 讀取、解析 LUT 的程式用到時才載入（沒用 LUT 的遊戲不包含）
+      const { cachedLut, loadLut } = await import('./lut');
+      const data = cachedLut(key) ?? (await loadLut(key));
+      this.setLutTexture(key, data);
+    } catch (error) {
+      this.luts.set(key, { texture: null, size: 0, failed: true });
+      log.warn(`LUT ${key} 載入失敗：${(error as Error).message}`);
+    }
+  }
+
+  private setLutTexture(key: string, data: LutData): void {
+    const cur = this.luts.get(key);
+    if (cur?.texture) return;
+    this.luts.set(key, { texture: lutTexture(data), size: data.size });
+  }
+
+  /**
+   * 直接給 LUT 的內容（編輯器預覽還沒存檔的 LUT、遊戲自己產生的 LUT）；之後 settings.lut.src 用這個路徑
+   * @param url 代表這個 LUT 的路徑
+   * @param data LUT
+   */
+  setLut(url: string, data: LutData): void {
+    const key = normalizeUrl(url);
+    const old = this.luts.get(key)?.texture;
+    this.luts.set(key, { texture: lutTexture(data), size: data.size });
+    old?.dispose();
+  }
+
+  /** 這一幀可以用的 LUT（開著、已經載入）；還沒載入時開始載入，好了自動加進管線 */
+  private readyLut(s: PostFxSettings): { texture: THREE.Data3DTexture; size: number } | null {
+    if (!s.lut.enabled || !s.lut.src) return null;
+    const key = normalizeUrl(s.lut.src);
+    const entry = this.luts.get(key);
+    if (entry?.texture) return { texture: entry.texture, size: entry.size };
+    if (!entry) void this.ensureLut(key);
+    return null;
+  }
+
+  // ───────── 後製範圍 ─────────
+
+  /** 這一幀用的設定：settings 疊上攝影機所在的後製範圍 */
+  private computeView(camera: THREE.Camera): PostFxSettings {
+    if (!this.world || !this.volumesEnabled) return this.settings;
+    const active: { priority: number; weight: number; target: PostFxSettings }[] = [];
+    let any = false;
+    this.world.query([PostFxVolume, Transform]).each((_e, v, t) => {
+      if (!v.preset || !v.enabled) return;
+      if (!any) {
+        camera.updateMatrixWorld();
+        _camPos.setFromMatrixPosition(camera.matrixWorld);
+        any = true;
+      }
+      const w = volumeWeight(v, t.worldMatrix, _camPos);
+      if (w <= 0) return;
+      const file = cachedPostFxPreset(v.preset);
+      if (!file) {
+        void loadPostFxPreset(v.preset).catch((error: Error) => log.warn(`後製範圍：${error.message}`));
+        return;
+      }
+      active.push({ priority: v.priority, weight: w, target: presetSettings(file, this.settings) });
+    });
+    if (!active.length) return this.settings;
+    active.sort((a, b) => a.priority - b.priority);
+    const out = this.volumeView;
+    assignSettings(out, this.settings);
+    out.dof.focusOn = this.settings.dof.focusOn;
+    for (const a of active) {
+      if (a.target.lut.enabled && a.target.lut.src) void this.ensureLut(a.target.lut.src);
+      blendSettings(out, cloneSettings(out), a.target, a.weight);
+    }
+    return out;
   }
 
   /**
@@ -362,7 +568,7 @@ export class PostProcessingPlugin implements Plugin {
     return this.chain.signature
       .split('|')[0]
       .split(',')
-      .map((n) => n.replace(/^(fx:\d+:.*|custom\d+|grade):\d+$/, '$1').replace(/^overlay:.*$/, 'overlay'));
+      .map((n) => n.replace(/^(fx:\d+:.*|custom\d+|grade(?:\.\w+)?):\d+$/, '$1').replace(/^overlay:.*$/, 'overlay'));
   }
 
   /**
@@ -389,6 +595,7 @@ export class PostProcessingPlugin implements Plugin {
    */
   install(engine: Engine): void {
     installed.add(this);
+    this.engine = engine;
     const render = engine.getPlugin<RenderPlugin>('render')!;
     this.render = render;
     // 介面由後製最後輸出時一起疊上去（省下一次全螢幕的合成）
@@ -402,15 +609,33 @@ export class PostProcessingPlugin implements Plugin {
       ecs.world.setResource(PostFxKey, this);
       this.offSettings = registerSceneSettings(
         ecs.world,
-        postfxSettings(() => this.settings, defaultPostFxSettings),
+        postfxSettings(() => this.settings, defaultPostFxSettings, this),
       );
+      this.offCodecs = registerSceneCodecs(ecs.world, [postFxVolumeCodec as never]);
     }
+    // 載入場景檔時先下載場景設定引用的預設檔（場景開始時就是對的樣子）
+    this.offPreload = registerScenePreloader((data) => {
+      const v = data.settings?.postfx as { src?: unknown } | undefined;
+      return typeof v?.src === 'string' ? loadPostFxPreset(v.src) : undefined;
+    });
+    // 開發時：後製編輯器可以讀取、即時調整這個遊戲的後製（BroadcastChannel）
+    if (import.meta.hot) this.offDebug = startPostFxDebug(this);
   }
 
   uninstall(): void {
     installed.delete(this);
     this.offSettings();
     this.offSettings = () => {};
+    this.offCodecs();
+    this.offCodecs = () => {};
+    this.offPreload();
+    this.offPreload = () => {};
+    this.offDebug();
+    this.offDebug = () => {};
+    this.stopTransition();
+    for (const l of this.luts.values()) l.texture?.dispose();
+    this.luts.clear();
+    this.engine = null;
     this.render?.setDrawHandler(null);
     this.offResize?.();
     this.offResize = null;
@@ -432,7 +657,7 @@ export class PostProcessingPlugin implements Plugin {
    * （天空的亮度是照它的曝光調的），曝光再乘上後製的 exposure；沒有時用後製的設定
    */
   private toneMapping(): { name: ToneMappingName; exposure: number } {
-    const s = this.settings;
+    const s = this.view;
     const env = this.render ? getEnvironment(this.render) : null;
     if (env) return { name: env.toneMapping, exposure: env.exposure * s.exposure };
     return { name: s.toneMapping, exposure: s.exposure };
@@ -445,6 +670,8 @@ export class PostProcessingPlugin implements Plugin {
   ): 'encoded' | 'composited' | undefined {
     const render = this.render!;
     const renderer = render.renderer as WebGPURenderer;
+    this.stepTransition();
+    this.view = this.computeView(camera);
     const tone = this.toneMapping();
     renderer.toneMapping = TONE_MAPPING[tone.name];
     renderer.toneMappingExposure = tone.exposure;
@@ -547,16 +774,16 @@ export class PostProcessingPlugin implements Plugin {
 
   /** 實際使用的反鋸齒方式（auto 依像素比決定） */
   get resolvedAntialias(): Exclude<AntialiasMode, 'auto'> {
-    const mode = this.settings.antialias;
+    const mode = this.view.antialias;
     const pr = this.render?.pixelRatio ?? 1;
     const resolved = mode === 'auto' ? (pr <= 1.25 ? 'msaa' : 'fxaa') : mode;
     // 環境光遮蔽要讀深度貼圖：多重取樣（MSAA）的深度貼圖不能讀，改用 FXAA
-    return resolved === 'msaa' && this.settings.ao.enabled ? 'fxaa' : resolved;
+    return resolved === 'msaa' && this.view.ao.enabled ? 'fxaa' : resolved;
   }
 
   /** 效果組合的識別字串；組合改變時才重建管線。沒有任何效果時回傳 null */
   private signature(camera: THREE.Camera, overlay: OverlayCompositor | null = null): string | null {
-    const s = { ...this.settings, antialias: this.resolvedAntialias };
+    const s = { ...this.view, antialias: this.resolvedAntialias };
     const lib = this.shaderLibrary;
     const names = ['render'];
     if (s.ao.enabled) names.push('ao');
@@ -569,14 +796,18 @@ export class PostProcessingPlugin implements Plugin {
     for (const c of this.custom) if (c.stage === 'scene' && c.pass.enabled !== false) names.push(custom(c));
     names.push('output');
     if (s.film.enabled) names.push('film');
-    if (s.color.enabled || s.vignette.enabled) {
-      if (!lib.has(ColorGradeEffect.name)) lib.defineEffect(ColorGradeEffect);
-      names.push(`grade:${lib.version(ColorGradeEffect.name)}`);
+    const lut = this.readyLut(s);
+    if (s.color.enabled || s.vignette.enabled || lut) {
+      const features = gradeFeatures(s.color, lut !== null, this.gradeHold);
+      const def = features ? colorGradeEffect(features) : ColorGradeEffect;
+      if (!lib.has(def.name)) lib.defineEffect(def);
+      names.push(`grade${features ? `.${features}` : ''}:${lib.version(def.name)}`);
     }
     for (const e of effects) if (e.stage === 'display') names.push(fx(e));
     for (const c of this.custom) if (c.stage === 'display' && c.pass.enabled !== false) names.push(custom(c));
     if (s.antialias === 'fxaa') names.push('fxaa');
     if (s.antialias === 'smaa') names.push('smaa');
+    if (this.compare.mode === 'split' && names.length > 2) names.push('compare');
     // 只有 render + output（以及 msaa / 無反鋸齒）等同直接繪製；要疊介面時還是用管線（介面在最後一起輸出）
     if (names.length === 2 && !overlay) return null;
     if (overlay) names.push(`overlay:${overlay.key}`);
@@ -592,7 +823,7 @@ export class PostProcessingPlugin implements Plugin {
   ): Chain {
     const render = this.render!;
     const renderer = render.renderer as WebGPURenderer;
-    const s = { ...this.settings, antialias: this.resolvedAntialias };
+    const s = { ...this.view, antialias: this.resolvedAntialias };
     const { pass, renderOutput, rtt, uniform } = tsl;
     const { vec4, mix, dot, vec3, float } = tsl;
     const owned: { dispose?: () => void }[] = [];
@@ -603,6 +834,7 @@ export class PostProcessingPlugin implements Plugin {
       bokeh: uniform(0),
       filmIntensity: uniform(s.film.intensity),
       filmGray: uniform(s.film.grayscale ? 1 : 0),
+      comparePos: uniform(this.compare.position),
     };
     const names = signature.split('|')[0].split(',');
     const samples = s.antialias === 'msaa' ? Math.max(0, Math.round(s.msaaSamples)) : 0;
@@ -671,11 +903,22 @@ export class PostProcessingPlugin implements Plugin {
         const node = film(color, u.filmIntensity);
         const rgb = (node as ShaderNode).rgb;
         color = vec4(mix(rgb, vec3(dot(rgb, vec3(0.2126, 0.7152, 0.0722))), u.filmGray), color.a);
-      } else if (name.startsWith('grade:')) {
+      } else if (name.startsWith('grade')) {
+        // grade:<版本> 或 grade.<旗標>:<版本>
+        const features = /^grade(?:\.(\w+))?:/.exec(name)?.[1] ?? '';
+        const def = features ? colorGradeEffect(features) : ColorGradeEffect;
         const lib = this.shaderLibrary;
-        if (!lib.has(ColorGradeEffect.name)) lib.defineEffect(ColorGradeEffect);
-        chain.grade = lib.createEffect(ColorGradeEffect.name);
+        if (!lib.has(def.name)) lib.defineEffect(def);
+        chain.grade = lib.createEffect(def.name);
         color = chain.grade.apply(color);
+      } else if (name === 'compare') {
+        // 比較：左邊是只有色調映射的原始畫面，右邊是完成的畫面，中間一條線
+        const { abs, screenSize, screenUV, select: sel, step } = tsl;
+        const original = renderOutput(scenePass.getTextureNode('output'));
+        const x = screenUV.x;
+        const split = mix(original, color, step(u.comparePos, x));
+        const onLine = abs(x.sub(u.comparePos)).mul(screenSize.x).lessThan(1);
+        color = sel(onLine, vec4(1, 1, 1, 1), split);
       } else if (name === 'fxaa') {
         color = fxaa(color);
       } else if (name === 'smaa') {
@@ -704,7 +947,7 @@ export class PostProcessingPlugin implements Plugin {
 
   /** 每幀把設定值寫進效果 */
   private update(camera: THREE.Camera, c: Chain = this.chain!): void {
-    const s = this.settings;
+    const s = this.view;
     if (c.bloom) {
       c.bloom.strength.value = s.bloom.strength;
       c.bloom.radius.value = s.bloom.radius;
@@ -731,7 +974,36 @@ export class PostProcessingPlugin implements Plugin {
       u.vignetteEnabled.value = s.vignette.enabled ? 1 : 0;
       u.vignetteOffset.value = s.vignette.offset;
       u.vignetteDarkness.value = s.vignette.darkness;
+      // 進階調色（有這些 uniform 的效果才寫）
+      if (u.wb || u.shadowTint || u.hueCos) {
+        const pre = gradeUniformValues(s.color);
+        if (u.wb) (u.wb.value as THREE.Vector3).fromArray(pre.wb);
+        if (u.shadowTint) {
+          (u.shadowTint.value as THREE.Vector3).fromArray(pre.shadowTint);
+          (u.highlightTint.value as THREE.Vector3).fromArray(pre.highlightTint);
+          u.splitBalance.value = s.color.splitBalance;
+        }
+        if (u.hueCos) {
+          u.hueCos.value = pre.hueCos;
+          u.hueSin.value = pre.hueSin;
+          u.vibrance.value = s.color.vibrance;
+        }
+      }
+      if (u.lift) {
+        (u.lift.value as THREE.Vector3).fromArray(s.color.lift);
+        (u.gamma.value as THREE.Vector3).fromArray(s.color.gamma.map((g) => Math.max(g, 1e-3)));
+        (u.gain.value as THREE.Vector3).fromArray(s.color.gain);
+      }
+      if (u.lut) {
+        const lut = this.readyLut(s);
+        if (lut) {
+          u.lut.value = lut.texture;
+          u.lutSize.value = lut.size;
+        }
+        u.lutIntensity.value = s.lut.enabled ? s.lut.intensity : 0;
+      }
     }
+    c.u.comparePos.value = this.compare.position;
     for (const { index, pass } of c.effects) {
       const e = s.effects[index];
       if (e && typeof e === 'object' && e.uniforms) setUniforms(pass, e.uniforms);
@@ -785,14 +1057,24 @@ export class PostProcessingPlugin implements Plugin {
    * 遊戲載入完成後呼叫，把之後會用到的組合先畫一次（每幀一個，分散成本；畫完立刻被那一幀的畫面蓋掉，看不到）。
    * 每一項是要和目前設定合併的設定（寫法和 settings 一樣）。建好的管線會保留起來，切換到這個組合時直接用
    * （最多保留 6 條，縮到很小的解析度，不佔記憶體）。
+   * 引擎還沒開始（engine.start 之前）時排進佇列、馬上結束，開始繪製後才編譯（不會卡住等不到）。
    * @param variants 之後會用到的設定組合（各自和目前的設定合併）
    * @example
    * await postfx.prewarm([{ bloom: { enabled: true } }, { dof: { enabled: true }, film: { enabled: true } }]);
    */
   async prewarm(variants: DeepPartial<PostFxSettings>[]): Promise<void> {
+    if (!this.drawing) {
+      for (const variant of variants) this.prewarmQueue.push({ variant, done: () => {} });
+      return;
+    }
     await Promise.all(
       variants.map((variant) => new Promise<void>((done) => this.prewarmQueue.push({ variant, done }))),
     );
+  }
+
+  /** 引擎正在跑（每幀繪製）：預先編譯、漸變才會前進 */
+  private get drawing(): boolean {
+    return this.engine?.state === 'running' && this.render !== null;
   }
 
   /**
@@ -806,10 +1088,9 @@ export class PostProcessingPlugin implements Plugin {
     overlay: OverlayCompositor | null,
   ): Chain | null {
     const renderer = this.render!.renderer as WebGPURenderer;
-    const self = this as unknown as { settings: PostFxSettings };
-    const saved = this.settings;
+    const saved = this.view;
     const toneMapping = renderer.toneMapping;
-    self.settings = mergeSettings(saved, variant);
+    this.view = mergeSettings(saved, variant);
     try {
       const signature = this.signature(camera, overlay);
       if (signature === null || signature === this.chain?.signature || this.cache.has(signature)) return null;
@@ -824,7 +1105,7 @@ export class PostProcessingPlugin implements Plugin {
       this.park(chain, false);
       return chain;
     } finally {
-      self.settings = saved;
+      this.view = saved;
       renderer.toneMapping = toneMapping;
     }
   }
@@ -834,7 +1115,7 @@ export class PostProcessingPlugin implements Plugin {
   /** settings.effects 裡已經可以用的效果（還在載入的先略過；第一次遇到時開始載入） */
   private readyEffects(): { index: number; name: string; stage: PassStage }[] {
     const out: { index: number; name: string; stage: PassStage }[] = [];
-    this.settings.effects.forEach((e, index) => {
+    this.view.effects.forEach((e, index) => {
       const obj = typeof e === 'string' ? { name: e } : e;
       if (!obj || obj.enabled === false) return;
       const name = obj.graph ? this.graphEffect(obj.graph, obj.name) : obj.name ? this.namedEffect(obj.name) : null;
@@ -899,7 +1180,7 @@ export class PostProcessingPlugin implements Plugin {
 
   /** 景深對焦距離：有 focusOn 時為攝影機到該實體的距離 */
   private focusDistance(camera: THREE.Camera): number {
-    const s = this.settings.dof;
+    const s = this.view.dof;
     const t = s.focusOn !== null ? this.world?.get(s.focusOn, Transform) : undefined;
     if (!t) return s.focus;
     _pos.setFromMatrixPosition(t.worldMatrix);

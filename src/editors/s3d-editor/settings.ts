@@ -5,6 +5,7 @@
  * 和屬性面板一樣：結構沒變（哪些區塊開著、霧的種類…）只更新欄位的值，結構變了才重建。
  */
 import { create as postfxCreate } from '../../postfx';
+import { cachedPostFxPreset, loadPostFxPreset, presetSettings } from '../../postfx/postfxFile';
 import { DEFAULT_ENVIRONMENT as ENV_DEFAULT, type EnvironmentToneMapping } from '../../render/environment';
 import type { NavGridFile } from '../../ai';
 import { setSetting, type SceneDoc } from './doc';
@@ -31,6 +32,10 @@ export interface SettingsHooks {
   uiFiles(): Promise<string[]>;
   /** 在 UI 編輯器打開介面檔 */
   openUI(url: string): void;
+  /** public/postfx 裡所有的後製預設檔（遊戲裡的網址，例如 postfx/night.postfx.json） */
+  postfxFiles(): Promise<string[]>;
+  /** 在後製編輯器打開預設檔（null：新增） */
+  openPostfx(url: string | null): void;
 }
 
 const POSTFX = postfxCreate.postFxSettings();
@@ -68,7 +73,7 @@ export class SettingsPanel {
       s.background === undefined ? 'bg-default' : s.background === null ? 'bg-none' : 'bg-color',
       fog ? (fog.density !== undefined ? 'fog-exp' : 'fog-linear') : 'fog-none',
       s.environment ? 'env' : '',
-      s.postfx ? 'postfx' : '',
+      s.postfx ? `postfx:${String((s.postfx as Json).src ?? '')}:${Object.keys(s.postfx as Json).length > 1}` : '',
       s.navGrid ? 'nav' : '',
       this.hooks.paintMode() ? 'paint' : '',
     ].join('|');
@@ -305,6 +310,15 @@ export class SettingsPanel {
     return box;
   }
 
+  private postfxFileList: string[] | null = null;
+
+  /** 後製預設檔新增、刪除、修改了：重新讀清單與預設檔的值 */
+  postfxFilesChanged(): void {
+    this.postfxFileList = null;
+    this.signature = '';
+    if (this.el.querySelector('.settings')) this.render();
+  }
+
   private postfxSection(s: Json): HTMLElement {
     const on = s.postfx !== undefined;
     const [box, body] = this.section('後製特效', on, (v) => this.set('postfx', v ? {} : undefined, true, 'postfx-on'));
@@ -312,19 +326,76 @@ export class SettingsPanel {
       body.append(h('div', 'comp-note', '光暈、暗角、調色、色調映射…（遊戲要安裝 PostProcessingPlugin 才有效果）'));
       return box;
     }
-    /** postfx 裡某個值（沒寫時用預設值） */
+    const src = typeof (s.postfx as Json).src === 'string' ? ((s.postfx as Json).src as string) : '';
+    // 用了預設檔：沒寫的欄位顯示預設檔的值（還沒載入時先載入、載入後重畫）
+    let base: Json = POSTFX as unknown as Json;
+    if (src) {
+      const file = cachedPostFxPreset(src);
+      if (file) base = presetSettings(file, postfxCreate.postFxSettings()) as unknown as Json;
+      else
+        void loadPostFxPreset(src).then(
+          () => {
+            this.signature = '';
+            this.render();
+          },
+          () => {},
+        );
+    }
+    // 預設檔
+    {
+      const options: [string, string][] = [['', '（不用預設檔，直接在這裡設定）']];
+      for (const url of this.postfxFileList ?? []) options.push([url, url.replace(/^postfx\//, '')]);
+      if (src && !options.some(([v]) => v === src))
+        options.push([src, `${src}（${this.postfxFileList ? '找不到' : '…'}）`]);
+      const pick = selectField(src, options, (v) => {
+        const next = structuredClone((this.settings.postfx ?? {}) as Json);
+        if (v) next.src = v;
+        else delete next.src;
+        this.set('postfx', next, true, 'postfx.src');
+      });
+      const edit = h('button', 'small-btn', src ? '編輯' : '新增…');
+      edit.title = src ? `在後製編輯器打開 ${src}（另一個分頁）` : '在後製編輯器做一個預設檔，存好後回來這裡選';
+      edit.addEventListener('click', () => this.hooks.openPostfx(src || null));
+      const wrap = h('div', 'f-inline');
+      wrap.style.cssText = 'display:flex;gap:6px;align-items:center';
+      pick.el.style.flex = '1';
+      wrap.append(pick.el, edit);
+      body.append(row('預設檔', wrap));
+      if (src) {
+        const overrides = Object.keys(s.postfx as Json).filter((k) => k !== 'src');
+        const note = h('div', 'comp-note', '下面寫了值的欄位會覆寫預設檔；沒寫的顯示預設檔的值');
+        if (overrides.length) {
+          const clear = h('button', 'small-btn', '清掉覆寫');
+          clear.title = `拿掉場景裡覆寫的欄位（${overrides.join('、')}），完全用預設檔的值`;
+          clear.style.marginLeft = '6px';
+          clear.addEventListener('click', () => this.set('postfx', { src }, true, 'postfx.clear'));
+          note.append(clear);
+        }
+        body.append(note);
+      }
+      if (this.postfxFileList === null)
+        void this.hooks.postfxFiles().then(
+          (list) => {
+            this.postfxFileList = list;
+            this.signature = '';
+            this.render();
+          },
+          () => (this.postfxFileList = []),
+        );
+    }
+    /** postfx 裡某個值（沒寫時用預設檔或預設值） */
     const get = (x: Json, path: string[]): unknown => {
       let v: unknown = x.postfx;
       for (const p of path) v = (v as Json | undefined)?.[p];
       if (v !== undefined) return v;
-      let d: unknown = POSTFX;
+      let d: unknown = base;
       for (const p of path) d = (d as Json)[p];
       return d;
     };
-    /** 設定某個值：和預設值一樣時刪掉（檔案只留改過的） */
+    /** 設定某個值：和預設檔（或預設值）一樣時刪掉（檔案只留改過的） */
     const put = (path: string[], value: unknown, done: boolean) => {
       const next = structuredClone((this.settings.postfx ?? {}) as Json);
-      let def: unknown = POSTFX;
+      let def: unknown = base;
       for (const p of path) def = (def as Json)[p];
       if (path.length === 1) {
         if (value === def) delete next[path[0]];

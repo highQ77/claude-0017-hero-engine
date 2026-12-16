@@ -139,8 +139,7 @@ const postfxPage: Scene = {
       });
     const cam = camera([0, 3, 9], [0, 1, 0]);
     resetFx();
-    syncControls();
-    applyFx();
+    void usePreset(look, 0); // 回到這一頁：用上次選的風格
     pageUpdate = (dt) => {
       rings.forEach((e, i) => math.rotate(w.require(e, Transform), [dt * (0.6 + i * 0.2), dt * 0.4, 0]));
       math.rotate(w.require(knot, Transform), [0, dt * 0.5, 0]);
@@ -188,106 +187,55 @@ function applyFx(): void {
   s.color.enabled = s.color.saturation !== 1 || s.color.contrast !== 1 || new Color(s.color.tint).getHex() !== 0xffffff;
 }
 
-/** 控制項的值（風格預設會整組換掉） */
-interface Look {
-  toneMapping: string;
-  exposure: number;
-  bloom: boolean;
-  bloomStrength: number;
-  bloomThreshold: number;
-  dof: boolean;
-  aperture: number;
-  vignette: boolean;
-  film: boolean;
-  grayscale: boolean;
-  ao: boolean;
-  saturation: number;
-  contrast: number;
-  tint: string;
-}
-const LOOKS: Record<string, Look> = {
-  none: {
-    toneMapping: 'aces',
-    exposure: 1,
-    bloom: false,
-    bloomStrength: 0.8,
-    bloomThreshold: 0.6,
-    dof: false,
-    aperture: 0.012,
-    vignette: false,
-    film: false,
-    grayscale: false,
-    ao: false,
-    saturation: 1,
-    contrast: 1,
-    tint: '#ffffff',
-  },
-  neon: {
-    toneMapping: 'aces',
-    exposure: 1,
-    bloom: true,
-    bloomStrength: 1.1,
-    bloomThreshold: 0.6,
-    dof: false,
-    aperture: 0.012,
-    vignette: true,
-    film: false,
-    grayscale: false,
-    ao: false,
-    saturation: 1.35,
-    contrast: 1.1,
-    tint: '#ffffff',
-  },
-  film: {
-    toneMapping: 'agx',
-    exposure: 1,
-    bloom: true,
-    bloomStrength: 0.5,
-    bloomThreshold: 0.7,
-    dof: true,
-    aperture: 0.008,
-    vignette: true,
-    film: true,
-    grayscale: false,
-    ao: true,
-    saturation: 0.85,
-    contrast: 1.15,
-    tint: '#ffe8cc',
-  },
-  retro: {
-    toneMapping: 'reinhard',
-    exposure: 1.2,
-    bloom: false,
-    bloomStrength: 0.8,
-    bloomThreshold: 0.6,
-    dof: false,
-    aperture: 0.012,
-    vignette: true,
-    film: true,
-    grayscale: true,
-    ao: false,
-    saturation: 1,
-    contrast: 1.3,
-    tint: '#ffffff',
-  },
-};
-let look: Look = LOOKS.none;
+/**
+ * 風格預設：public/postfx/*.postfx.json（用後製編輯器做的；在編輯器裡改、存檔後這裡馬上更新）。
+ * postfx.apply 會整組換掉設定（檔案沒寫的欄位回到預設值），duration 秒內慢慢漸變過去
+ */
+const LOOKS = {
+  none: 'postfx/plain.postfx.json',
+  neon: 'postfx/neon.postfx.json',
+  film: 'postfx/film.postfx.json',
+  retro: 'postfx/retro.postfx.json',
+} as const;
+type LookName = keyof typeof LOOKS;
+let look: LookName = 'none';
 
-/** 風格預設的值寫回控制項（開關、滑桿、選單） */
+/** postfx.settings 寫回控制項（開關、滑桿、選單） */
 function syncControls(): void {
-  ui.require<UISelect>('toneMapping').value = look.toneMapping;
-  for (const id of ['bloom', 'dof', 'vignette', 'film', 'grayscale', 'ao'] as const)
-    ui.require<UIToggle>(id).checked = look[id];
-  for (const id of ['exposure', 'bloomStrength', 'bloomThreshold', 'saturation', 'contrast'] as const)
-    ui.require<UISlider>(id).value = look[id];
-  ui.require<UISlider>('aperture').value = look.aperture;
-  postfx.settings.color.tint = look.tint;
+  const s = postfx.settings;
+  ui.require<UISelect>('toneMapping').value = s.toneMapping;
+  const toggles = {
+    bloom: s.bloom.enabled,
+    dof: s.dof.enabled,
+    vignette: s.vignette.enabled,
+    film: s.film.enabled,
+    grayscale: s.film.grayscale,
+    ao: s.ao.enabled,
+  };
+  for (const [id, v] of Object.entries(toggles)) ui.require<UIToggle>(id).checked = v;
+  const sliders = {
+    exposure: s.exposure,
+    bloomStrength: s.bloom.strength,
+    bloomThreshold: s.bloom.threshold,
+    aperture: s.dof.aperture,
+    saturation: s.color.saturation,
+    contrast: s.color.contrast,
+  };
+  for (const [id, v] of Object.entries(sliders)) ui.require<UISlider>(id).value = v;
 }
 
-function usePreset(name: string): void {
-  look = LOOKS[name];
+/**
+ * 換風格
+ * @param name 風格
+ * @param duration 漸變秒數（0：馬上換）
+ */
+async function usePreset(name: LookName, duration = 0.6): Promise<void> {
+  look = name;
+  const focus = postfx.settings.dof.focusOn ?? focusDefault;
+  await postfx.apply(LOOKS[name], { duration });
+  // 景深剛打開：對焦在金屬結（預設檔不會記住對焦的物件）
+  if (postfx.settings.dof.enabled && postfx.settings.dof.focusOn === null) postfx.settings.dof.focusOn = focus;
   syncControls();
-  applyFx();
 }
 
 // ───────── ② 自訂材質 ─────────
@@ -687,10 +635,10 @@ ui.setHandlers({
   page: () => showPage(ui.require<UIStackView>('pages').selectedPage?.id ?? 'postfx'),
   // ① 後製
   fx: () => applyFx(),
-  presetNone: () => usePreset('none'),
-  presetNeon: () => usePreset('neon'),
-  presetFilm: () => usePreset('film'),
-  presetRetro: () => usePreset('retro'),
+  presetNone: () => void usePreset('none'),
+  presetNeon: () => void usePreset('neon'),
+  presetFilm: () => void usePreset('film'),
+  presetRetro: () => void usePreset('retro'),
   // ② 材質
   materialUniforms: (e) => {
     // 手動拖溶解的滑桿：關掉自動來回
@@ -728,14 +676,4 @@ showPage('postfx');
 engine.start();
 
 // 預先編譯風格預設用到的效果組合：第一次切換風格時就不會頓一下（每幀一個，在看不見的小緩衝區畫一次）
-void postfx.prewarm(
-  Object.values(LOOKS).map((l) => ({
-    toneMapping: l.toneMapping as 'aces',
-    bloom: { enabled: l.bloom },
-    dof: { enabled: l.dof },
-    vignette: { enabled: l.vignette },
-    film: { enabled: l.film || l.grayscale, grayscale: l.grayscale },
-    ao: { enabled: l.ao },
-    color: { enabled: l.saturation !== 1 || l.contrast !== 1 || l.tint !== '#ffffff' },
-  })),
-);
+void postfx.prewarmPresets(Object.values(LOOKS));
