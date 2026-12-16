@@ -7,6 +7,23 @@ export type Range = number | readonly [number, number];
 /** 發射範圍：一個點、球、方塊、圓 */
 export type EmitterShape = 'point' | 'sphere' | 'box' | 'circle';
 
+/** 貼圖的一格（圖集裡的一塊、格子圖的一格、影格動畫的一格） */
+export interface ParticleFrame {
+  /** 在貼圖上的範圍 [u, v, 寬, 高]（0～1，左下角起算） */
+  uv: [number, number, number, number];
+  /** 圖在面片上的範圍 [x, y, 寬, 高]（0～1，左下角起算；去掉透明邊的圖不是滿版）；省略是整個面片 */
+  quad?: [number, number, number, number];
+}
+
+/** 一個發射器最多幾格 */
+export const MAX_PARTICLE_FRAMES = 64;
+
+/**
+ * 影格怎麼換：
+ * life：每顆粒子一生剛好播完一輪（爆炸、煙）；fps：照 frameFps 循環（火）；random：每顆固定一個隨機的格（碎片、葉子）
+ */
+export type ParticleFrameMode = 'life' | 'fps' | 'random';
+
 /**
  * 粒子發射器。所有欄位都可以在執行中修改（maxParticles 改變會重建）。
  */
@@ -71,6 +88,14 @@ export interface ParticleEmitterData {
 
   /** 貼圖；null 為內建的柔和圓點 */
   texture: Texture | null;
+  /** 貼圖的影格（圖集、格子圖、影格動畫；最多 MAX_PARTICLE_FRAMES 格）；null 是整張貼圖 */
+  frames: ParticleFrame[] | null;
+  /** 影格怎麼換 */
+  frameMode: ParticleFrameMode;
+  /** frameMode 是 fps 時每秒幾格 */
+  frameFps: number;
+  /** frameMode 是 fps 時每顆從隨機的一格開始（火焰不會整齊一致） */
+  frameRandomStart: boolean;
   /** additive：疊加發光（火、火花）；normal：一般透明（煙） */
   blending: 'additive' | 'normal';
   /**
@@ -83,6 +108,31 @@ export interface ParticleEmitterData {
 
   /** 由系統填寫：目前存活的粒子數 */
   aliveCount: number;
+}
+
+/**
+ * 一顆粒子現在用第幾格（CPU 版本；GPU 版本在著色器裡用同樣的算法）
+ * @param mode 影格怎麼換
+ * @param count 共幾格
+ * @param progress 壽命的進度 0～1
+ * @param age 年齡（秒）
+ * @param seed 這顆粒子的亂數 0～1
+ * @param fps frameMode 是 fps 時每秒幾格
+ * @param randomStart fps 時從隨機的一格開始
+ */
+export function particleFrameIndex(
+  mode: ParticleFrameMode,
+  count: number,
+  progress: number,
+  age: number,
+  seed: number,
+  fps: number,
+  randomStart: boolean,
+): number {
+  if (count <= 1) return 0;
+  if (mode === 'random') return Math.min(count - 1, Math.floor(seed * count));
+  if (mode === 'fps') return Math.floor(age * fps + (randomStart ? seed * count : 0)) % count;
+  return Math.min(count - 1, Math.floor(progress * count));
 }
 
 /** 粒子發射器元件（ParticlePresets 有火、煙、火花、爆炸等預設） */
@@ -114,6 +164,10 @@ export const ParticleEmitter = defineComponent<ParticleEmitterData>('ParticleEmi
   fadeIn: 0,
   intensity: 1,
   texture: null,
+  frames: null,
+  frameMode: 'life',
+  frameFps: 12,
+  frameRandomStart: false,
   blending: 'additive',
   space: 'world',
   autoDestroy: false,

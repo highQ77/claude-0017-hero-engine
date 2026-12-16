@@ -11,6 +11,8 @@ import {
   ParticleEmitter,
   type ParticleEffect,
   type ParticleEmitterData,
+  type ParticleFrameMode,
+  type ParticleFramesSpec,
   type Range,
 } from '../../particles';
 import {
@@ -33,6 +35,12 @@ export interface EmitterModel {
   burst: number;
   /** 貼圖：'builtin:名稱'、public 裡圖片的路徑；空字串是柔和圓點（預設） */
   texture: string;
+  /** 影格：圖集的動畫（{ anim }）或 texture 是排好格子的圖（{ cols, rows, count }）；null 是單張圖 */
+  frames: ParticleFramesSpec | null;
+  /** 影格怎麼換：life 一生播完一次、fps 照每秒格數重複、random 每顆隨機一格 */
+  frameMode: ParticleFrameMode;
+  frameFps: number;
+  frameRandomStart: boolean;
 
   maxParticles: number;
   rate: number;
@@ -94,7 +102,7 @@ const tidy = (n: number) => Math.round(n * 100) / 100;
  */
 export function emitterFromData(
   data: Partial<ParticleEmitterData>,
-  extra: Partial<Pick<EmitterModel, 'name' | 'enabled' | 'offset' | 'burst' | 'texture'>> = {},
+  extra: Partial<Pick<EmitterModel, 'name' | 'enabled' | 'offset' | 'burst' | 'texture' | 'frames'>> = {},
 ): EmitterModel {
   const d = { ...ParticleEmitter.create(), ...data };
   return {
@@ -103,6 +111,10 @@ export function emitterFromData(
     offset: extra.offset ?? [0, 0, 0],
     burst: extra.burst ?? d.burstCount,
     texture: extra.texture ?? '',
+    frames: extra.frames ?? null,
+    frameMode: d.frameMode,
+    frameFps: d.frameFps,
+    frameRandomStart: d.frameRandomStart,
     maxParticles: d.maxParticles,
     rate: d.rate,
     infinite: !Number.isFinite(d.duration),
@@ -173,6 +185,9 @@ export function emitterToData(m: EmitterModel): Partial<ParticleEmitterData> {
     intensity: m.intensity,
     blending: m.blending,
     space: m.space,
+    frameMode: m.frameMode,
+    frameFps: m.frameFps,
+    frameRandomStart: m.frameRandomStart,
     autoDestroy: !m.loop,
   };
 }
@@ -191,6 +206,7 @@ export function effectToFile(model: EffectModel): ParticleEffect {
       ...(m.offset.some((n) => n !== 0) ? { offset: [...m.offset] as Vec3 } : {}),
       ...(m.burst > 0 ? { burst: Math.round(m.burst) } : {}),
       ...(m.texture ? { texture: m.texture } : {}),
+      ...(m.frames ? { frames: { ...m.frames } } : {}),
       emitter: writeParticleEmitter(emitterToData(m)),
     })),
   };
@@ -209,6 +225,7 @@ export function effectFromFile(effect: ParticleEffect): EffectModel {
         offset: e.offset ? [...e.offset] : [0, 0, 0],
         burst: e.burst ?? 0,
         texture: e.texture ?? '',
+        frames: e.frames ? { ...e.frames } : null,
       });
     }),
   };
@@ -255,7 +272,15 @@ export const NUMBER_FIELDS: Record<NumberKey, NumberField> = {
   opacityEnd: { label: '結束', min: 0, max: 1, step: 0.01 },
   fadeIn: { label: '淡入', min: 0, max: 1, step: 0.01, hint: '壽命的前多少比例從透明淡入（煙霧常用）' },
   intensity: { label: '亮度', min: 0, max: 10, step: 0.05, hint: '大於 1 搭配光暈（Bloom）會發光' },
+  frameFps: { label: '每秒格數', min: 1, max: 60, step: 1, unit: '格', hint: '影格「照速度重複」時每秒換幾格' },
 };
+
+/** 影格怎麼換 */
+export const FRAME_MODES: readonly (readonly [ParticleFrameMode, string])[] = [
+  ['life', '一生播完一次（爆炸、煙）'],
+  ['fps', '照速度重複（火焰、閃爍）'],
+  ['random', '每顆隨機一格（碎片、葉子）'],
+];
 
 export const RANGE_FIELDS: Record<RangeKey, NumberField> = {
   lifetime: { label: '壽命', min: 0.01, max: 20, step: 0.01, unit: '秒' },

@@ -1,4 +1,5 @@
 import { loadYoga, type Yoga } from 'yoga-layout/load';
+import { atlasReady, loadAtlasImage, onAtlasChange } from '../core/atlas';
 import { CanvasUIRenderer, type UIRenderer } from './CanvasRenderer';
 import type { PaintState } from './UIPainter';
 import {
@@ -199,24 +200,45 @@ function isSvg(url: string): boolean {
   return /\.svg(?:[?#]|$)/i.test(url) || url.startsWith('data:image/svg+xml');
 }
 
+/**
+ * 瀏覽器的圖片載入：打包後在圖集裡的圖從圖集的頁面切出來（src/core/atlas.ts，結果和原圖一樣大）；
+ * 格子圖的一格（'fx/boom.png#3'）從那張圖切；其他照常載入原圖
+ */
 function browserImageLoader(): ImageLoader {
   const cache = new Map<string, Promise<{ width: number; height: number }>>();
+  // 開發時改了格子圖的切法：影格重新切
+  onAtlasChange(() => {
+    for (const key of [...cache.keys()]) if (/#\d+$/.test(key)) cache.delete(key);
+  });
   return (url) => {
     let p = cache.get(url);
     if (!p) {
-      p = new Promise((resolve, reject) => {
-        const img = new Image();
-        img.onload = () => {
-          loadedImages.set(url, isSvg(url) ? rasterizeSvg(img) : img);
-          resolve({ width: img.naturalWidth, height: img.naturalHeight });
-        };
-        img.onerror = () => reject(new Error(`圖片載入失敗：${url}`));
-        img.src = url;
+      p = atlasReady().then(() => {
+        const cut = loadAtlasImage(url);
+        if (!cut) return loadOriginal(url);
+        return cut.then((a) => {
+          loadedImages.set(url, a.image);
+          return { width: a.width, height: a.height };
+        });
       });
+      p.catch(() => cache.delete(url));
       cache.set(url, p);
     }
     return p;
   };
+}
+
+/** 載入原圖 */
+function loadOriginal(url: string): Promise<{ width: number; height: number }> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      loadedImages.set(url, isSvg(url) ? rasterizeSvg(img) : img);
+      resolve({ width: img.naturalWidth, height: img.naturalHeight });
+    };
+    img.onerror = () => reject(new Error(`圖片載入失敗：${url}`));
+    img.src = url;
+  });
 }
 
 /**
@@ -336,6 +358,8 @@ export class UI2D {
   unknownComponents: string[] = [];
   /** 動畫中的元件（每幀呼叫 tick） */
   private readonly animating = new Set<UIElement>();
+  /** 取消監聽圖集的設定 */
+  private readonly offAtlas: () => void;
   /** 畫在最上層的東西（拖曳中的圖示、浮動說明） */
   private readonly overlays = new Map<object, OverlayPainter>();
   /** 接管指標的元件（搖桿、視窗、物品格拖曳） */
@@ -349,6 +373,8 @@ export class UI2D {
 
   private constructor(yoga: Yoga, options: UI2DOptions) {
     this.handlers = { ...options.handlers };
+    // 圖集的設定改了（開發時存檔）：動畫、九宮格的預設值可能變了
+    this.offAtlas = onAtlasChange(() => this.requestLayout(true));
     this.unknownTags = options.unknownTags ?? 'error';
     this.autoTick = options.autoTick ?? true;
     this.breakpoints = { ...DEFAULT_BREAKPOINTS, ...options.breakpoints };
@@ -1903,6 +1929,7 @@ export class UI2D {
 
   /** 銷毀介面 */
   destroy(): void {
+    this.offAtlas();
     if (this.animFrame && typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(this.animFrame);
     this.animFrame = 0;
     this.animating.clear();

@@ -8,6 +8,17 @@
  * 載入過的貼圖會快取，同一張圖只載入一次。
  */
 import * as THREE from 'three';
+import {
+  type AtlasRegion,
+  atlasAnimation,
+  atlasReady,
+  atlasRegion,
+  atlasSheet,
+  loadAtlasImage,
+  onAtlasChange,
+} from '../core/atlas';
+import { parseFrameRef, sheetFrameRects } from '../core/atlasFile';
+import { MAX_PARTICLE_FRAMES, type ParticleFrame } from './components';
 import { defaultParticleTexture } from './ParticleMaterial';
 
 /** 內建貼圖的前綴 */
@@ -337,3 +348,194 @@ export function forgetParticleTexture(ref?: string): void {
     imageCache.delete(key);
   }
 }
+
+// ───────── 影格：圖集、格子圖、影格動畫 ─────────
+
+/** 特效檔裡發射器的影格設定 */
+export interface ParticleFramesSpec {
+  /** 圖集設定檔裡的動畫名稱 */
+  anim?: string;
+  /** 貼圖是排好格子的圖：幾欄 */
+  cols?: number;
+  /** 幾列 */
+  rows?: number;
+  /** 實際幾格（最後一列沒排滿時；省略是欄 × 列） */
+  count?: number;
+}
+
+/** 貼圖與影格（設給發射器的 texture、frames） */
+export interface ParticleFramesSource {
+  /** 貼圖（圖集的頁面、格子圖或單張圖） */
+  texture: THREE.Texture;
+  /** 每一格在貼圖上的範圍；單張圖時 null */
+  frames: ParticleFrame[] | null;
+}
+
+const frameCache = new Map<string, ParticleFramesSource>();
+const frameLoading = new Map<string, Promise<ParticleFramesSource>>();
+const pageTextures = new Map<string, Promise<THREE.Texture>>();
+
+/** 影格的快取鍵 */
+function framesKey(texture: string | undefined, spec: ParticleFramesSpec | undefined): string {
+  return JSON.stringify([texture ?? '', spec ?? null]);
+}
+
+/** 載入圖集的一頁（每頁只載一次） */
+function loadPageTexture(url: string): Promise<THREE.Texture> {
+  let p = pageTextures.get(url);
+  if (!p) {
+    p = new THREE.TextureLoader().loadAsync(url).then((tex) => {
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    });
+    p.catch(() => pageTextures.delete(url));
+    pageTextures.set(url, p);
+  }
+  return p;
+}
+
+/** 圖集裡的一塊 → 影格（貼圖的 uv、去掉透明邊後在面片上的範圍；貼圖的 flipY：uv 的 v 從下往上） */
+function regionFrame(r: AtlasRegion): ParticleFrame {
+  const w = r.w / r.scale;
+  const h = r.h / r.scale;
+  return {
+    uv: [r.x / r.pageWidth, 1 - (r.y + r.h) / r.pageHeight, r.w / r.pageWidth, r.h / r.pageHeight],
+    quad: [r.trimX / r.width, 1 - (r.trimY + h) / r.height, w / r.width, h / r.height],
+  };
+}
+
+/** 整張圖裡的一塊（像素，左上角起算）→ 影格 */
+function rectFrame(x: number, y: number, w: number, h: number, width: number, height: number): ParticleFrame {
+  return { uv: [x / width, 1 - (y + h) / height, w / width, h / height] };
+}
+
+/** 載入圖片（瀏覽器）；圖集裡的圖、格子圖的一格從圖集切 */
+async function loadFrameImage(url: string): Promise<{ image: CanvasImageSource; width: number; height: number }> {
+  const cut = loadAtlasImage(url);
+  if (cut) return cut;
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  return { image: img, width: img.naturalWidth, height: img.naturalHeight };
+}
+
+/**
+ * 一串影格（圖片網址）→ 貼圖與每一格的範圍：
+ * 都在圖集的同一頁時用那一頁；都是同一張格子圖的格時用那張圖；不然在畫布上排成一張（開發時的影格動畫）
+ */
+async function loadFrameList(urls: readonly string[]): Promise<ParticleFramesSource> {
+  const list = urls.slice(0, MAX_PARTICLE_FRAMES);
+  const regions = list.map((u) => atlasRegion(u));
+  if (regions.length && regions.every((r) => r && r.page === regions[0]!.page)) {
+    const page = regions[0]!.page;
+    const texture = await loadPageTexture(new URL(page, document.baseURI).href);
+    return { texture, frames: regions.map((r) => regionFrame(r!)) };
+  }
+  const refs = list.map(parseFrameRef);
+  const sheet = refs[0] && refs[0].index !== null ? atlasSheet(refs[0].image) : null;
+  if (sheet && refs.every((r) => r.image === refs[0].image && r.index !== null)) {
+    const texture = await loadParticleTexture(refs[0].image);
+    const img = texture.image as { width: number; height: number };
+    const rects = sheetFrameRects(sheet, img.width, img.height);
+    return {
+      texture,
+      frames: refs.map((r) => {
+        const rect = rects[r.index!] ?? rects[0];
+        return rectFrame(rect.x, rect.y, rect.w, rect.h, img.width, img.height);
+      }),
+    };
+  }
+  // 排成一張：每格一樣大（最大的那格），盡量接近正方形
+  const images = await Promise.all(list.map(loadFrameImage));
+  const cw = Math.max(1, ...images.map((i) => i.width));
+  const ch = Math.max(1, ...images.map((i) => i.height));
+  const cols = Math.ceil(Math.sqrt(images.length));
+  const rows = Math.ceil(images.length / cols);
+  const canvas = document.createElement('canvas');
+  canvas.width = cols * cw;
+  canvas.height = rows * ch;
+  const g = canvas.getContext('2d')!;
+  const frames = images.map((img, i) => {
+    const x = (i % cols) * cw;
+    const y = Math.floor(i / cols) * ch;
+    g.drawImage(img.image, x, y);
+    return rectFrame(x, y, img.width, img.height, canvas.width, canvas.height);
+  });
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return { texture, frames };
+}
+
+/**
+ * 載入發射器的貼圖與影格：
+ * - frames.anim：圖集設定檔的影格動畫
+ * - frames.cols／rows：貼圖是排好格子的圖
+ * - 只有 texture：圖集裡的圖（打包後）用圖集的那一頁＋那一塊；格子圖的一格（'fx/boom.png#3'）；其他整張圖
+ * @param texture 'builtin:名稱' 或圖片的網址
+ * @param spec 影格的設定
+ */
+export function loadParticleFrames(
+  texture: string | undefined,
+  spec?: ParticleFramesSpec,
+): Promise<ParticleFramesSource> {
+  const key = framesKey(texture, spec);
+  const ready = frameCache.get(key);
+  if (ready) return Promise.resolve(ready);
+  let p = frameLoading.get(key);
+  if (p) return p;
+  p = (async (): Promise<ParticleFramesSource> => {
+    await atlasReady();
+    if (spec?.anim) {
+      const anim = atlasAnimation(spec.anim);
+      if (!anim) throw new Error(`圖集裡沒有動畫「${spec.anim}」`);
+      return loadFrameList(anim.frames);
+    }
+    if (!texture) return { texture: defaultParticleTexture(), frames: null };
+    if (texture.startsWith(BUILTIN_PREFIX)) return { texture: await loadParticleTexture(texture), frames: null };
+    if (spec?.cols && spec.rows) {
+      const count = Math.min(spec.count ?? spec.cols * spec.rows, spec.cols * spec.rows, MAX_PARTICLE_FRAMES);
+      // 打包後格子圖的每一格在圖集裡
+      if (atlasRegion(`${texture}#0`)) return loadFrameList(Array.from({ length: count }, (_, i) => `${texture}#${i}`));
+      const tex = await loadParticleTexture(texture);
+      const img = tex.image as { width: number; height: number };
+      const rects = sheetFrameRects({ cols: spec.cols, rows: spec.rows, count }, img.width, img.height);
+      return { texture: tex, frames: rects.map((r) => rectFrame(r.x, r.y, r.w, r.h, img.width, img.height)) };
+    }
+    if (atlasRegion(texture) || parseFrameRef(texture).index !== null) return loadFrameList([texture]);
+    return { texture: await loadParticleTexture(texture), frames: null };
+  })().then(
+    (source) => {
+      frameCache.set(key, source);
+      frameLoading.delete(key);
+      return source;
+    },
+    (error: Error) => {
+      frameLoading.delete(key);
+      throw error;
+    },
+  );
+  frameLoading.set(key, p);
+  return p;
+}
+
+/**
+ * 已經載入的貼圖與影格；還沒載入時 null
+ * @param texture 'builtin:名稱' 或圖片的網址
+ * @param spec 影格的設定
+ */
+export function particleFramesIfReady(
+  texture: string | undefined,
+  spec?: ParticleFramesSpec,
+): ParticleFramesSource | null {
+  if (!spec && texture && !atlasRegion(texture) && parseFrameRef(texture).index === null) {
+    const tex = particleTextureIfReady(texture);
+    return tex ? { texture: tex, frames: null } : null;
+  }
+  return frameCache.get(framesKey(texture, spec)) ?? null;
+}
+
+// 開發時圖集的設定改了：影格重新算
+onAtlasChange(() => {
+  frameCache.clear();
+  frameLoading.clear();
+});

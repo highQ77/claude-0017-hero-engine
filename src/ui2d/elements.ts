@@ -15,6 +15,8 @@ import {
 import { wrapText, type FontSpec, type MeasureTextWidth, type TextMetrics } from './text';
 import type { XmlNode } from './xml';
 import { createLogger } from '../core/Logger';
+import { atlasAnimation } from '../core/atlas';
+import { atlasAnimationFrameAt } from '../core/atlasFile';
 
 const log = createLogger('ui2d');
 
@@ -1085,18 +1087,32 @@ export class UILabel extends UIElement {
   }
 }
 
-/** 圖片：src 為網址；沒有指定尺寸時使用圖片原始尺寸，只給寬或高時維持比例 */
+/**
+ * 圖片：src 為網址；沒有指定尺寸時使用圖片原始尺寸，只給寬或高時維持比例。
+ * - src="fx/boom.png#3"：格子圖的第 3 格（圖集設定檔的 sheets 設定切法）
+ * - anim="coin-spin"：播圖集設定檔裡的影格動畫（fps、loop、方向照設定）；animSpeed 調速度、
+ *   animPlaying="false" 暫停、onAnimEnd="處理函式" 不重複的動畫播完時
+ */
 export class UIImage extends UIElement {
-  /** 圖片的原始尺寸（載入完成前是 null） */
+  /** 圖片的原始尺寸（載入完成前是 null；動畫是第一格的尺寸） */
   natural: ImageSize | null = null;
   private loadingSrc = '';
+  /** 動畫：目前的名稱、經過的時間、第幾格、播完了沒 */
+  private animName = '';
+  private animTime = 0;
+  private animIndex = 0;
+  private animDone = false;
+  /** 已經要求載入的影格 */
+  private readonly animLoads = new Set<string>();
 
   override defaults(): Attrs {
     return { fit: 'contain' };
   }
 
-  /** 圖片網址 */
+  /** 圖片網址（播動畫時是目前那一格） */
   get src(): string {
+    const frames = this.animFrames();
+    if (frames) return frames[Math.min(this.animIndex, frames.length - 1)];
     return this.attrs.src ? this.ctx.resolveUrl(this.attrs.src, this) : '';
   }
 
@@ -1108,9 +1124,98 @@ export class UIImage extends UIElement {
     return this.set('src', src);
   }
 
+  /** 動畫的影格（相對網站根目錄的路徑）；沒有動畫或圖集還沒有這個動畫時 null */
+  private animFrames(): string[] | null {
+    const name = this.attrs.anim;
+    if (!name) return null;
+    const frames = atlasAnimation(name)?.frames;
+    return frames?.length ? frames : null;
+  }
+
+  /** 目前是第幾格（播動畫時） */
+  get frame(): number {
+    return this.animIndex;
+  }
+
+  /** 跳到某一格（暫停在那裡要再設 animPlaying="false"） */
+  set frame(index: number) {
+    const anim = this.attrs.anim ? atlasAnimation(this.attrs.anim) : null;
+    if (!anim) return;
+    const i = Math.max(0, Math.min(anim.frames.length - 1, Math.floor(index)));
+    this.animTime = anim.durations.slice(0, i).reduce((a, b) => a + b, 0);
+    this.showFrame(i);
+  }
+
+  /**
+   * 播放動畫（從頭開始）；給名稱時換成那個動畫
+   * @param name 動畫名稱（圖集設定檔 animations 的鍵）；省略時重播目前的
+   */
+  play(name?: string): this {
+    if (name !== undefined) this.set('anim', name);
+    this.set('animPlaying', null);
+    this.animTime = 0;
+    this.animDone = false;
+    this.showFrame(0);
+    this.ctx.animate?.(this);
+    return this;
+  }
+
+  /** 停在目前這一格 */
+  stop(): this {
+    return this.set('animPlaying', 'false');
+  }
+
+  /** 換到第 i 格：重畫（圖還沒載入時等載入後再畫） */
+  private showFrame(i: number): void {
+    if (i === this.animIndex) return;
+    this.animIndex = i;
+    this.ctx.damage?.(this);
+    if (this.ctx.invalidate) this.ctx.invalidate();
+  }
+
+  override tick(dt: number): boolean {
+    const name = this.attrs.anim;
+    const anim = name ? atlasAnimation(name) : null;
+    if (!anim || this.attrs.animPlaying === 'false' || this.animDone || this.isDestroyed) return false;
+    this.animTime += dt * num(this.attrs.animSpeed, 1);
+    const { index, done } = atlasAnimationFrameAt(anim, this.animTime);
+    this.showFrame(index);
+    if (done) {
+      this.animDone = true;
+      this.emit('animEnd');
+      return false;
+    }
+    return true;
+  }
+
   override applyLayout(): void {
     super.applyLayout();
-    const src = this.src;
+    // 動畫：換了名稱從頭播，所有影格先載入
+    const frames = this.animFrames();
+    const name = frames ? this.attrs.anim! : '';
+    if (name !== this.animName) {
+      this.animName = name;
+      this.animTime = 0;
+      this.animIndex = 0;
+      this.animDone = false;
+    }
+    if (frames) {
+      for (const f of frames) {
+        if (this.animLoads.has(f)) continue;
+        this.animLoads.add(f);
+        this.ctx.loadImage(f).then(
+          () => {
+            if (this.isDestroyed || this.src !== f) return;
+            this.ctx.damage?.(this);
+            if (this.ctx.invalidate) this.ctx.invalidate();
+          },
+          () => log.warn(`動畫 ${name} 的影格載入失敗：${f}（第 ${this.line} 行）`),
+        );
+      }
+      if (this.attrs.animPlaying !== 'false' && !this.animDone) this.ctx.animate?.(this);
+    }
+    // 排版的尺寸：動畫用第一格
+    const src = frames ? frames[0] : this.src;
     if (src && src !== this.loadingSrc) {
       this.loadingSrc = src;
       this.natural = null;

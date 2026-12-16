@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import { Engine } from '../../core';
 import { EcsPlugin, type Entity, type World } from '../../ecs';
 import { ParticleEmitter, type ParticleEmitterData, ParticlePlugin, play, spawnParticleEffect } from '../../particles';
-import { loadParticleTexture, particleTextureIfReady } from '../../particles/textures';
+import { type ParticleFramesSpec, loadParticleFrames, particleFramesIfReady } from '../../particles/textures';
 import { PostProcessingPlugin } from '../../postfx';
 import { Camera, OrbitControl, RenderPlugin } from '../../render';
 import { HierarchyKey, ScenePlugin, Transform, math } from '../../scene';
@@ -107,7 +107,7 @@ export class ParticlePreview {
       const em = this.world.get(e, ParticleEmitter);
       if (em) {
         Object.assign(em, emitterToData(m), { autoDestroy: false });
-        this.setTexture(e, em, m.texture);
+        this.setTexture(e, em, m.texture, m.frames);
       }
       this.world.get(e, Transform)?.position.set(m.offset[0], m.offset[1], m.offset[2]);
     });
@@ -165,22 +165,30 @@ export class ParticlePreview {
 
   // ───────── 內部 ─────────
 
-  /** 換貼圖：內建或載入過的馬上換；圖片載入後再換（期間保持原本的貼圖） */
-  private setTexture(e: Entity, em: ParticleEmitterData, ref: string): void {
-    if (!ref) {
+  /** 換貼圖與影格：內建或載入過的馬上換；圖片載入後再換（期間保持原本的貼圖） */
+  private setTexture(e: Entity, em: ParticleEmitterData, ref: string, frames: ParticleFramesSpec | null): void {
+    const spec = frames ?? undefined;
+    if (!ref && !spec) {
       em.texture = null;
+      em.frames = null;
       return;
     }
-    const ready = particleTextureIfReady(ref);
+    const ready = particleFramesIfReady(ref || undefined, spec);
     if (ready) {
-      em.texture = ready;
+      em.texture = ready.texture;
+      em.frames = ready.frames;
       return;
     }
-    loadParticleTexture(ref).then(
-      (tex) => {
+    const key = JSON.stringify([ref, frames]);
+    loadParticleFrames(ref || undefined, spec).then(
+      (src) => {
         const cur = this.world.isAlive(e) ? this.world.get(e, ParticleEmitter) : undefined;
         const i = this.entities.indexOf(e);
-        if (cur && i >= 0 && this.model.emitters[i]?.texture === ref) cur.texture = tex;
+        const m = i >= 0 ? this.model.emitters[i] : undefined;
+        if (cur && m && JSON.stringify([m.texture, m.frames]) === key) {
+          cur.texture = src.texture;
+          cur.frames = src.frames;
+        }
       },
       (error: Error) => this.onTextureError?.(error.message),
     );

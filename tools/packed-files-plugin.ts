@@ -67,8 +67,15 @@ export async function removeEmptyFolders(dir: string): Promise<string[]> {
     let empty = true;
     for (const e of entries) {
       if (e.isDirectory() && (await walk(join(d, e.name)))) {
-        await fs.rmdir(join(d, e.name));
-        removed.push(relative(dir, join(d, e.name)).split('\\').join('/'));
+        // 別的外掛可能同時在清（已經刪掉了）：不算錯誤
+        const gone = await fs.rmdir(join(d, e.name)).then(
+          () => true,
+          (error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT') return false;
+            throw error;
+          },
+        );
+        if (gone) removed.push(relative(dir, join(d, e.name)).split('\\').join('/'));
       } else empty = false;
     }
     return empty;

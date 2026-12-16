@@ -455,3 +455,269 @@ const everySecond: PhaseCallback = (time) => {
 engine.on('update', everySecond);
 engine.start();
 ```
+
+## registerAtlases
+登記圖集的對照表：哪張圖在哪一頁的哪裡、九宮格、格子圖、影格動畫。`node hero build` 打包後自動呼叫，開發伺服器也會自動登記（`public/atlases/*.atlas.json`），平常不用自己寫；這裡用一張畫出來的頁面示範。
+
+```ts
+const page = document.createElement('canvas');
+page.width = 64;
+page.height = 32;
+const g = page.getContext('2d')!;
+g.fillStyle = '#ff6b6b';
+g.fillRect(0, 0, 32, 32);
+g.fillStyle = '#4cc9f0';
+g.fillRect(32, 0, 32, 32);
+registerAtlases({
+  pages: [{ url: page.toDataURL(), width: 64, height: 32 }],
+  // 圖片 → [頁, x, y, 寬, 高, 原寬, 原高, 去掉的左邊, 上邊, 縮放]
+  images: { 'ui/red.png': [0, 0, 0, 32, 32, 32, 32, 0, 0, 1], 'ui/blue.png': [0, 32, 0, 32, 32, 32, 32, 0, 0, 1] },
+  animations: {
+    blink: { frames: ['ui/red.png', 'ui/blue.png'], durations: [0.5, 0.5], loop: true, mode: 'forward', fps: 2 },
+  },
+});
+console.log('ui/blue.png 在：', atlasRegion('ui/blue.png'));
+console.log('動畫：', atlasAnimationNames());
+```
+
+## atlasReady
+等圖集的對照表準備好（開發時要向伺服器拿；打包後一開始就有）。引擎載入圖片前會自己等，平常不用呼叫。
+
+```ts
+await atlasReady();
+console.log('圖集的動畫：', atlasAnimationNames().join('、') || '（沒有）');
+```
+
+## onAtlasChange
+圖集改了時呼叫（開發時存了 `.atlas.json`、或 `registerAtlases`）；回傳取消的函式。介面、粒子用它重新載入圖片。
+
+```ts
+const off = onAtlasChange(() => console.log('圖集改了，動畫：', atlasAnimationNames()));
+registerAtlases({ pages: [], images: {}, animations: { idle: { frames: ['ui/a.png'], durations: [0.1], loop: true, mode: 'forward', fps: 10 } } });
+off();
+```
+
+## atlasRegion
+一張圖在圖集裡的位置（頁、範圍、原尺寸、去掉的透明邊）；不在圖集裡時 null。網址可以是 `ui/a.png`、`/ui/a.png`、`./ui/a.png`，格子圖的一格寫 `fx/boom.png#3`。
+
+```ts
+registerAtlases({
+  pages: [{ url: 'assets/atlas-ui-0.png', width: 256, height: 128 }],
+  images: { 'ui/coin.png': [0, 10, 20, 24, 22, 32, 32, 4, 5, 1] },
+});
+const r = atlasRegion('/ui/coin.png')!;
+console.log(`頁面 ${r.page} (${r.x}, ${r.y}) ${r.w}×${r.h}，原圖 ${r.width}×${r.height}，去掉左 ${r.trimX}、上 ${r.trimY}`);
+console.log('不在圖集裡：', atlasRegion('ui/other.png'));
+```
+
+## atlasSprite
+圖集設定檔裡一張圖的設定：九宮格（`slice`、`sliceWidth`）與中心點（`pivot`）。介面的 `bgImage` 沒寫 `bgSlice` 時用這裡的九宮格。
+
+```ts
+registerAtlases({ pages: [], images: {}, sprites: { 'ui/panel.png': { slice: '12', pivot: [0.5, 1] } } });
+console.log('九宮格：', atlasSprite('ui/panel.png')?.slice, '中心點：', atlasSprite('ui/panel.png')?.pivot);
+```
+
+## atlasSheet
+格子圖的切法（幾欄幾列、幾格、邊距與間距）；`UIImage src="fx/boom.png#3"` 與粒子的影格用它切。
+
+```ts
+registerAtlases({ pages: [], images: {}, sheets: { 'fx/boom.png': { cols: 8, rows: 4, count: 30 } } });
+const s = atlasSheet('fx/boom.png')!;
+console.log(`${s.cols} × ${s.rows}，共 ${s.count} 格`);
+```
+
+## atlasAnimation
+影格動畫（展開萬用字元與格子圖之後的影格、每格幾秒、重複、方向）；沒有時 null。
+
+```ts
+registerAtlases({
+  pages: [],
+  images: {},
+  animations: { 'coin-spin': { frames: ['ui/coin-0.png', 'ui/coin-1.png', 'ui/coin-2.png'], durations: [0.08, 0.08, 0.2], loop: true, mode: 'pingpong', fps: 12 } },
+});
+const a = atlasAnimation('coin-spin')!;
+console.log(`${a.frames.length} 格、${a.mode}、一輪 ${a.durations.reduce((x, y) => x + y, 0)} 秒`);
+```
+
+## atlasAnimationNames
+所有影格動畫的名稱（編輯器的下拉選單用）。
+
+```ts
+registerAtlases({
+  pages: [],
+  images: {},
+  animations: {
+    walk: { frames: ['a.png', 'b.png'], durations: [0.1, 0.1], loop: true, mode: 'forward', fps: 10 },
+    jump: { frames: ['c.png'], durations: [0.1], loop: false, mode: 'forward', fps: 10 },
+  },
+});
+console.log(atlasAnimationNames());
+```
+
+## atlasAnimationFrame
+動畫播到某個時間時是第幾格、哪張圖、播完了沒（自己畫的時候用；`UIImage anim` 已經會播）。
+
+```ts
+registerAtlases({
+  pages: [],
+  images: {},
+  animations: { blink: { frames: ['ui/on.png', 'ui/off.png'], durations: [0.3, 0.1], loop: false, mode: 'forward', fps: 10 } },
+});
+for (const t of [0, 0.35, 1]) console.log(`${t} 秒：`, atlasAnimationFrame('blink', t));
+```
+
+## loadAtlasImage
+從圖集的頁面切出一張圖（原尺寸的畫布，去掉的透明邊補回來）；不在圖集裡時 null。介面、粒子載入圖片時自動用它。
+
+```ts
+const page = document.createElement('canvas');
+page.width = page.height = 32;
+const g = page.getContext('2d')!;
+g.fillStyle = '#9acd32';
+g.fillRect(4, 4, 24, 24);
+registerAtlases({ pages: [{ url: page.toDataURL(), width: 32, height: 32 }], images: { 'ui/leaf.png': [0, 4, 4, 24, 24, 40, 40, 8, 8, 1] } });
+const img = await loadAtlasImage('ui/leaf.png');
+console.log('切出來：', img && `${img.width}×${img.height}`, '；沒有的：', await loadAtlasImage('ui/none.png'));
+```
+
+## parseAtlasFile
+讀圖集設定檔（`public/atlases/名稱.atlas.json`，圖集編輯器存的）；格式不對時丟出錯誤，說明哪裡錯。
+
+```ts
+const file = parseAtlasFile(`{
+  "format": "hero-atlas", "version": 1, "images": ["ui/icons/*.png"],
+  "sprites": { "ui/panel.png": { "slice": "12" } },
+  "animations": { "coin-spin": { "frames": ["ui/coin/*.png"], "fps": 14 } }
+}`);
+console.log(file.images, Object.keys(file.animations ?? {}));
+try {
+  parseAtlasFile('{ "format": "hero-atlas", "version": 1, "images": "ui" }');
+} catch (error) {
+  console.log('錯誤：', (error as Error).message);
+}
+```
+
+## stringifyAtlasFile
+把設定寫成檔案的文字：和預設一樣的打包選項、空的欄位省略，圖片的設定照路徑排序（版本控制的差異比較乾淨）。
+
+```ts
+const text = stringifyAtlasFile({
+  format: 'hero-atlas',
+  version: 1,
+  images: ['ui/*.png'],
+  pack: { maxSize: 2048, padding: 4 },
+  sprites: { 'ui/z.png': { slice: '8' }, 'ui/a.png': { pivot: [0.5, 1] } },
+});
+console.log(text);
+```
+
+## checkAtlasFile
+檢查設定（不丟錯誤）：回傳每個問題的位置與說明，編輯器顯示在設定面板。
+
+```ts
+const problems = checkAtlasFile({
+  format: 'hero-atlas',
+  version: 1,
+  images: [],
+  sheets: { 'fx/boom.png': { cols: 0, rows: 4 } },
+  animations: { 'bad name!': { frames: [] } },
+});
+for (const p of problems) console.log(`${p.path}：${p.message}`);
+```
+
+## AtlasData
+圖集的對照表（`registerAtlases` 的參數）：頁面、每張圖的位置，以及九宮格、格子圖、動畫的設定。
+
+```ts
+const data: AtlasData = {
+  pages: [{ url: 'assets/atlas-ui-0-1a2b3c4d.png', width: 512, height: 256 }],
+  images: { 'ui/coin.png': [0, 0, 0, 32, 32, 32, 32, 0, 0, 1] },
+  sprites: { 'ui/frame.png': { slice: '10' } },
+};
+registerAtlases(data);
+console.log('頁數：', data.pages?.length, '；coin 在', atlasRegion('ui/coin.png')?.page);
+```
+
+## AtlasImage
+`loadAtlasImage` 回傳的圖：和原圖一樣大的畫布（去掉的透明邊補回來），可以直接 `drawImage`。
+
+```ts
+registerAtlases({ pages: [{ url: document.createElement('canvas').toDataURL(), width: 300, height: 150 }], images: { 'a.png': [0, 0, 0, 20, 20, 32, 32, 6, 6, 1] } });
+const img: AtlasImage | null = await loadAtlasImage('a.png');
+if (img) {
+  const c = document.createElement('canvas');
+  c.getContext('2d')!.drawImage(img.image, 0, 0);
+  console.log(`原尺寸 ${img.width}×${img.height}`);
+}
+```
+
+## AtlasRegion
+`atlasRegion` 回傳的位置（物件形式，加上頁面的尺寸）。
+
+```ts
+registerAtlases({ pages: [{ url: 'p.png', width: 128, height: 64 }], images: { 'a.png': [0, 8, 8, 16, 16, 16, 16, 0, 0, 1] } });
+const r: AtlasRegion | null = atlasRegion('a.png');
+if (r) console.log('貼圖座標 u：', r.x / r.pageWidth, '～', (r.x + r.w) / r.pageWidth);
+```
+
+## AtlasFile
+圖集設定檔的內容：打包哪些圖、排除哪些、打包選項，以及九宮格、格子圖、動畫。
+
+```ts
+const file: AtlasFile = {
+  format: 'hero-atlas',
+  version: 1,
+  name: '介面',
+  images: ['ui/**/*.png'],
+  exclude: ['ui/backgrounds/*'],
+  pack: { maxSize: 1024, trim: true },
+  sheets: { 'ui/fx/sparkle.png': { cols: 4, rows: 2 } },
+  animations: { sparkle: { frames: ['ui/fx/sparkle.png'], fps: 16 } },
+};
+console.log(stringifyAtlasFile(file));
+```
+
+## AtlasSpriteSettings
+一張圖的設定：九宮格（和 `bgSlice`、`bgSliceWidth` 一樣的寫法）與中心點（0～1，左上角是 0, 0）。
+
+```ts
+const button: AtlasSpriteSettings = { slice: '10 12', sliceWidth: '8', pivot: [0.5, 0.5] };
+registerAtlases({ pages: [], images: {}, sprites: { 'ui/button.png': button } });
+console.log(atlasSprite('ui/button.png'));
+```
+
+## AtlasSheet
+格子圖的切法：幾欄幾列、幾格（最後一列沒排滿時）、四周的邊距、格子之間的間距（像素）。
+
+```ts
+const sheet: AtlasSheet = { cols: 6, rows: 2, count: 11, margin: 1, spacing: 2 };
+registerAtlases({ pages: [], images: {}, sheets: { 'fx/smoke.png': sheet } });
+console.log('一共', atlasSheet('fx/smoke.png')?.count, '格');
+```
+
+## AtlasAnimationDef
+設定檔裡的一個動畫：影格可以寫萬用字元（依檔名的數字排序）、整張格子圖、`#2-5` 一段格子，或 `{ image, duration }` 讓某一格停久一點。
+
+```ts
+const def: AtlasAnimationDef = {
+  frames: ['ui/hero/run-*.png', { image: 'ui/hero/land.png', duration: 0.3 }],
+  fps: 12,
+  loop: false,
+  mode: 'forward',
+};
+console.log(stringifyAtlasFile({ format: 'hero-atlas', version: 1, images: [], animations: { run: def } }));
+```
+
+## ResolvedAtlasAnimation
+展開後的動畫（`atlasAnimation` 回傳）：每一格的圖、每一格幾秒。
+
+```ts
+registerAtlases({
+  pages: [],
+  images: {},
+  animations: { hit: { frames: ['a.png', 'b.png'], durations: [0.05, 0.2], loop: false, mode: 'forward', fps: 20 } },
+});
+const anim: ResolvedAtlasAnimation | null = atlasAnimation('hit');
+console.log(anim?.frames.map((f, i) => `${f} ${anim.durations[i]} 秒`));
+```

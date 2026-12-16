@@ -148,7 +148,8 @@
           </UILayout>
         </UILayout>
         <UILayout style="hudCard" dir="h" gap="10" align="center">
-          <UIIcon name="coin" size="20" color="#ffd75e"/>
+          <!-- 轉動的金幣：圖集設定檔 public/atlases/ui.atlas.json 的影格動畫（打包後是同一張圖集） -->
+          <UIImage id="coinSpin" anim="coin-spin" width="24" height="24"/>
           <UILabel id="coins" fontSize="18" fontWeight="bold" color="#ffd75e" minWidth="44">120</UILabel>
           <UIButton text="背包" onClick="openBag">
             <UIBadge id="bagBadge" value="2"/>

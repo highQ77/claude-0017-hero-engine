@@ -7,6 +7,8 @@
  */
 import { showAlert, showConfirm, showPrompt } from '../shared/dialog';
 import { download } from '../shared/dom';
+import { request, requestText } from '../shared/http';
+import { type AtlasSpriteSettings, parseAtlasFile, stringifyAtlasFile } from '../../core/atlasFile';
 import { storage } from '../shared/storage';
 import { highlightXml } from './highlight';
 import { EnginePreview, fillTemplateDemo } from './preview';
@@ -21,7 +23,7 @@ import {
   type UIFileInfo,
 } from './files';
 import { analyzeCode, suggest, type CodeContext, type Suggestion } from './codeAssist';
-import { openSliceEditor } from './sliceEditor';
+import { openSliceEditor } from '../shared/sliceEditor';
 import { installSplitters } from './splitters';
 import { UI2D, type UIElement, UILabel, UIList, XmlError, type Attrs, type XmlNode } from '../../ui2d';
 import { clearUIXmlCache } from '../../ui2d/xmlSources';
@@ -46,6 +48,39 @@ import {
   shiftNode,
   type Path,
 } from './model';
+
+/** 圖片所在的圖集與它的設定（開發伺服器的 /__atlas；沒有或不在圖集裡時 null） */
+async function atlasOfImage(
+  url: string,
+): Promise<{ name: string; path: string; sprite: AtlasSpriteSettings | undefined } | null> {
+  if (/^[a-z][a-z\d+.-]*:/i.test(url)) return null;
+  const path = url.replace(/^\/+/, '').replace(/^\.\//, '');
+  try {
+    const images = await request<{ path: string; atlas: string | null }[]>('/__atlas/images');
+    const name = images.find((i) => i.path === path)?.atlas;
+    if (!name) return null;
+    const file = parseAtlasFile(await requestText(`/__atlas/files/${encodeURIComponent(name)}`));
+    return { name, path, sprite: file.sprites?.[path] };
+  } catch {
+    return null;
+  }
+}
+
+/** 把一張圖的九宮格寫進圖集設定（null 是清除） */
+async function saveAtlasSlice(name: string, path: string, slice: string | null, width: string | null): Promise<void> {
+  const file = parseAtlasFile(await requestText(`/__atlas/files/${encodeURIComponent(name)}`));
+  const sprites = { ...file.sprites };
+  const sprite: AtlasSpriteSettings = { ...sprites[path] };
+  if (slice) sprite.slice = slice;
+  else delete sprite.slice;
+  if (slice && width) sprite.sliceWidth = width;
+  else delete sprite.sliceWidth;
+  if (Object.keys(sprite).length) sprites[path] = sprite;
+  else delete sprites[path];
+  if (Object.keys(sprites).length) file.sprites = sprites;
+  else delete file.sprites;
+  await requestText(`/__atlas/files/${encodeURIComponent(name)}`, { method: 'PUT', body: stringifyAtlasFile(file) });
+}
 
 /** 舊版只編輯 scene.xml 時的草稿位置（啟動時搬到新的檔案草稿） */
 const LEGACY_STORAGE_KEY = 'ui2d-editor-xml';
@@ -1133,13 +1168,49 @@ function renderProps(): void {
       row.querySelector('code')!.textContent = bg;
       const state = row.querySelector<HTMLSpanElement>('.state')!;
       state.textContent = slice ? `九宮格 ${slice}` : '未切割';
+      // 沒寫 bgSlice：看圖集設定有沒有這張圖的九宮格
+      if (!slice)
+        void atlasOfImage(/^([a-z][a-z\d+.-]*:|\/)/i.test(bg) ? bg : `ui/${bg.replace(/^\.\//, '')}`).then((a) => {
+          if (!a?.sprite?.slice) return;
+          state.textContent = `九宮格 ${a.sprite.slice}（圖集 ${a.name}）`;
+          state.classList.add('on');
+        });
       state.classList.toggle('on', !!slice);
-      row.querySelector('button')!.addEventListener('click', () =>
+      const imageUrl = /^([a-z][a-z\d+.-]*:|\/)/i.test(bg) ? bg : `ui/${bg.replace(/^\.\//, '')}`;
+      row.querySelector('button')!.addEventListener('click', async () => {
+        // 圖片在圖集裡：可以把九宮格存到圖集設定（所有用這張圖、沒寫 bgSlice 的地方都套用）
+        const atlas = await atlasOfImage(imageUrl);
+        const atlasSlice = atlas?.sprite?.slice;
         openSliceEditor({
-          imageUrl: /^([a-z][a-z\d+.-]*:|\/)/i.test(bg) ? bg : `ui/${bg.replace(/^\.\//, '')}`,
+          imageUrl,
           imageName: bg,
-          slice,
-          sliceWidth: pick('bgSliceWidth'),
+          slice: slice ?? atlasSlice,
+          sliceWidth: pick('bgSliceWidth') ?? (slice ? undefined : atlas?.sprite?.sliceWidth),
+          ...(atlas
+            ? {
+                extra: {
+                  label: '存到圖集設定',
+                  title: `存到 public/atlases/${atlas.name}.atlas.json（這張圖的預設九宮格），並拿掉這個元件的 bgSlice`,
+                  run: async (nextSlice: string | null, nextWidth: string | null) => {
+                    try {
+                      await saveAtlasSlice(atlas.name, atlas.path, nextSlice, nextWidth);
+                    } catch (error) {
+                      log(`⚠ 存到圖集失敗：${(error as Error).message}`);
+                      return;
+                    }
+                    const prefix = editBp ? `${editBp}:` : '';
+                    commit((r) => {
+                      const n = nodeAt(r, path)!;
+                      delete n.attrs[`${prefix}bgSlice`];
+                      delete n.attrs[`${prefix}bgSliceWidth`];
+                    });
+                    log(
+                      `已把 ${atlas.path} 的九宮格存到圖集 ${atlas.name}${nextSlice ? `：${nextSlice}` : '（清除）'}`,
+                    );
+                  },
+                },
+              }
+            : {}),
           onApply: (nextSlice, nextWidth) => {
             const prefix = editBp ? `${editBp}:` : '';
             commit((r) => {
@@ -1155,8 +1226,8 @@ function renderProps(): void {
                 : `已設定 ${node.tag} 的 ${prefix}bgSlice="${nextSlice}"${nextWidth ? `、bgSliceWidth="${nextWidth}"` : ''}`,
             );
           },
-        }),
-      );
+        });
+      });
       propsBox.appendChild(row);
     }
   }

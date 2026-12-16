@@ -24,6 +24,7 @@ import {
 import { BUILTIN_PARTICLE_TEXTURES, BUILTIN_PREFIX, builtinParticleTexture } from '../../particles/textures';
 import {
   BLENDINGS,
+  FRAME_MODES,
   type EffectModel,
   type EmitterModel,
   MAX_EMITTERS,
@@ -43,6 +44,7 @@ import {
 } from './model';
 import { type BackgroundName, ParticlePreview } from './preview';
 import { stringifyParticleEffect } from '../../particles';
+import { atlasAnimationNames, onAtlasChange } from '../../core/atlas';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const LAST_FILE_KEY = 'hero-p-editor/last-file';
@@ -58,6 +60,12 @@ let files: ParticleFileInfo[] = [];
 
 const preview = new ParticlePreview($('view'));
 preview.onTextureError = (message) => toast(message, true);
+// 圖集的設定改了（或剛讀到）：動畫清單、影格重新算
+onAtlasChange(() => {
+  if (!emitterOf()) return;
+  renderParams();
+  preview.setModel(model, true);
+});
 /** public 裡的圖片（貼圖面板用） */
 let images: ImageInfo[] = [];
 
@@ -469,6 +477,89 @@ function textureSection(): HTMLElement {
   return box;
 }
 
+/** 影格（序列圖）：格子圖或圖集的動畫，以及怎麼換格 */
+function framesRows(m: EmitterModel): HTMLElement[] {
+  const cur = () => emitterOf()!;
+  type Kind = 'none' | 'grid' | 'anim';
+  const kind = (): Kind => (cur().frames?.anim ? 'anim' : cur().frames ? 'grid' : 'none');
+  const rows: HTMLElement[] = [
+    selectRow<Kind>(
+      '影格',
+      [
+        ['none', '單張圖'],
+        ['grid', '格子圖（把貼圖切成格子）'],
+        ['anim', '圖集的動畫'],
+      ],
+      kind,
+      (v) => {
+        const e = cur();
+        if (v === 'none') e.frames = null;
+        else if (v === 'grid') e.frames = { cols: 4, rows: 4 };
+        else e.frames = { anim: atlasAnimationNames()[0] ?? '' };
+      },
+    ),
+  ];
+  const f = m.frames;
+  if (f && !f.anim) {
+    const grid = (key: 'cols' | 'rows' | 'count', label: string, hint?: string) =>
+      numberRow(
+        { label, min: 1, max: key === 'count' ? 64 : 16, step: 1, ...(hint ? { hint } : {}) },
+        () => cur().frames?.[key] ?? (key === 'count' ? (cur().frames?.cols ?? 1) * (cur().frames?.rows ?? 1) : 1),
+        (v) => {
+          const next = { ...cur().frames, [key]: Math.max(1, Math.round(v)) };
+          if (key !== 'count' && next.count !== undefined && next.count >= (next.cols ?? 1) * (next.rows ?? 1))
+            delete next.count;
+          cur().frames = next;
+        },
+        true,
+      );
+    rows.push(grid('cols', '欄'), grid('rows', '列'), grid('count', '格數', '最後一列沒排滿時（最多 64 格）'));
+    if (!m.texture || m.texture.startsWith(BUILTIN_PREFIX))
+      rows.push(h('div', 'p-hint', '格子圖要先在上面選一張排好格子的專案圖片'));
+  }
+  if (f?.anim !== undefined) {
+    const names = atlasAnimationNames();
+    if (!names.length) rows.push(h('div', 'p-hint', '圖集裡還沒有動畫：到圖集編輯器（/atlas-editor.html）建立'));
+    else
+      rows.push(
+        selectRow(
+          '動畫',
+          names.map((n) => [n, n] as const),
+          () => cur().frames?.anim ?? '',
+          (v) => (cur().frames = { anim: v }),
+        ),
+      );
+  }
+  if (f) {
+    rows.push(
+      selectRow(
+        '怎麼換格',
+        FRAME_MODES,
+        () => cur().frameMode,
+        (v) => (cur().frameMode = v),
+      ),
+    );
+    if (m.frameMode === 'fps') {
+      rows.push(
+        numberRow(
+          NUMBER_FIELDS.frameFps,
+          () => cur().frameFps,
+          (v) => (cur().frameFps = v),
+        ),
+      );
+      rows.push(
+        checkRow(
+          '起始格',
+          '每顆從隨機的一格開始',
+          () => cur().frameRandomStart,
+          (v) => (cur().frameRandomStart = v),
+        ),
+      );
+    }
+  }
+  return rows;
+}
+
 function section(title: string, ...rows: HTMLElement[]): HTMLElement {
   const s = h('div', 'p-section');
   s.append(h('div', 'p-title', title), ...rows);
@@ -570,6 +661,7 @@ function renderParams(): void {
     section('運動', vec('acceleration'), num('drag')),
     section('大小與旋轉', rng('size'), num('sizeEnd'), rng('rotation'), rng('angularVelocity'), num('stretch')),
     section('貼圖', textureSection()),
+    section('影格', ...framesRows(m)),
     section(
       '顏色',
       colorRow(

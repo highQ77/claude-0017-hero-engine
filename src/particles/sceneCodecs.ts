@@ -12,8 +12,13 @@ const flat = plainCodec(ParticleEmitter, {
   colors: ['color', 'colorEnd'],
   angles: ['spread'],
   triples: ['direction', 'halfExtents', 'acceleration'],
-  choices: { shape: ['point', 'sphere', 'box', 'circle'], blending: ['additive', 'normal'], space: ['world', 'local'] },
-  skip: [...RANGES, 'duration', 'texture', 'burstCount', 'aliveCount'],
+  choices: {
+    shape: ['point', 'sphere', 'box', 'circle'],
+    blending: ['additive', 'normal'],
+    space: ['world', 'local'],
+    frameMode: ['life', 'fps', 'random'],
+  },
+  skip: [...RANGES, 'duration', 'texture', 'frames', 'burstCount', 'aliveCount'],
 });
 
 const defaults = ParticleEmitter.create();
@@ -35,7 +40,8 @@ function writeRange(v: Range, toFile: (n: number) => number): number | number[] 
  * - spread、rotation、angularVelocity 用度（元件裡是弧度）
  * - duration：省略或 null 代表不停止（Infinity）
  * - color、colorEnd：'#rrggbb'；direction、halfExtents、acceleration：[x, y, z]
- * 自訂貼圖（texture）不能存。
+ * 自訂貼圖（texture）與影格（frames）不能存（特效檔的 texture、frames 設定，見 effectFile.ts）；
+ * 影格怎麼換（frameMode、frameFps、frameRandomStart）可以存。
  */
 export const particleEmitterCodec: ComponentCodec<ParticleEmitterData> = {
   type: ParticleEmitter,

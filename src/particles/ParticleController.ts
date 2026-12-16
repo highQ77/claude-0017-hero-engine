@@ -1,12 +1,19 @@
 import * as THREE from 'three';
 import type { Entity, World } from '../ecs';
 import { Parent, Transform } from '../scene';
-import { ParticleEmitter, type ParticleEmitterData, type Range } from './components';
+import {
+  type ParticleFrame,
+  ParticleEmitter,
+  type ParticleEmitterData,
+  type Range,
+  particleFrameIndex,
+} from './components';
 import {
   type ParticleMaterial,
   createParticleGeometry,
   createParticleMaterial,
   defaultParticleTexture,
+  writeFrameTable,
 } from './ParticleMaterial';
 import {
   type GpuParticleBuffers,
@@ -53,6 +60,8 @@ interface Pool {
   size: Float32Array;
   rot: Float32Array;
   spin: Float32Array;
+  /** 每顆的亂數（影格的隨機起點、random 模式） */
+  seed: Float32Array;
   mesh: THREE.Mesh;
   /** CPU 版本的材質（GPU 版本時 null） */
   material: ParticleMaterial | null;
@@ -63,6 +72,9 @@ interface Pool {
   /** 還沒發射完的小數部分 */
   carry: number;
   elapsed: number;
+  /** 影格表目前寫的是哪一組（換了才重寫）與格數 */
+  frames: ParticleFrame[] | null | undefined;
+  frameCount: number;
   colorCache: {
     a: THREE.ColorRepresentation | null;
     b: THREE.ColorRepresentation | null;
@@ -82,7 +94,7 @@ const _color = new THREE.Color();
 const UP = new THREE.Vector3(0, 1, 0);
 const _m = new THREE.Matrix4();
 /** 剛發射的一顆粒子的初始值 */
-const _spawn = { px: 0, py: 0, pz: 0, vx: 0, vy: 0, vz: 0, life: 0, size: 0, rot: 0, spin: 0 };
+const _spawn = { px: 0, py: 0, pz: 0, vx: 0, vy: 0, vz: 0, life: 0, size: 0, rot: 0, spin: 0, seed: 0 };
 /** 留著重複使用的 GPU 粒子（依上限分）：特效常常一放就移除，重新建立要重新產生著色器的節點 */
 const GPU_SPARE_PER_SIZE = 8;
 const _local = new THREE.Matrix4();
@@ -268,12 +280,15 @@ export class ParticleController {
       size: f(),
       rot: f(),
       spin: f(),
+      seed: f(),
       mesh,
       material,
       attributes,
       gpu: null,
       carry: 0,
       elapsed: 0,
+      frames: undefined,
+      frameCount: 1,
       colorCache: { a: null, b: null, ca: new THREE.Color(), cb: new THREE.Color() },
     };
     this.pools.set(e, pool);
@@ -302,6 +317,7 @@ export class ParticleController {
       size: empty,
       rot: empty,
       spin: empty,
+      seed: empty,
       mesh,
       material: null,
       attributes: null,
@@ -315,6 +331,8 @@ export class ParticleController {
       },
       carry: 0,
       elapsed: 0,
+      frames: undefined,
+      frameCount: 1,
       colorCache: { a: null, b: null, ca: new THREE.Color(), cb: new THREE.Color() },
     };
   }
@@ -346,6 +364,14 @@ export class ParticleController {
       cache.b = em.colorEnd;
     }
     m.particleMap = em.texture ?? defaultParticleTexture();
+    if (pool.frames !== em.frames) {
+      pool.frames = em.frames;
+      pool.frameCount = writeFrameTable(m.particleFrames, em.frames);
+    }
+    m.particleFrameCount = pool.frameCount;
+    m.particleFrameMode = em.frameMode === 'fps' ? 1 : em.frameMode === 'random' ? 2 : 0;
+    m.particleFrameFps = em.frameFps;
+    m.particleFrameRandomStart = em.frameRandomStart ? 1 : 0;
     m.particleStretch = em.stretch;
     m.particleOpacity = em.opacity;
     m.particleOpacityEnd = em.opacityEnd;
@@ -388,6 +414,7 @@ export class ParticleController {
       pool.size[i] = _spawn.size;
       pool.rot[i] = _spawn.rot;
       pool.spin[i] = _spawn.spin;
+      pool.seed[i] = _spawn.seed;
       return true;
     }
     // GPU：從上次的位置往後找一個空格
@@ -418,7 +445,7 @@ export class ParticleController {
     ms[o] = _spawn.size;
     ms[o + 1] = _spawn.rot;
     ms[o + 2] = _spawn.spin;
-    ms[o + 3] = 0;
+    ms[o + 3] = _spawn.seed;
     markSlot(g.buffers.posAge, i);
     markSlot(g.buffers.velLife, i);
     markSlot(g.buffers.misc, i);
@@ -492,6 +519,7 @@ export class ParticleController {
       _spawn.size = rand(em.size);
       _spawn.rot = rand(em.rotation);
       _spawn.spin = rand(em.angularVelocity);
+      _spawn.seed = Math.random();
       if (!this.store(pool)) break;
     }
   }
@@ -519,6 +547,7 @@ export class ParticleController {
           pool.size[i] = pool.size[last];
           pool.rot[i] = pool.rot[last];
           pool.spin[i] = pool.spin[last];
+          pool.seed[i] = pool.seed[last];
         }
         continue; // 補過來的這個還沒處理
       }
@@ -549,13 +578,19 @@ export class ParticleController {
     // texture 改回 null 時要換回預設的圓點（不能留著上一張貼圖）
     m.uniforms.map.value = em.texture ?? defaultParticleTexture();
     m.uniforms.stretch.value = em.stretch;
+    if (pool.frames !== em.frames) {
+      pool.frames = em.frames;
+      pool.frameCount = writeFrameTable(m.particleFrames, em.frames);
+    }
+    const frameCount = pool.frameCount;
     const blending = em.blending === 'additive' ? THREE.AdditiveBlending : THREE.NormalBlending;
     if (m.blending !== blending) {
       m.blending = blending;
       m.needsUpdate = true;
     }
 
-    const { offset, velocity, color, sizeRotation } = pool.attributes!;
+    const { offset, velocity, color, sizeRotation, frame } = pool.attributes!;
+    const fr = frame.array as Float32Array;
     const o = offset.array as Float32Array,
       v = velocity.array as Float32Array;
     const c = color.array as Float32Array,
@@ -577,12 +612,22 @@ export class ParticleController {
       c[i * 4 + 3] = alpha;
       sr[i * 2] = pool.size[i] * (1 + (em.sizeEnd - 1) * t);
       sr[i * 2 + 1] = pool.rot[i];
+      fr[i] = particleFrameIndex(
+        em.frameMode,
+        frameCount,
+        t,
+        pool.age[i],
+        pool.seed[i],
+        em.frameFps,
+        em.frameRandomStart,
+      );
     }
     // 只上傳有用到的部分（不建立陣列：每幀每個發射器都會跑）
     markUsed(offset, pool.count);
     markUsed(velocity, pool.count);
     markUsed(color, pool.count);
     markUsed(sizeRotation, pool.count);
+    markUsed(frame, pool.count);
     (pool.mesh.geometry as THREE.InstancedBufferGeometry).instanceCount = pool.count;
   }
 
@@ -598,6 +643,7 @@ export class ParticleController {
       if (list.length < GPU_SPARE_PER_SIZE) {
         this.killAllGpu(g);
         pool.colorCache.a = pool.colorCache.b = null;
+        pool.frames = undefined;
         list.push(pool);
         this.spare.set(pool.max, list);
         return;

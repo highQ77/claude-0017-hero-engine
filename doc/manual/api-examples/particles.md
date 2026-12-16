@@ -279,3 +279,96 @@ addEventListener('pointerdown', () => {
 });
 engine.start();
 ```
+
+## loadParticleFrames
+載入粒子的貼圖與影格（序列圖）：圖集的動畫（`{ anim }`），或排好格子的圖（`{ cols, rows, count }`）。特效檔寫 `frames` 時 `loadParticleEffect` 已經會載入，自己做發射器時才用。這裡畫一張 4 格的圖。
+
+```ts
+spawn.camera(world, { position: [0, 1.5, 5], target: [0, 1, 0] });
+const sheet = document.createElement('canvas');
+sheet.width = 128;
+sheet.height = 32;
+const g = sheet.getContext('2d')!;
+['#ffe08a', '#ff9a3c', '#d9480f', '#5a4a40'].forEach((c, i) => {
+  g.fillStyle = c;
+  g.beginPath();
+  g.arc(i * 32 + 16, 16, 6 + i * 3, 0, Math.PI * 2);
+  g.fill();
+});
+const src = await loadParticleFrames(sheet.toDataURL(), { cols: 4, rows: 1 });
+const e = world.spawn();
+world.add(e, Transform, { position: new Vector3(0, 1, 0) });
+world.add(e, ParticleEmitter, { rate: 20, lifetime: 1.2, speed: [0.5, 1.5], size: 0.5, texture: src.texture, frames: src.frames, frameMode: 'life' });
+console.log('影格：', src.frames?.length);
+engine.start();
+```
+
+## particleFramesIfReady
+已經載入的貼圖與影格；還沒載入時 null（不等待，每一幀都可以呼叫）。
+
+```ts
+const url = document.createElement('canvas').toDataURL();
+console.log('載入前：', particleFramesIfReady(url, { cols: 2, rows: 2 }));
+await loadParticleFrames(url, { cols: 2, rows: 2 });
+console.log('載入後：', particleFramesIfReady(url, { cols: 2, rows: 2 })?.frames?.length, '格');
+```
+
+## particleFrameIndex
+一顆粒子現在用第幾格（著色器裡用同樣的算法）：`life` 一生播完一次、`fps` 照每秒格數重複、`random` 每顆固定隨機一格。
+
+```ts
+for (const t of [0, 0.3, 0.6, 0.99]) console.log(`壽命 ${t}：第`, particleFrameIndex('life', 8, t, 0, 0, 12, false), '格');
+console.log('第 0.5 秒（每秒 12 格）：第', particleFrameIndex('fps', 8, 0, 0.5, 0, 12, false), '格');
+console.log('隨機（亂數 0.7）：第', particleFrameIndex('random', 8, 0, 0, 0.7, 12, false), '格');
+```
+
+## MAX_PARTICLE_FRAMES
+一個發射器最多幾格影格（64）；多的不用。
+
+```ts
+console.log(`8 × 10 的格子圖只用前 ${Math.min(80, MAX_PARTICLE_FRAMES)} 格`);
+```
+
+## ParticleFrame
+一格影格：在貼圖上的範圍（`uv`：左、下、寬、高），去掉透明邊時 `quad` 是內容在粒子方塊上的位置。
+
+```ts
+const frames: ParticleFrame[] = [
+  { uv: [0, 0.5, 0.5, 0.5] },
+  { uv: [0.5, 0.5, 0.5, 0.5], quad: [0.1, 0.1, 0.8, 0.8] },
+];
+console.log(frames.length, '格；第 2 格只佔中間 80%');
+```
+
+## ParticleFrameMode
+影格怎麼換：`'life'`（爆炸、煙）、`'fps'`（火焰、閃爍，搭配 `frameFps`、`frameRandomStart`）、`'random'`（碎片、葉子）。
+
+```ts
+const modes: ParticleFrameMode[] = ['life', 'fps', 'random'];
+for (const m of modes) console.log(m, '→ 第', particleFrameIndex(m, 4, 0.5, 0.5, 0.9, 12, true), '格');
+```
+
+## ParticleFramesSpec
+特效檔裡的 `frames`：圖集的動畫，或把貼圖切成格子。
+
+```ts
+const fromAtlas: ParticleFramesSpec = { anim: 'explosion' };
+const grid: ParticleFramesSpec = { cols: 8, rows: 4, count: 30 };
+const effect = parseParticleEffect({
+  format: 'hero-particles',
+  version: 1,
+  emitters: [
+    { name: '爆炸', frames: fromAtlas, emitter: { rate: 0 } },
+    { name: '火焰', texture: 'textures/fx/flame.png', frames: grid, emitter: { frameMode: 'fps', frameFps: 24 } },
+  ],
+});
+console.log(effect.emitters.map((e) => e.frames));
+```
+
+## ParticleFramesSource
+`loadParticleFrames` 的結果：要給發射器的貼圖（`texture`）與影格（`frames`，單張圖時 null）。
+
+```ts
+const src: ParticleFramesSource = await loadParticleFrames(undefined);
+console.log('預設的柔和圓點：', src.texture.name || '（貼圖）', '影格：', src.frames);
+```

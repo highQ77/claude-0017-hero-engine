@@ -32,3 +32,24 @@ export { Pool, createPool } from './Pool';
 export type { PoolOptions } from './Pool';
 export { SaveFile, SaveError, createSave, memoryStorage } from './Save';
 export type { SaveOptions, SaveInfo, SaveStorage } from './Save';
+export {
+  registerAtlases,
+  atlasReady,
+  onAtlasChange,
+  atlasRegion,
+  atlasSprite,
+  atlasSheet,
+  atlasAnimation,
+  atlasAnimationNames,
+  atlasAnimationFrame,
+  loadAtlasImage,
+} from './atlas';
+export type { AtlasData, AtlasRegion, AtlasImage } from './atlas';
+export { parseAtlasFile, stringifyAtlasFile, checkAtlasFile } from './atlasFile';
+export type {
+  AtlasFile,
+  AtlasSpriteSettings,
+  AtlasSheet,
+  AtlasAnimationDef,
+  ResolvedAtlasAnimation,
+} from './atlasFile';

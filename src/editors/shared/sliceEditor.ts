@@ -1,5 +1,6 @@
 /**
  * 九宮格編輯器（bgSlice）：在放大的圖片上拖曳四條線切出九宮格，右邊即時預覽延伸的結果。
+ * UI 編輯器（元件的 bgSlice）與圖集編輯器（圖集設定檔的 sprites.slice：所有用這張圖的地方的預設值）共用。
  * - 數值是圖片的像素：bgSlice="上 右 下 左"（四邊相同時只寫一個數字）
  * - bgSliceWidth：邊框在畫面上的寬度（不填就和切割相同）
  * - 預覽用引擎的 drawNineSlice，和遊戲裡畫出來的一樣
@@ -16,6 +17,14 @@ export interface SliceEditorOptions {
   sliceWidth?: string;
   /** 套用：null 代表移除該屬性 */
   onApply(slice: string | null, sliceWidth: string | null): void;
+  /** 標題（預設「九宮格」） */
+  title?: string;
+  /** 「套用」按鈕的文字 */
+  applyLabel?: string;
+  /** 「清除九宮格」按鈕的說明 */
+  clearTitle?: string;
+  /** 另外的按鈕（例如 UI 編輯器的「存到圖集設定」）：按了用目前的切割呼叫 run，然後關閉 */
+  extra?: { label: string; title: string; run(slice: string | null, sliceWidth: string | null): void };
 }
 
 type Edges = [number, number, number, number]; // 上 右 下 左
@@ -62,6 +71,11 @@ export function openSliceEditor(options: SliceEditorOptions): void {
   const previews = [...root.querySelectorAll<HTMLCanvasElement>('.se-previews canvas')];
   const status = q<HTMLDivElement>('.se-status');
   q<HTMLSpanElement>('.se-name').textContent = options.imageName;
+  q<HTMLSpanElement>('.cp-name').textContent = options.title ?? '九宮格';
+  q<HTMLButtonElement>('.se-apply').textContent = options.applyLabel ?? '套用';
+  q<HTMLButtonElement>('.se-clear').title = options.clearTitle ?? '移除 bgSlice、bgSliceWidth（整張圖片依 bgFit 顯示）';
+  const extraBox = q<HTMLSpanElement>('.se-extra');
+  extraBox.textContent = '';
 
   let size = { width: 0, height: 0 };
   let zoom = 1;
@@ -238,6 +252,19 @@ export function openSliceEditor(options: SliceEditorOptions): void {
     close();
   };
   on(q('.se-apply'), 'click', apply);
+  if (options.extra) {
+    const extra = options.extra;
+    const btn = document.createElement('button');
+    btn.textContent = extra.label;
+    btn.title = extra.title;
+    extraBox.appendChild(btn);
+    on(btn, 'click', () => {
+      const none = edges.every((v) => v === 0);
+      const width = widthInput.value.trim();
+      extra.run(none ? null : formatEdges(edges), none || !width ? null : width);
+      close();
+    });
+  }
   on(q('.se-clear'), 'click', () => {
     options.onApply(null, null);
     close();
@@ -264,7 +291,64 @@ export function openSliceEditor(options: SliceEditorOptions): void {
   requestAnimationFrame(() => lines[0]?.focus({ preventScroll: true }));
 }
 
+/** 九宮格編輯器的樣式（用到共用的色票 shared/tokens.css） */
+const CSS = `
+  #sliceEditor { position: fixed; inset: 0; z-index: 190; display: none; align-items: center; justify-content: center;
+  background: var(--scrim); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+  #sliceEditor.open { display: flex; animation: se-fade 0.15s var(--ease); }
+  .se-win { width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; display: flex; flex-direction: column;
+  background: var(--panel); border: 1px solid var(--glass-border); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); animation: se-pop 0.18s var(--ease); }
+  .se-body { display: flex; gap: 16px; padding: 12px 16px 0; flex-wrap: wrap; }
+  .se-stage { flex: none; width: 360px; height: 320px; display: grid; place-items: center; border-radius: 10px; border: 1px solid var(--line);
+  background: repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 16px 16px; overflow: hidden; }
+  .se-img { position: relative; user-select: none; }
+  .se-img img { display: block; width: 100%; height: 100%; pointer-events: none; }
+  .se-stage.pixel .se-img img { image-rendering: pixelated; }
+  .se-shade { position: absolute; background: color-mix(in srgb, var(--accent) 16%, transparent); pointer-events: none; }
+  .se-line { position: absolute; z-index: 2; outline: none; }
+  .se-line.h { left: -8px; right: -8px; height: 15px; margin-top: -7px; cursor: ns-resize; }
+  .se-line.v { top: -8px; bottom: -8px; width: 15px; margin-left: -7px; cursor: ew-resize; }
+  .se-line::before { content: ""; position: absolute; background: var(--accent); box-shadow: 0 0 0 1px rgba(0,0,0,0.55); }
+  .se-line.h::before { left: 0; right: 0; top: 7px; height: 1px; }
+  .se-line.v::before { top: 0; bottom: 0; left: 7px; width: 1px; }
+  .se-line:hover::before, .se-line:focus-visible::before, .se-line.drag::before { background: var(--accent-hi); box-shadow: 0 0 0 1px rgba(0,0,0,0.6), 0 0 6px var(--accent); }
+  .se-line.h:hover::before, .se-line.h:focus-visible::before, .se-line.h.drag::before { height: 2px; }
+  .se-line.v:hover::before, .se-line.v:focus-visible::before, .se-line.v.drag::before { width: 2px; }
+  .se-line span { position: absolute; padding: 1px 5px; border-radius: 4px; background: var(--accent); color: var(--accent-ink); font: 600 10px var(--mono);
+  white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity 0.12s var(--ease); }
+  .se-line.h span { right: -4px; top: -10px; transform: translateX(100%); }
+  .se-line.v span { bottom: -4px; left: 50%; transform: translate(-50%, 100%); }
+  .se-stage:hover .se-line span, .se-line:focus-visible span, .se-line.drag span { opacity: 1; }
+  .se-side { flex: 1; min-width: 240px; display: flex; flex-direction: column; gap: 6px; }
+  .se-label { font-size: 11px; font-weight: 650; color: var(--text2); letter-spacing: 0.04em; margin-top: 4px; }
+  .se-edges { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .se-edges label { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--muted); }
+  .se-edges input { width: 100%; box-sizing: border-box; padding: 4px 6px; font-size: 12px; }
+  .se-row { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+  .se-row button { font-size: 11.5px; padding: 2px 9px; }
+  #seWidth { font-size: 12px; padding: 4px 8px; }
+  .se-previews { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; padding: 8px; border-radius: 8px; border: 1px solid var(--line);
+  background: repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 12px 12px; }
+  .se-info { padding: 8px 16px 0; font: 11.5px var(--mono); color: var(--muted); }
+  .se-status { padding: 0 16px; font-size: 12px; color: var(--error); }
+  .se-status:empty { display: none; }
+  .se-foot { display: flex; align-items: center; gap: 8px; padding: 12px 16px 14px; }
+  .se-foot button { font-size: 12.5px; }
+  #sliceEditor .cp-head { display: flex; align-items: center; gap: 10px; padding: 12px 12px 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel2); }
+  #sliceEditor .cp-head .cp-name { font-weight: 650; font-size: 15px; }
+  #sliceEditor .cp-head .cp-tag { font: 12px var(--mono); color: var(--accent-hi); }
+  #sliceEditor .cp-head button { padding: 3px 10px; font-size: 12px; }
+  #sliceEditor .cp-desc { padding: 10px 16px 0; color: var(--text2); font-size: 12.5px; line-height: 1.6; }
+  #sliceEditor .spacer { flex: 1; }
+  .se-extra:empty { display: none; }
+  @keyframes se-fade { from { opacity: 0; } }
+  @keyframes se-pop { from { opacity: 0; transform: scale(0.97); } }
+`;
+
 function createDom(): HTMLDivElement {
+  const style = document.createElement('style');
+  style.textContent = CSS;
+  document.head.appendChild(style);
   const el = document.createElement('div');
   el.id = 'sliceEditor';
   el.setAttribute('role', 'dialog');
@@ -304,7 +388,8 @@ function createDom(): HTMLDivElement {
       <div class="se-info"></div>
       <div class="se-status"></div>
       <div class="se-foot">
-        <button class="se-clear" title="移除 bgSlice、bgSliceWidth（整張圖片依 bgFit 顯示）">清除九宮格</button>
+        <button class="se-clear">清除九宮格</button>
+        <span class="se-extra"></span>
         <span class="spacer"></span>
         <button class="se-cancel">取消</button>
         <button class="se-apply primary">套用</button>

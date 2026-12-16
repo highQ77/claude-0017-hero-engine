@@ -1646,3 +1646,36 @@ window.addEventListener('keydown', (e) => {
 });
 console.log('按鍵會轉給外層的遊戲');
 ```
+
+## loadSprite
+載入一張圖給自己畫（`UICanvas`、畫布）：在圖集裡時從圖集的頁面切，否則照原本的網址載入。
+
+```ts
+const img = await loadSprite('data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="10" fill="#ffd75e"/></svg>'));
+const c = document.createElement('canvas');
+c.getContext('2d')!.drawImage(img, 10, 10);
+console.log('畫好了：', c.toDataURL().length, '字元的圖');
+```
+
+## spriteIfReady
+已經載入的圖；還沒載入時 null 並開始載入（每一幀畫的時候用，不用等）。
+
+```ts
+const url = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>');
+console.log('第一次：', spriteIfReady(url));
+await loadSprite(url);
+console.log('載入後：', !!spriteIfReady(url));
+```
+
+## spriteFrame
+影格動畫在某個時間的那一格（圖集設定檔的動畫）；載入完成前是 null。在 `UICanvas` 的 `onDraw` 裡用經過的時間畫。
+
+```ts
+registerAtlases({
+  pages: [],
+  images: {},
+  animations: { dot: { frames: ['data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>')], durations: [0.1], loop: true, mode: 'forward', fps: 10 } },
+});
+for (let i = 0; i < 3 && !spriteFrame('dot', 0); i++) await new Promise((r) => setTimeout(r, 50));
+console.log('這一格：', spriteFrame('dot', 0.05) ? '有' : '還沒載入');
+```

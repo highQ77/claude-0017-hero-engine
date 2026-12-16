@@ -159,7 +159,17 @@
   </UILayout>
 </UI>
 </script>
-<p>UI 編輯器裡有九宮格編輯器，可以直接在圖片上拖曳切割線。</p>
+<p>UI 編輯器裡有九宮格編輯器，可以直接在圖片上拖曳切割線。圖片在<a href="#/atlas-editor">圖集</a>裡時，九宮格可以存在圖集設定：所有用這張圖、沒寫 <code>bgSlice</code> 的地方都照它切（不用每個元件都寫一次）；元件寫了 <code>bgSlice</code> 或 <code>bgFit</code> 時用元件的，<code>bgSlice="none"</code> 不切。</p>
+
+<h3>影格動畫與圖集</h3>
+<p><code>UIImage</code> 寫 <code>anim="名稱"</code> 播放圖集設定檔（<code>public/atlases/*.atlas.json</code>，<a href="#/atlas-editor">圖集編輯器</a>做的）裡的影格動畫：每秒幾格、重複、方向照設定。<code>animSpeed</code> 調速度（2 是兩倍快），<code>animPlaying="false"</code> 暫停，不重複的動畫播完時呼叫 <code>onAnimEnd</code>。程式裡用 <code>play(名稱)</code>、<code>stop()</code>、<code>frame</code>（第幾格）。格子圖的一格寫 <code>src="fx/boom.png#3"</code>。</p>
+<script type="text/plain" class="example" data-lang="xml" data-run="false" data-title="轉動的金幣">
+<UILayout dir="h" gap="6" align="center">
+  <UIImage id="coin" anim="coin-spin" width="24" height="24"/>
+  <UIImage anim="door-open" onAnimEnd="doorOpened" animSpeed="1.5"/>
+</UILayout>
+</script>
+<p>發布時（<code>node hero build</code>）圖集裡的圖打包成一兩張大圖，介面照樣寫原本的網址，引擎自己去圖集找；開發時一張一張讀，改了圖馬上看到。<code>UICanvas</code> 自己畫的時候用 <code>loadSprite(網址)</code>、<code>spriteFrame(動畫, 時間)</code>，同樣會用圖集。</p>
 
 <h2>在遊戲裡使用</h2>
 <p>用 <code>UIPlugin</code> 把介面疊在 3D 畫面上：點到介面的滑鼠事件不會傳給遊戲，透明的地方照常可以點到遊戲。XML 的 <code>onClick="名稱"</code> 會呼叫用 <code>ui.setHandlers({ 名稱: 函式, … })</code> 註冊的同名函式（專案裡的 <code>ui</code> 從 <code>engine.ts</code> 引用）。<code>uiPlugin.interactive = false</code> 時介面只顯示、不攔截任何滑鼠或觸控，點擊全部穿透到遊戲（例如過場動畫、3D 場景編輯器的 UI 層）：</p>

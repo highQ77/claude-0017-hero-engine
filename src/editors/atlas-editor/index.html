@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Hero Engine 圖集編輯器</title>
+    <!-- editor-theme -->
+    <style>
+      /* 共用的色票、按鈕、輸入框、面板標題…在 shared/theme.css；這裡只放圖集編輯器自己的 */
+      header { display: flex; flex-direction: column; padding: 7px 14px; }
+      header .bar-row { flex-wrap: wrap; row-gap: 6px; }
+      header .doc-name { flex-shrink: 1; min-width: 80px; }
+      #fileSelect { min-width: 150px; }
+      main { display: grid; grid-template-columns: 270px minmax(0, 1fr) 340px; grid-template-rows: minmax(0, 1fr) 236px; min-height: 0; }
+      main > aside.left { grid-column: 1; grid-row: 1 / 3; }
+      main > #center { grid-column: 2; grid-row: 1; }
+      main > aside.right { grid-column: 3; grid-row: 1; }
+      #anims { grid-column: 2 / 4; grid-row: 2; }
+      .hint { color: var(--muted); font-size: 11px; line-height: 1.45; }
+      .mono { font-family: var(--mono); }
+      .switch { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text2); cursor: pointer; white-space: nowrap; }
+
+      /* ───────── 左：圖片 ───────── */
+      .img-tools { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+      .img-tools .row { display: flex; gap: 6px; align-items: center; }
+      .img-tools select, .img-tools input { flex: 1; min-width: 0; font-size: 12px; }
+      .img-tools button { font-size: 11.5px; padding: 2px 9px; }
+      #imageList { flex: 1; min-height: 0; overflow: auto; padding: 4px 6px; }
+      .img-row { display: grid; grid-template-columns: 34px 1fr auto; gap: 8px; align-items: center; padding: 3px 6px; border-radius: 6px; cursor: pointer;
+        border: 1px solid transparent; user-select: none; }
+      .img-row:hover { background: var(--raise); }
+      .img-row.selected { background: var(--accent-a15); border-color: var(--accent-a40); }
+      .img-row .thumb { width: 34px; height: 34px; object-fit: contain; border-radius: 4px;
+        background: repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 8px 8px; }
+      .img-row .p { min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .img-row .p small { display: block; color: var(--muted); font: 10.5px var(--mono); }
+      .img-row .tag { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--panel2); color: var(--muted); white-space: nowrap; }
+      .img-row .tag.here { background: var(--accent-a15); color: var(--accent-hi); }
+      .img-row .tag.other { color: var(--warn-text); }
+      .img-row.off .p { color: var(--muted); }
+
+      /* ───────── 中：頁面 ───────── */
+      #center { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
+      #pageTabs { flex: none; display: flex; gap: 6px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+      #pageTabs .tab-btn { font-size: 11.5px; padding: 2px 10px; border-radius: 999px; }
+      #pageTabs .tab-btn.on { background: var(--accent); color: var(--accent-ink); }
+      #pageInfo { font: 11.5px var(--mono); color: var(--muted); }
+      #stageWrap { position: relative; flex: 1; min-height: 0; overflow: auto; }
+      #stage { position: relative; margin: 16px; display: inline-block; box-shadow: 0 0 0 1px var(--line-hi); }
+      #stage.checker { background: repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 16px 16px; }
+      #stage canvas { display: block; }
+      #stage.pixel canvas { image-rendering: pixelated; }
+      #overlay { position: absolute; inset: 0; pointer-events: none; }
+      #stageWrap.drop { outline: 2px dashed var(--accent); outline-offset: -6px; }
+      #emptyStage { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 13px; text-align: center; padding: 24px; }
+      #tip { position: fixed; z-index: 80; pointer-events: none; padding: 3px 8px; border-radius: 6px; font: 11.5px var(--mono);
+        background: var(--overlay-bg); border: 1px solid var(--line); color: var(--text); white-space: nowrap; }
+      #skipped { flex: none; max-height: 76px; overflow: auto; padding: 6px 12px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--warn-text); }
+      #skipped:empty { display: none; }
+
+      /* ───────── 右：設定 ───────── */
+      #params { flex: 1; min-height: 0; overflow: auto; padding: 2px 14px 20px; }
+      .sec { border-top: 1px solid var(--line); padding: 8px 0 6px; }
+      .sec:first-child { border-top: 0; }
+      .sec-title { font-size: 12px; font-weight: 650; color: var(--text); margin: 4px 0 8px; display: flex; align-items: center; gap: 6px; }
+      .sec-title small { color: var(--muted); font-weight: 400; }
+      .row { display: grid; grid-template-columns: 86px 1fr; align-items: center; gap: 8px; margin-bottom: 6px; min-height: 24px; }
+      .row > label { color: var(--text2); font-size: 12px; white-space: nowrap; }
+      .row input[type="number"] { width: 72px; padding: 3px 5px; font: 11.5px var(--mono); }
+      .row select, .row input[type="text"] { width: 100%; }
+      .row .inline { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+      textarea.globs { width: 100%; min-height: 64px; resize: vertical; font: 11.5px var(--mono); box-sizing: border-box; }
+      .btns { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 6px; }
+      .btns button { font-size: 11.5px; padding: 3px 9px; }
+      .sel-head { display: flex; gap: 10px; align-items: flex-start; }
+      #selCanvas { flex: none; width: 128px; height: 128px; border-radius: 6px; cursor: crosshair;
+        background: repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 10px 10px; }
+      #selInfo { font-size: 11.5px; color: var(--text2); line-height: 1.6; min-width: 0; word-break: break-all; }
+      #selInfo b { color: var(--text); font: 600 12px var(--mono); }
+      .usage { font-size: 11.5px; display: flex; flex-direction: column; gap: 3px; }
+      .usage a { color: var(--accent-hi); text-decoration: none; font-family: var(--mono); }
+      .usage .k { font-size: 10.5px; padding: 0 5px; border-radius: 999px; background: var(--panel2); color: var(--muted); margin-right: 4px; }
+      .usage .k.ok { color: var(--accent-hi); }
+      .errors { margin: 8px 0; padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--error); color: var(--error-text); font-size: 11.5px; white-space: pre-wrap; }
+      .errors:empty { display: none; }
+
+      /* ───────── 下：動畫 ───────── */
+      #anims { display: grid; grid-template-columns: 190px minmax(0, 1fr) 236px; border-top: 1px solid var(--separator); background: var(--panel); min-height: 0; }
+      #animList { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
+      #animItems { flex: 1; min-height: 0; overflow: auto; padding: 4px 6px; }
+      .anim-item { padding: 4px 8px; border-radius: 6px; cursor: pointer; font: 12px var(--mono); display: flex; justify-content: space-between; gap: 6px; }
+      .anim-item:hover { background: var(--raise); }
+      .anim-item.selected { background: var(--accent-a15); color: var(--accent-hi); }
+      .anim-item small { color: var(--muted); }
+      #animList .btns { padding: 6px; margin: 0; border-top: 1px solid var(--line); }
+      #animEdit { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 8px 10px; gap: 6px; }
+      #animEdit .row { grid-template-columns: auto 1fr; margin: 0; }
+      .anim-opts { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--text2); }
+      .anim-opts input[type="number"] { width: 56px; padding: 2px 5px; font: 11.5px var(--mono); }
+      #frameStrip { flex: 1; min-height: 0; display: flex; gap: 6px; overflow-x: auto; overflow-y: hidden; align-items: flex-start; padding: 4px 2px; }
+      .chip { flex: none; display: flex; flex-direction: column; gap: 3px; align-items: center; padding: 4px; border-radius: 6px; border: 1px solid var(--line);
+        background: var(--bg); cursor: grab; width: 76px; }
+      .chip.selected { border-color: var(--accent); }
+      .chip.drag-over { box-shadow: -3px 0 0 var(--accent); }
+      .chip canvas { width: 64px; height: 64px; border-radius: 4px;
+        background: repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 8px 8px; }
+      .chip .cn { font: 10px var(--mono); color: var(--text2); max-width: 70px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .chip .cd { font: 10px var(--mono); color: var(--muted); }
+      .chip.playing { box-shadow: 0 0 0 2px var(--accent); }
+      #animPreview { border-left: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px; }
+      #animCanvas { width: 160px; height: 140px; border-radius: 6px;
+        background: repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 12px 12px; }
+      #animPreview .btns { justify-content: center; margin: 0; }
+      #animPreview .info { font: 11px var(--mono); color: var(--muted); }
+      #animEmpty { color: var(--muted); font-size: 12px; padding: 12px; }
+
+      /* 試打包的結果 */
+      .build-pages { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+      .build-pages figure { margin: 0; display: flex; flex-direction: column; gap: 4px; font: 11px var(--mono); color: var(--muted); }
+      .build-pages img { max-width: 260px; max-height: 200px; border-radius: 6px; box-shadow: 0 0 0 1px var(--line);
+        background: repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 10px 10px; }
+      .report { font: 12px var(--mono); white-space: pre-wrap; line-height: 1.6; }
+
+      #toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 16px); opacity: 0; z-index: 60; pointer-events: none;
+        padding: 8px 16px; border-radius: var(--radius); background: var(--raise-hi); border: 1px solid var(--line-hi); box-shadow: var(--shadow-md);
+        transition: 0.2s var(--ease); max-width: min(640px, 90vw); text-align: center; white-space: pre-wrap; }
+      #toast.show { opacity: 1; transform: translate(-50%, 0); }
+      #toast.error { border-color: var(--error); color: var(--error-text); }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="bar-row">
+        <div class="brand"><span class="logo">AT</span><h1>圖集編輯器</h1></div>
+        <nav class="editor-nav" aria-label="工具"></nav>
+        <div class="divider"></div>
+        <select id="fileSelect" title="開啟專案 public/atlases 裡的圖集設定檔（.atlas.json）"></select>
+        <button id="newBtn" title="新增圖集">新增</button>
+        <button id="dupBtn" title="複製成新的圖集">複製</button>
+        <button id="renameBtn" title="改名（遊戲寫的是原圖的網址，改名不影響遊戲）">改名</button>
+        <button id="deleteBtn" class="danger" title="刪除這份圖集設定（圖片不會刪）">刪除</button>
+        <span id="docName" class="doc-name"></span>
+        <span class="spacer"></span>
+        <button id="exportBtn" class="ghost" title="打包並下載 TexturePacker／Phaser／PixiJS 用的 JSON＋PNG">匯出…</button>
+        <button id="buildBtn" title="用 node hero build 一樣的打包產生頁面，看結果與報告（不寫進專案）">試打包</button>
+        <button id="simulateBtn" title="開遊戲並模擬打包後（?atlas=1：開發伺服器先打包，圖片從圖集的頁面切）；要先存檔">在遊戲裡模擬</button>
+        <button id="saveBtn" class="primary" title="儲存到 public/atlases/名稱.atlas.json（⌘/Ctrl+S）">儲存</button>
+      </div>
+      <div class="bar-row">
+        <button id="undoBtn" title="復原（⌘/Ctrl+Z）">↶ 復原</button>
+        <button id="redoBtn" title="重做（⌘/Ctrl+Shift+Z）">↷ 重做</button>
+        <div class="divider"></div>
+        <select id="zoomSelect" title="頁面的縮放">
+          <option value="fit">縮放到畫面</option>
+          <option value="0.5">50%</option>
+          <option value="1">100%（實際大小）</option>
+          <option value="2">200%</option>
+          <option value="4">400%</option>
+        </select>
+        <label class="switch" title="透明的地方顯示棋盤格"><input type="checkbox" id="checkerBox" checked /> 棋盤格</label>
+        <label class="switch" title="顯示每張圖去掉透明邊前的範圍（虛線）"><input type="checkbox" id="trimBox" /> 原尺寸外框</label>
+        <label class="switch" title="顯示每塊的外框"><input type="checkbox" id="outlineBox" checked /> 外框</label>
+        <span class="spacer"></span>
+        <span class="bar-label" id="stats"></span>
+      </div>
+    </header>
+
+    <main>
+      <aside class="left">
+        <div class="panel-head"><span class="title">專案的圖片</span><span class="spacer"></span><button id="refreshBtn" title="重新讀取圖片清單">↻</button></div>
+        <div class="img-tools">
+          <div class="row">
+            <select id="filterSelect">
+              <option value="all">全部的圖片</option>
+              <option value="here">這個圖集的</option>
+              <option value="free">還沒加入任何圖集</option>
+              <option value="ui">介面檔用到的</option>
+              <option value="particles">特效檔用到的</option>
+            </select>
+          </div>
+          <div class="row"><input id="searchInput" type="search" placeholder="搜尋檔名" /></div>
+          <div class="row">
+            <button id="addSelBtn" title="把選取的圖加入這個圖集（⌘／Ctrl＋點一下可以多選；也可以拖到中間）">加入圖集</button>
+            <button id="removeSelBtn" title="從這個圖集移除選取的圖">移除</button>
+            <button id="addUiBtn" title="把介面檔用到、還沒在任何圖集裡的 PNG 全部加入">加入介面用的 PNG</button>
+          </div>
+        </div>
+        <div id="imageList"></div>
+      </aside>
+
+      <section id="center">
+        <div id="pageTabs"><span id="pageInfo"></span></div>
+        <div id="stageWrap">
+          <div id="stage" class="checker"><canvas id="pageCanvas"></canvas><canvas id="overlay"></canvas></div>
+          <div id="emptyStage" hidden></div>
+        </div>
+        <div id="skipped"></div>
+      </section>
+
+      <aside class="right">
+        <div class="panel-head"><span class="title">設定</span></div>
+        <div id="params">
+          <div class="sec">
+            <div class="sec-title">圖集</div>
+            <div class="row"><label for="titleInput">名稱</label><input type="text" id="titleInput" placeholder="給人看的名稱" /></div>
+            <div class="row"><label>圖片</label><span class="hint">相對 public 的路徑，一行一個，可以用 * 與 **</span></div>
+            <textarea class="globs" id="imagesInput" spellcheck="false"></textarea>
+            <div class="row"><label>排除</label><span class="hint">不打包的圖（同樣可以用萬用字元）</span></div>
+            <textarea class="globs" id="excludeInput" spellcheck="false" style="min-height: 36px"></textarea>
+            <div class="errors" id="fileErrors"></div>
+          </div>
+          <div class="sec">
+            <div class="sec-title">打包 <small>node hero build 時才打包</small></div>
+            <div class="row"><label for="maxSize">頁面最大</label>
+              <select id="maxSize"><option>512</option><option>1024</option><option>2048</option><option>4096</option></select></div>
+            <div class="row"><label for="padding">間距</label><div class="inline"><input type="number" id="padding" min="0" max="64" step="1" /> 像素</div></div>
+            <div class="row"><label for="extrude">邊緣延伸</label><div class="inline"><input type="number" id="extrude" min="0" max="16" step="1" /> 像素 <span class="hint">縮放時不滲色</span></div></div>
+            <div class="row"><label for="scale">縮放</label>
+              <select id="scale"><option value="1">原尺寸</option><option value="0.75">75%</option><option value="0.5">50%</option></select></div>
+            <div class="row"><label>選項</label><div class="inline">
+              <label class="switch"><input type="checkbox" id="trim" /> 去掉透明邊</label>
+              <label class="switch"><input type="checkbox" id="pot" /> 2 的次方</label></div></div>
+            <div class="row"><label>原圖</label><label class="switch" title="打包後 dist 裡保留所有原圖（預設：確定都會查圖集的才刪）"><input type="checkbox" id="keepOriginals" /> 打包後保留原圖</label></div>
+          </div>
+          <div class="sec" id="selSec">
+            <div class="sec-title">選取的圖</div>
+            <div id="selEmpty" class="hint">點左邊的圖片或中間的一塊</div>
+            <div id="selBody" hidden>
+              <div class="sel-head"><canvas id="selCanvas" width="256" height="256" title="點一下設定中心點"></canvas><div id="selInfo"></div></div>
+              <div class="btns">
+                <button id="sliceBtn" title="九宮格：介面沒寫 bgSlice 時用這個（所有用這張圖的地方）">⊞ 九宮格…</button>
+                <button id="pivotClearBtn" title="清除中心點">清除中心點</button>
+                <button id="toggleInBtn"></button>
+              </div>
+              <div class="row"><label>格子圖</label><label class="switch"><input type="checkbox" id="sheetBox" /> 排好格子的圖（切成影格）</label></div>
+              <div id="sheetRows" hidden>
+                <div class="row"><label>欄 × 列</label><div class="inline"><input type="number" id="sheetCols" min="1" max="256" /> × <input type="number" id="sheetRows2" min="1" max="256" /></div></div>
+                <div class="row"><label>格數</label><div class="inline"><input type="number" id="sheetCount" min="1" /> <span class="hint">最後一列沒排滿時</span></div></div>
+                <div class="row"><label>邊距／間距</label><div class="inline"><input type="number" id="sheetMargin" min="0" /> <input type="number" id="sheetSpacing" min="0" /></div></div>
+                <div class="btns"><button id="detectBtn" title="用透明的間隔找出格子">自動偵測</button><button id="sheetAnimBtn" title="用這張格子圖的所有影格建立動畫">建立動畫</button></div>
+              </div>
+              <div class="sec-title" style="margin-top: 10px">用在哪裡</div>
+              <div class="usage" id="usageList"></div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <section id="anims">
+        <div id="animList">
+          <div class="panel-head"><span class="title">影格動畫</span></div>
+          <div id="animItems"></div>
+          <div class="btns">
+            <button id="animNewBtn" title="新增空的動畫">新增</button>
+            <button id="animFolderBtn" title="用一個資料夾裡的圖片（依檔名的數字排序）建立動畫">從資料夾</button>
+            <button id="animRenameBtn">改名</button>
+            <button id="animDeleteBtn" class="danger">刪除</button>
+          </div>
+        </div>
+        <div id="animEdit">
+          <div id="animEmpty">選一個動畫，或用「新增」「從資料夾」建立。UI 寫 <code>&lt;UIImage anim="名稱"/&gt;</code>，粒子在特效檔寫 <code>"frames": { "anim": "名稱" }</code>。</div>
+          <div id="animBody" hidden>
+            <div class="anim-opts">
+              <label>每秒 <input type="number" id="animFps" min="1" max="240" step="1" /> 格</label>
+              <label class="switch"><input type="checkbox" id="animLoop" /> 重複播放</label>
+              <select id="animMode"><option value="forward">往前</option><option value="reverse">倒著</option><option value="pingpong">來回</option></select>
+              <button id="addFramesBtn" title="把左邊選取的圖加到最後">＋ 加入選取的圖</button>
+              <button id="frameDurBtn" title="選取的那一格停幾秒（空白是 1 ÷ fps）">這格停幾秒…</button>
+              <button id="frameDelBtn" title="刪除選取的那一格（Delete）">刪除這格</button>
+              <span class="hint" id="animCount"></span>
+            </div>
+            <div id="frameStrip"></div>
+          </div>
+        </div>
+        <div id="animPreview">
+          <canvas id="animCanvas" width="320" height="280"></canvas>
+          <div class="btns">
+            <button id="playBtn" title="播放／暫停（空白鍵）">⏸</button>
+            <button id="prevBtn" title="上一格（,）">◀</button>
+            <button id="nextBtn" title="下一格（.）">▶</button>
+            <label class="switch" title="前後一格半透明疊著"><input type="checkbox" id="onionBox" /> 洋蔥皮</label>
+          </div>
+          <div class="info" id="animInfo"></div>
+        </div>
+      </section>
+    </main>
+    <div id="tip" hidden></div>
+    <div id="toast"></div>
+
+    <script type="module" src="./editor.ts"></script>
+  </body>
+</html>

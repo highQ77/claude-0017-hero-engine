@@ -1,0 +1,101 @@
+<!-- group: 核心 -->
+<h1>圖集編輯器</h1>
+<p class="lead">圖集編輯器是開發時使用的網頁工具，決定哪些小圖（介面的圖示、框、按鈕，粒子的貼圖）在<b>發布時</b>打包成一張大圖（圖集），並設定每張圖的<b>九宮格</b>、<b>中心點</b>、<b>格子圖</b>（一張圖排好很多格）與<b>影格動畫</b>（轉動的金幣、序列圖的爆炸）。設定存成 <code>public/atlases/名稱.atlas.json</code>。開發時圖片照樣一張一張讀（改了圖馬上看到），<code>node hero build</code> 才打包；遊戲裡寫的還是原本的網址，引擎自己去圖集找。它只在 <code>node hero dev</code> 時提供。</p>
+
+<h2>為什麼要打包</h2>
+<ul>
+  <li>下載的檔案變少：幾十張圖示變成一兩張圖，手機網路上差很多（每個檔案都有往返的延遲）。</li>
+  <li>去掉每張圖四周的透明邊，總大小通常比較小；PNG 顏色少於 256 色時自動存成調色盤格式。</li>
+  <li>影格動畫、格子圖有了名稱與設定（每秒幾格、重複、來回），介面寫 <code>anim="coin-spin"</code>、粒子寫 <code>"frames": { "anim": "explosion" }</code> 就好。</li>
+</ul>
+
+<h2>開啟</h2>
+<p>執行 <code>node hero dev</code> 後打開 <code>/atlas-editor.html</code>，或在任何一個編輯器頁首按「工具」，選「圖集」。<code>?file=ui</code> 打開 <code>public/atlases/ui.atlas.json</code>。</p>
+
+<h2>畫面配置</h2>
+<ul>
+  <li><b>工具列</b>：圖集（開啟、新增、複製、改名、刪除）、匯出、試打包、在遊戲裡模擬、儲存（⌘/Ctrl+S）；第二排是復原／重做、頁面的縮放、棋盤格、原尺寸外框（去掉透明邊前的範圍）、外框，右邊是打包後的張數、頁數與大約的大小。</li>
+  <li><b>左邊</b>：專案 <code>public</code> 裡所有的圖片（縮圖、尺寸、大小、在哪個圖集）。篩選：這個圖集的、還沒加入任何圖集的、介面檔用到的、特效檔用到的。選取（⌘／Ctrl＋點一下多選）後按「加入圖集」，或拖到中間；雙擊也可以加入。「加入介面用的 PNG」：把介面檔用到、還沒在任何圖集裡的 PNG 全部加入。</li>
+  <li><b>中間</b>：打包的預覽（和 <code>node hero build</code> 同一套排列），一頁一個分頁。滑鼠移到一塊上顯示名稱與尺寸，點一下選取那張圖。下面列出略過的圖與原因（SVG、太大、已經在別的圖集）。</li>
+  <li><b>右邊</b>：圖集的設定與選取的那張圖。</li>
+  <li><b>下面</b>：影格動畫。</li>
+</ul>
+
+<h2>圖集的設定</h2>
+<ul>
+  <li><b>圖片</b>：相對 <code>public</code> 的路徑，一行一個，可以用萬用字元：<code>ui/icons/*.png</code>（這個資料夾）、<code>ui/**/*.png</code>（包含子資料夾）。<b>排除</b>：不打包的圖，同樣的寫法。同一張圖只會在一個圖集裡（先列出它的那一個）。</li>
+  <li><b>打包</b>：頁面最大邊長（預設 2048，放不下時分成好幾頁）、圖與圖的間距、邊緣延伸（把邊緣的像素往外複製，縮放時不會滲到隔壁的顏色）、縮放（75%、50%：高解析度的圖給小畫面用）、去掉透明邊、頁面尺寸是 2 的次方。</li>
+  <li><b>打包後保留原圖</b>：預設只有確定所有用到它的地方都會查圖集時，才從 <code>dist</code> 拿掉原圖（見下面）；勾選時全部保留。</li>
+</ul>
+
+<h2>選取的圖</h2>
+<ul>
+  <li><b>九宮格</b>：拖曳線條切出四角與邊（和<a href="#/ui-editor">介面編輯器</a>同一個編輯器）。存在圖集設定裡：介面上所有用這張圖、沒寫 <code>bgSlice</code> 的地方都套用；元件寫了 <code>bgSlice</code> 或 <code>bgFit</code> 時用元件的，<code>bgSlice="none"</code> 不切。介面編輯器的九宮格編輯器在圖片屬於某個圖集時，多一個「存到圖集設定」按鈕。</li>
+  <li><b>中心點</b>：在縮圖上點一下（0～1，左上角是 0, 0）；匯出 TexturePacker 格式時一起寫出去，自己畫的時候用 <code>atlasSprite(網址).pivot</code> 讀。</li>
+  <li><b>格子圖</b>：一張排好格子的圖（序列圖）。勾選後自動偵測幾欄幾列（看透明的間隔；沒有間隔時猜正方形的格子），不對時改欄、列、格數、邊距、間距。打包時每一格是獨立的一塊（各自去掉透明邊）。介面寫 <code>src="fx/boom.png#3"</code> 是第 3 格；「建立動畫」用所有的格子建立一個動畫。</li>
+  <li><b>用在哪裡</b>：掃描介面檔、特效檔、程式裡寫到這張圖的地方，點一下在介面編輯器或粒子編輯器打開。</li>
+</ul>
+
+<h2>影格動畫</h2>
+<ul>
+  <li>「新增」：用左邊選取的圖建立；「從資料夾」：寫一個萬用字元（<code>ui/coin/*.png</code>），依檔名裡的數字排序（<code>coin-2</code> 在 <code>coin-10</code> 前面）。</li>
+  <li>每秒幾格、重複播放、方向（往前、倒著、來回）。影格可以拖曳排順序、刪除；「這格停幾秒」讓某一格停久一點（落地、眨眼）。</li>
+  <li>右邊是預覽：播放／暫停（空白鍵）、上一格（,）、下一格（.）、洋蔥皮（前後一格半透明疊著）。</li>
+  <li>名稱只能用英數字、<code>-</code>、<code>_</code>、<code>.</code>；改名後介面的 <code>anim</code>、特效檔的 <code>frames.anim</code> 要自己改。</li>
+</ul>
+<script type="text/plain" class="example" data-lang="xml" data-run="false" data-title="介面：轉動的金幣">
+<UILayout dir="h" gap="6" align="center">
+  <UIImage id="coin" anim="coin-spin" width="24" height="24"/>
+  <UILabel id="coins">120</UILabel>
+</UILayout>
+</script>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="程式：播放、暫停、換速度">
+const coin = ui.require<UIImage>('coin');
+coin.set('animSpeed', 3);      // 轉快一點
+coin.stop();                   // 停在目前這一格（animPlaying="false"）
+coin.play('coin-flash');       // 換成另一個動畫，從頭播
+coin.frame = 0;                // 跳到第 0 格
+</script>
+
+<h2>試打包、模擬、匯出</h2>
+<ul>
+  <li><b>試打包</b>：用 <code>node hero build</code> 一樣的打包產生頁面，顯示每一頁的尺寸、使用率、大小與略過的圖（不寫進專案；結果快取在 <code>node_modules/.cache/hero-atlas</code>，發布時沒改過的圖集不用重新打包）。</li>
+  <li><b>在遊戲裡模擬</b>：打開遊戲加上 <code>?atlas=1</code>：開發伺服器先打包，圖片從圖集的頁面切，和發布後一樣（檢查九宮格、去掉的透明邊、影格對不對）。</li>
+  <li><b>匯出</b>：TexturePacker 的 JSON（hash 格式）＋頁面的 PNG，給 Phaser、PixiJS 或其他工具用。</li>
+</ul>
+
+<h2>發布時（node hero build）</h2>
+<ul>
+  <li>每份圖集打包成 <code>assets/atlas-名稱-頁-雜湊.png</code>，對照表放進程式；遊戲一開始就知道每張圖在哪裡。</li>
+  <li><b>原圖要不要從 dist 拿掉</b>：用到它的地方全部是介面檔（<code>public/ui</code> 的 XML）或特效檔（<code>.particle.json</code>），而且程式裡沒有動態組出可能是它的路徑（<code>`icons/${name}.png`</code>）時才拿掉；動畫的影格只靠動畫播放時也拿掉。程式也用到（例如交給 3D 材質）、找不到用到它的地方、格子圖的整張原圖：保留。報告印在終端機，<a href="#/build">建置設定</a>頁打包完成後也看得到。</li>
+  <li>只打包 PNG（SVG 是向量圖，放大不會模糊，照原樣）；JPG、WebP 也照原樣。</li>
+  <li><code>.atlas.json</code> 不放進 <code>dist</code>。</li>
+</ul>
+
+<h2>設定檔</h2>
+<script type="text/plain" class="example" data-lang="json" data-run="false" data-title="public/atlases/ui.atlas.json">
+{
+  "format": "hero-atlas",
+  "version": 1,
+  "name": "介面",
+  "images": ["ui/icons/*.png", "ui/coin-spin/*.png", "ui/panel.png"],
+  "exclude": ["ui/icons/big-*.png"],
+  "pack": { "maxSize": 1024, "padding": 2 },
+  "sprites": {
+    "ui/panel.png": { "slice": "12", "sliceWidth": "8" }
+  },
+  "sheets": {
+    "ui/fx/sparkle.png": { "cols": 4, "rows": 2, "count": 7 }
+  },
+  "animations": {
+    "coin-spin": { "frames": ["ui/coin-spin/*.png"], "fps": 14 },
+    "sparkle": { "frames": ["ui/fx/sparkle.png"], "fps": 20, "loop": false },
+    "blink": { "frames": [{ "image": "ui/eye-open.png", "duration": 2 }, "ui/eye-closed.png"], "fps": 10 }
+  }
+}
+</script>
+<ul>
+  <li>影格可以寫圖片、萬用字元、整張格子圖（所有的格子）、<code>fx/boom.png#2-5</code>（第 2 到第 5 格），或 <code>{ "image", "duration" }</code>。</li>
+  <li>程式裡讀寫：<code>parseAtlasFile</code>、<code>stringifyAtlasFile</code>、<code>checkAtlasFile</code>；執行時查：<code>atlasRegion</code>、<code>atlasSprite</code>、<code>atlasSheet</code>、<code>atlasAnimation</code>、<code>loadAtlasImage</code>（<code>@engine/core</code>）；自己畫（<code>UICanvas</code>）：<code>loadSprite</code>、<code>spriteFrame</code>（<code>@engine/ui2d</code>）。</li>
+  <li>粒子：特效檔的發射器寫 <code>"frames": { "anim": "explosion" }</code>（圖集的動畫）或 <code>"frames": { "cols": 8, "rows": 4 }</code>（<code>texture</code> 是格子圖），見<a href="#/effects-audio">特效與音效</a>。</li>
+</ul>

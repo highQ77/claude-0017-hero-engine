@@ -581,7 +581,7 @@ async function main() {
     const saved = await evaluate(
       "localStorage.getItem('hero-terrain-editor') ?? Object.keys(localStorage).map(k=>localStorage.getItem(k)).find(v=>v&&v.includes('collapsed'))",
     );
-    if (!saved || !saved.includes('collapsed')) throw new Error('收合的狀態沒有存起來');
+    if (!saved?.includes('collapsed')) throw new Error('收合的狀態沒有存起來');
     // 全部展開回來（後面的步驟要用）
     await evaluate(
       "(()=>{for(const s of document.querySelectorAll('.side > .sec.collapsed'))s.querySelector('.panel-title').click();return true})()",

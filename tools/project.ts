@@ -28,6 +28,8 @@ import { handleImport } from './project-import';
 import { handleExport } from './project-export';
 import { buildSettingsPlugin } from './build-settings-plugin';
 import { packedFilesPlugin } from './packed-files-plugin';
+import { atlasBuildPlugin } from './atlas-build-plugin';
+import { atlasFilesPlugin } from './atlas-files-plugin';
 import { particleFilesPlugin } from './particle-files-plugin';
 import { postfxFilesPlugin } from './postfx-files-plugin';
 import { btFilesPlugin } from './bt-files-plugin';
@@ -52,6 +54,7 @@ const EDITORS = [
   'anim-editor',
   'terrain-editor',
   'postfx-editor',
+  'atlas-editor',
   'obone-viewer',
   'build-editor',
   'portal',
@@ -96,6 +99,8 @@ export function defineProject(projectDir: string): UserConfig {
       animsmFilesPlugin(),
       terrainFilesPlugin(),
       buildSettingsPlugin(root),
+      atlasFilesPlugin(),
+      atlasBuildPlugin(),
       packedFilesPlugin(),
       skipBundledDracoPlugin(),
       rawOpenCvPlugin(),

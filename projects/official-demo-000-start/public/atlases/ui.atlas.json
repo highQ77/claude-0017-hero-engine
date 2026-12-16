@@ -1,0 +1,6 @@
+{
+  "format": "hero-atlas",
+  "version": 1,
+  "name": "介面",
+  "images": ["ui/*.png"]
+}

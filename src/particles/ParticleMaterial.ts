@@ -7,14 +7,70 @@ import {
   cameraProjectionMatrix,
   cos,
   type float,
+  int,
   length,
   materialReference,
   modelViewMatrix,
   positionGeometry,
+  select,
   sin,
+  uv,
   vec2,
   vec4,
 } from 'three/tsl';
+import { MAX_PARTICLE_FRAMES, type ParticleFrame } from './components';
+
+type FloatNode = ReturnType<typeof float>;
+type Vec4Node = ReturnType<typeof vec4>;
+
+/** 影格表：每格兩個 vec4（貼圖的 uv 範圍、圖在面片上的範圍），固定長度（所有材質共用同一份著色器） */
+export function createFrameTable(): THREE.Vector4[] {
+  const table: THREE.Vector4[] = [];
+  for (let i = 0; i < MAX_PARTICLE_FRAMES * 2; i++) table.push(new THREE.Vector4(0, 0, 1, 1));
+  return table;
+}
+
+/**
+ * 把影格寫進影格表；回傳格數（null 是整張貼圖一格）
+ * @param table createFrameTable 建立的表
+ * @param frames 發射器的 frames
+ */
+export function writeFrameTable(table: THREE.Vector4[], frames: readonly ParticleFrame[] | null): number {
+  const n = frames?.length ? Math.min(frames.length, MAX_PARTICLE_FRAMES) : 0;
+  if (!n) {
+    table[0].set(0, 0, 1, 1);
+    table[1].set(0, 0, 1, 1);
+    return 1;
+  }
+  for (let i = 0; i < n; i++) {
+    const f = frames![i];
+    table[i * 2].set(f.uv[0], f.uv[1], f.uv[2], f.uv[3]);
+    const q = f.quad ?? [0, 0, 1, 1];
+    table[i * 2 + 1].set(q[0], q[1], q[2], q[3]);
+  }
+  return n;
+}
+
+/**
+ * 從影格表取第 index 格的顏色：面片的 uv 換成那一格在貼圖上的位置；圖不是滿版（去掉了透明邊）時，面片上圖以外的地方是透明的
+ * @param map 貼圖（材質參照）
+ * @param index 第幾格（float）
+ */
+export function frameSample(map: Vec4Node, index: FloatNode): Vec4Node {
+  const frames = materialReference('particleFrames', 'vec4') as unknown as { element(i: unknown): Vec4Node };
+  const i = int(index).mul(2);
+  const rect = frames.element(i);
+  const quad = frames.element(i.add(1));
+  const local = uv().sub(quad.xy).div(quad.zw);
+  const inside = local.x
+    .greaterThanEqual(0)
+    .and(local.x.lessThanEqual(1))
+    .and(local.y.greaterThanEqual(0))
+    .and(local.y.lessThanEqual(1));
+  const texUv = rect.xy.add(local.clamp(0, 1).mul(rect.zw));
+  const sampled = (map as unknown as { context(c: object): Vec4Node }).context({ getUV: () => texUv });
+  return select(inside, sampled, vec4(0)) as unknown as Vec4Node;
+}
 
 let defaultTexture: THREE.DataTexture | null = null;
 
@@ -47,6 +103,8 @@ export function defaultParticleTexture(): THREE.DataTexture {
  */
 export type ParticleMaterial = THREE.Material & {
   uniforms: { map: { value: THREE.Texture }; stretch: { value: number } };
+  /** 影格表（writeFrameTable 寫入；每顆粒子的格由 frame 屬性決定） */
+  particleFrames: THREE.Vector4[];
 };
 
 /** 建立粒子材質 */
@@ -96,7 +154,7 @@ function particleNodes() {
     });
     return cameraProjectionMatrix.mul(vec4(mv.xy.add(corner), mv.z, mv.w));
   })();
-  const color = map.mul(attribute('color', 'vec4'));
+  const color = frameSample(map, attribute('frame', 'float') as unknown as FloatNode).mul(attribute('color', 'vec4'));
   sharedNodes = { vertex, color };
   return sharedNodes;
 }
@@ -107,9 +165,14 @@ function createParticleNodeMaterial(): ParticleMaterial {
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-  }) as MeshBasicNodeMaterial & { particleMap: THREE.Texture; particleStretch: number };
+  }) as MeshBasicNodeMaterial & {
+    particleMap: THREE.Texture;
+    particleStretch: number;
+    particleFrames: THREE.Vector4[];
+  };
   material.particleMap = defaultParticleTexture();
   material.particleStretch = 0;
+  material.particleFrames = createFrameTable();
   const nodes = particleNodes();
   material.vertexNode = nodes.vertex as never;
   material.colorNode = nodes.color as never;
@@ -158,6 +221,8 @@ export function createParticleGeometry(max: number) {
     velocity: attr(3),
     color: attr(4),
     sizeRotation: attr(2),
+    /** 這顆粒子用第幾格（影格） */
+    frame: attr(1),
   };
   for (const [name, a] of Object.entries(attributes)) geometry.setAttribute(name, a);
   geometry.instanceCount = 0;

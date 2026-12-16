@@ -1,4 +1,5 @@
-import type { OverlayPainter, Rect } from './elements';
+import type { Attrs, OverlayPainter, Rect } from './elements';
+import { atlasSprite } from '../core/atlas';
 import {
   UIButton,
   UICheckBox,
@@ -536,11 +537,12 @@ export class UIPainter {
     h: number,
     radius: number,
   ): void {
-    let img = this.images(el.ctx.resolveUrl(src, el));
+    const url = el.ctx.resolveUrl(src, el);
+    let img = this.images(url);
     if (!img || w <= 0 || h <= 0) return;
     const size = imageSize(img);
     if (!size.width || !size.height) return;
-    const a = el.attrs;
+    const a = backgroundSlice(el.attrs, url);
     const k = deviceScale(ctx);
     ctx.save();
     roundRectPath(ctx, x, y, w, h, radius);
@@ -1056,6 +1058,22 @@ function createTilePattern(
 function deviceScale(ctx: Context2D): number {
   const t = typeof ctx.getTransform === 'function' ? ctx.getTransform() : null;
   return t ? Math.hypot(t.a, t.b) || 1 : 1;
+}
+
+/**
+ * 九宮格的預設值：元件沒寫 bgSlice（也沒寫 bgFit）時，用圖集設定檔裡這張圖的九宮格（src/core/atlas.ts）；
+ * bgSlice="none" 不切
+ */
+function backgroundSlice(attrs: Attrs, url: string): Attrs {
+  if (attrs.bgSlice === 'none') {
+    const { bgSlice: _none, ...rest } = attrs;
+    return rest;
+  }
+  if (attrs.bgSlice || attrs.bgFit) return attrs;
+  const sprite = atlasSprite(url);
+  if (!sprite?.slice) return attrs;
+  const width = attrs.bgSliceWidth ?? sprite.sliceWidth;
+  return { ...attrs, bgSlice: sprite.slice, ...(width ? { bgSliceWidth: width } : {}) };
 }
 
 /** 九宮格四角放大的倍率（畫面寬度 ÷ 切割寬度，取最大） */

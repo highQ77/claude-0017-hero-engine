@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { formatEdges, parseEdges } from '../src/editors/ui-editor/sliceEditor';
+import { formatEdges, parseEdges } from '../src/editors/shared/sliceEditor';
 
 describe('九宮格編輯器：bgSlice 的讀寫', () => {
   test('讀取：和引擎相同的簡寫規則（上 右 下 左）', () => {

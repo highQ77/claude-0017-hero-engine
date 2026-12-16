@@ -1,0 +1,12 @@
+{
+  "format": "hero-atlas",
+  "version": 1,
+  "name": "特效的序列圖",
+  "images": ["textures/fx/*.png"],
+  "sheets": {
+    "textures/fx/explosion.png": { "cols": 8, "rows": 4 }
+  },
+  "animations": {
+    "explosion": { "frames": ["textures/fx/explosion.png"], "fps": 30, "loop": false }
+  }
+}

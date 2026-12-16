@@ -13,6 +13,8 @@
  *   }
  * burst：產生時一次噴出幾顆（爆炸、撞擊；省略是 0）。
  * texture：貼圖，'builtin:star' 這類內建貼圖，或 public/ 裡圖片的路徑（'textures/particles/smoke.png'）；省略是柔和圓點（textures.ts）。
+ * frames：影格（序列圖的爆炸、火焰）：{ "anim": "圖集的動畫名稱" }，或 { "cols": 8, "rows": 4, "count": 30 }（texture 是排好格子的圖）；
+ *   怎麼換格寫在 emitter 的 frameMode（life／fps／random）、frameFps、frameRandomStart。
  * emitter 的寫法見 sceneCodecs.ts 的 particleEmitterCodec（角度用度、顏色 '#rrggbb'、向量 [x, y, z]、省略的欄位用預設值）。
  *
  * 遊戲裡：
@@ -23,7 +25,7 @@ import type { Entity, World } from '../ecs';
 import { HierarchyKey, Transform } from '../scene';
 import { ParticleEmitter, type ParticleEmitterData } from './components';
 import { particleEmitterCodec } from './sceneCodecs';
-import { loadParticleTexture, particleTextureIfReady } from './textures';
+import { type ParticleFramesSpec, loadParticleFrames, particleFramesIfReady } from './textures';
 
 /** 特效檔的 format 欄位 */
 export const PARTICLE_EFFECT_FORMAT = 'hero-particles';
@@ -42,6 +44,8 @@ export interface ParticleEffectEmitter {
   burst?: number;
   /** 貼圖：'builtin:star' 這類內建貼圖，或圖片的路徑（相對網站根目錄，例如 'textures/particles/smoke.png'）；省略是柔和圓點 */
   texture?: string;
+  /** 影格：圖集的動畫（{ anim }），或 texture 是排好格子的圖（{ cols, rows, count }） */
+  frames?: ParticleFramesSpec;
   /** ParticleEmitter 的設定（場景檔的寫法） */
   emitter: Record<string, unknown>;
 }
@@ -111,6 +115,25 @@ export function parseParticleEffect(input: unknown, warn: (message: string) => v
       throw new Error(`${where}（${name}）的 burst 要是 0 以上的整數`);
     if (raw.texture !== undefined && (typeof raw.texture !== 'string' || !raw.texture.trim()))
       throw new Error(`${where}（${name}）的 texture 要是貼圖的路徑或 'builtin:名稱'`);
+    let frames: ParticleFramesSpec | undefined;
+    if (raw.frames !== undefined) {
+      const f = raw.frames;
+      const bad = () => new Error(`${where}（${name}）的 frames 要是 { anim: '動畫名稱' } 或 { cols, rows, count }`);
+      if (!isObject(f)) throw bad();
+      if (f.anim !== undefined) {
+        if (typeof f.anim !== 'string' || !f.anim) throw bad();
+        frames = { anim: f.anim };
+      } else {
+        const int = (v: unknown, max: number) => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= max;
+        if (!int(f.cols, 64) || !int(f.rows, 64)) throw bad();
+        if (f.count !== undefined && !int(f.count, (f.cols as number) * (f.rows as number))) throw bad();
+        frames = {
+          cols: f.cols as number,
+          rows: f.rows as number,
+          ...(f.count !== undefined ? { count: f.count as number } : {}),
+        };
+      }
+    }
     const emitter = raw.emitter ?? {};
     if (!isObject(emitter)) throw new Error(`${where}（${name}）的 emitter 要是物件`);
     try {
@@ -124,6 +147,7 @@ export function parseParticleEffect(input: unknown, warn: (message: string) => v
       ...(offset?.some((n) => n !== 0) ? { offset } : {}),
       ...(burst > 0 ? { burst } : {}),
       ...(typeof raw.texture === 'string' ? { texture: raw.texture } : {}),
+      ...(frames ? { frames } : {}),
       emitter,
     };
   });
@@ -152,29 +176,29 @@ export async function loadParticleEffect(url: string): Promise<ParticleEffect> {
   } catch (error) {
     throw new Error(`粒子特效 ${url}：${(error as Error).message}`);
   }
-  const textures = new Set(effect.emitters.map((e) => e.texture).filter((t): t is string => !!t));
   await Promise.all(
-    [...textures].map((t) =>
-      loadParticleTexture(t).catch((error: Error) => console.warn(`粒子特效 ${url}：${error.message}`)),
-    ),
+    effect.emitters
+      .filter((e) => e.texture || e.frames)
+      .map((e) =>
+        loadParticleFrames(e.texture, e.frames).catch((error: Error) =>
+          console.warn(`粒子特效 ${url}：${error.message}`),
+        ),
+      ),
   );
   return effect;
 }
 
-/** 設定發射器的貼圖：已經載入的馬上套用，還沒載入的載入後再套用（這段時間是柔和圓點） */
-function applyTexture(world: World, e: Entity, ref: string): void {
-  const ready = particleTextureIfReady(ref);
-  if (ready) {
-    world.get(e, ParticleEmitter)!.texture = ready;
-    return;
-  }
-  loadParticleTexture(ref).then(
-    (tex) => {
-      const em = world.isAlive(e) ? world.get(e, ParticleEmitter) : undefined;
-      if (em) em.texture = tex;
-    },
-    (error: Error) => console.warn(error.message),
-  );
+/** 設定發射器的貼圖與影格：已經載入的馬上套用，還沒載入的載入後再套用（這段時間是柔和圓點） */
+function applyTexture(world: World, e: Entity, ref: string | undefined, frames: ParticleFramesSpec | undefined): void {
+  const ready = particleFramesIfReady(ref, frames);
+  const apply = (src: { texture: import('three').Texture; frames: ParticleEmitterData['frames'] }) => {
+    const em = world.isAlive(e) ? world.get(e, ParticleEmitter) : undefined;
+    if (!em) return;
+    em.texture = src.texture;
+    em.frames = src.frames;
+  };
+  if (ready) return apply(ready);
+  loadParticleFrames(ref, frames).then(apply, (error: Error) => console.warn(error.message));
 }
 
 /** spawnParticleEffect 的選項 */
@@ -211,7 +235,7 @@ export function spawnParticleEffect(
     if (em.enabled === false) continue;
     const data = { ...readParticleEmitter(em.emitter), burstCount: em.burst ?? 0, ...options.override };
     const child = world.spawn(Transform, ParticleEmitter.with(data));
-    if (em.texture && !options.override?.texture) applyTexture(world, child, em.texture);
+    if ((em.texture || em.frames) && !options.override?.texture) applyTexture(world, child, em.texture, em.frames);
     const o = em.offset;
     if (o) world.get(child, Transform)!.position.set(o[0], o[1], o[2]);
     hierarchy.setParent(child, root);

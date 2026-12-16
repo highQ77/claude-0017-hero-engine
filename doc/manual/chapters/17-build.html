@@ -23,6 +23,9 @@ PROJECT=my-game npx vite preview --outDir dist/my-game/web   # 在本機預覽�
 </script>
 <p>開發伺服器開著時，也可以在入口頁 <code>/portal</code> 按專案右邊的方塊圖示打包：選網頁版、macOS App、Windows App、Android App、iOS App（macOS App 與 iOS App 只有開發伺服器在 macOS 上時才有），效果和 <code>node hero build</code> 一樣（同樣先檢查再打包），但不會切換目前的專案。同一時間只能打包一個專案；打包中的專案不能刪除。選單最上面的「建置與發布設定…」打開下面的建置設定編輯器。</p>
 
+<h2>圖集</h2>
+<p>專案有 <code>public/atlases/*.atlas.json</code>（<a href="#/atlas-editor">圖集編輯器</a>做的）時，打包會把列出的 PNG 排進 <code>assets/atlas-名稱-頁-雜湊.png</code>（去掉透明邊、邊緣延伸、顏色少時存成調色盤），對照表放進程式，介面、粒子照原本的網址去圖集找。原圖只有在用到它的地方全部是介面檔或特效檔（或只用在圖集的動畫裡），而且程式裡沒有動態組出可能是它的路徑時，才從輸出拿掉；其他的保留（多佔空間但不會壞）。終端機印出每份圖集的頁數、大小與拿掉、保留的原圖，建置設定編輯器打包完成後也顯示這份報告。打包結果快取在 <code>node_modules/.cache/hero-atlas</code>，圖與設定沒改時直接拿來用。開發時在網址加 <code>?atlas=1</code> 可以模擬打包後的樣子。</p>
+
 <h2>第二次打開更快：快取</h2>
 <p>網頁版打包時會加上 <code>sw.js</code>（Service Worker）：<code>assets/</code> 裡的檔案（物理引擎、opencv.js、MediaPipe 的 WebAssembly 與模型、貼圖、程式）打包時檔名帶著內容的雜湊，內容不會變，第一次下載後存在瀏覽器的快取，之後打開遊戲直接從快取讀，不用再下載。<code>index.html</code> 和 <code>public/</code> 裡檔名不變的檔案照常從網路讀，所以更新遊戲後玩家拿得到新版（新版的 <code>assets/</code> 檔名不同，會重新下載）；快取最多留 300 個檔案，舊版的會被刪掉。只有放在 http(s) 網站上才會註冊（在本機用 <code>file://</code> 打開、macOS／Windows／Android／iOS App 不需要）。</p>
 

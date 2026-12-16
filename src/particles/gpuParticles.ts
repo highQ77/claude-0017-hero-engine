@@ -30,7 +30,7 @@ import {
   type vec3,
   vec4,
 } from 'three/tsl';
-import { defaultParticleTexture } from './ParticleMaterial';
+import { createFrameTable, defaultParticleTexture, frameSample } from './ParticleMaterial';
 
 /** vec4 的儲存緩衝區 */
 const vec4Array = (max: number) => instancedArray(max, 'vec4');
@@ -42,7 +42,7 @@ export interface GpuParticleBuffers {
   posAge: Buffer;
   /** xyz 速度、w 壽命 */
   velLife: Buffer;
-  /** x 大小、y 旋轉、z 旋轉速度 */
+  /** x 大小、y 旋轉、z 旋轉速度、w 這顆的亂數（影格用） */
   misc: Buffer;
 }
 
@@ -109,6 +109,14 @@ export type GpuParticleMaterial = MeshBasicNodeMaterial & {
   particleFadeIn: number;
   particleIntensity: number;
   particleSizeEnd: number;
+  /** 影格表（writeFrameTable 寫入）與格數 */
+  particleFrames: THREE.Vector4[];
+  particleFrameCount: number;
+  /** 0 life、1 fps、2 random */
+  particleFrameMode: number;
+  particleFrameFps: number;
+  /** 1：fps 時從隨機的一格開始 */
+  particleFrameRandomStart: number;
 };
 
 /**
@@ -126,6 +134,10 @@ function particleNodes(buffers: GpuParticleBuffers) {
   const fadeIn = ref('particleFadeIn', 'float');
   const intensity = ref('particleIntensity', 'float');
   const sizeEnd = ref('particleSizeEnd', 'float');
+  const frameCount = ref('particleFrameCount', 'float');
+  const frameMode = ref('particleFrameMode', 'float');
+  const frameFps = ref('particleFrameFps', 'float');
+  const frameRandomStart = ref('particleFrameRandomStart', 'float');
 
   const posAge = buffers.posAge.toAttribute();
   const velLife = buffers.velLife.toAttribute();
@@ -166,7 +178,16 @@ function particleNodes(buffers: GpuParticleBuffers) {
     If(fadeIn.greaterThan(0).and(t.lessThan(fadeIn)), () => {
       alpha.mulAssign(t.div(fadeIn));
     });
-    return map.mul(vec4(mix(color0, color1, t).mul(intensity), alpha));
+    // 第幾格（和 CPU 版本的 particleFrameIndex 一樣）
+    const n = frameCount.max(1);
+    const seed = misc.w;
+    const lifeIndex = t.mul(n).floor().min(n.sub(1));
+    const fpsIndex = posAge.w.mul(frameFps).add(seed.mul(n).mul(frameRandomStart)).floor().mod(n);
+    const randomIndex = seed.mul(n).floor().min(n.sub(1));
+    const index = select(frameMode.lessThan(0.5), lifeIndex, select(frameMode.lessThan(1.5), fpsIndex, randomIndex));
+    return frameSample(map, index as unknown as ReturnType<typeof float>).mul(
+      vec4(mix(color0, color1, t).mul(intensity), alpha),
+    );
   })();
   return { vertex, color };
 }
@@ -187,6 +208,11 @@ export function createGpuParticleMaterial(buffers: GpuParticleBuffers): GpuParti
   material.particleFadeIn = 0;
   material.particleIntensity = 1;
   material.particleSizeEnd = 1;
+  material.particleFrames = createFrameTable();
+  material.particleFrameCount = 1;
+  material.particleFrameMode = 0;
+  material.particleFrameFps = 12;
+  material.particleFrameRandomStart = 0;
   const nodes = particleNodes(buffers);
   material.vertexNode = nodes.vertex as never;
   material.colorNode = nodes.color as never;

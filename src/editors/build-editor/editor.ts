@@ -1057,6 +1057,29 @@ function showJob(j: BuildJob): void {
   }
   box.replaceChildren(...parts);
   updateTargets();
+  if (j.state === 'done' && j.action !== 'install') void showAtlasReport(j.name, box);
+}
+
+/** 圖集的打包報告（node hero build 時打包；見 tools/atlas-build-plugin.ts） */
+async function showAtlasReport(project: string, box: HTMLElement): Promise<void> {
+  let r: { lines: string[]; removed: string[]; kept: { path: string; reason: string }[]; time: number };
+  try {
+    r = await request(`/__atlas/report?project=${encodeURIComponent(project)}`);
+  } catch {
+    return; // 沒有圖集
+  }
+  if (!r.lines.length || job?.name !== project) return;
+  const details = h('details', 'atlas-report');
+  const sum = h('summary', '', `圖集（${r.lines.filter((l) => !l.startsWith(' ')).length} 份）`);
+  const pre = h('pre');
+  pre.textContent = [
+    ...r.lines,
+    ...(r.removed.length ? [`輸出拿掉的原圖：${r.removed.length} 個（介面、特效檔查圖集）`] : []),
+    ...r.kept.map((k) => `保留原圖：${k.path}（${k.reason}）`),
+  ].join('\n');
+  details.append(sum, pre);
+  box.querySelector('.atlas-report')?.remove();
+  box.append(details);
 }
 
 // ───────── 開始 ─────────

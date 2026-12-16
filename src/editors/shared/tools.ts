@@ -62,6 +62,18 @@ export const TOOLS: readonly ToolInfo[] = [
     colors: ['#64b0ff', '#2a62d4'],
   },
   {
+    id: 'atlas-editor',
+    href: '/atlas-editor.html',
+    target: 'hero-atlas-editor',
+    name: '圖集',
+    title: '貼圖／圖集編輯器',
+    desc: '把介面、粒子的小圖打包成圖集（發布時才打包），設定九宮格、中心點、格子圖與影格動畫（轉動的金幣、序列圖爆炸）。',
+    files: 'public/atlases/*.atlas.json',
+    category: 'scene',
+    icon: '<rect x="3" y="3" width="8" height="10" rx="1.5"/><rect x="13" y="3" width="8" height="6" rx="1.5"/><rect x="13" y="11" width="8" height="10" rx="1.5"/><rect x="3" y="15" width="8" height="6" rx="1.5"/>',
+    colors: ['#7fe0c4', '#1f8f74'],
+  },
+  {
     id: 'terrain-editor',
     href: '/terrain-editor.html',
     target: 'hero-terrain-editor',

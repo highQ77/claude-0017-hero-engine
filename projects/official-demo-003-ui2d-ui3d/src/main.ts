@@ -23,6 +23,7 @@ import type {
   UICooldown,
   UIDialogue,
   UIEvent,
+  UIImage,
   UILabel,
   UIProgressBar,
   UISlider,
@@ -127,6 +128,8 @@ const SKILLS = [
 ] as const;
 /** HUD 的數值（換頁後保留） */
 const stats = { hp: 80, mp: 60, coins: 120, newItems: 2 };
+/** 撿到金幣時讓 HUD 的金幣轉快，過一下恢復 */
+let spinTimer = 0;
 let useSkill: (i: number) => void = () => {};
 let hurtHero: () => void = () => {};
 let healHero: (amount: number) => void = () => {};
@@ -1002,6 +1005,10 @@ ui.setHandlers({
     syncHud();
     ui.toast(`獲得金幣 ×${n}`, { icon: 'coin', color: '#ffd75e' });
     audio.play('sounds/pop.wav', { volume: 0.5, pitch: 1.3 });
+    // 金幣轉快一下（animSpeed 是影格動畫的速度倍率）
+    const spin = ui.require<UIImage>('coinSpin').set('animSpeed', '4');
+    clearTimeout(spinTimer);
+    spinTimer = window.setTimeout(() => spin.set('animSpeed', null), 700);
   },
   openBag: () => ui.require<UIStackView>('pages').show('bag', true),
   skill1: () => useSkill(0),

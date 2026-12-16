@@ -135,6 +135,8 @@ export const parse = {
   richText: parseRichText,
 } as const;
 
+export { loadSprite, spriteFrame, spriteIfReady } from './sprites';
+
 /** 2D 繪圖：圖示、九宮格、圓角矩形、文字換行 */
 export const draw = {
   /** 在 2D 畫布上畫內建圖示 */
