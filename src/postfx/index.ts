@@ -7,6 +7,7 @@ export {
   type PostFxPresetFile,
   type PostFxPresetSettings,
   type PostFxPresetBase,
+  type PostFxPresetEnvironment,
   checkPostFxFile,
   parsePostFxFile,
   stringifyPostFxFile,
@@ -14,6 +15,7 @@ export {
 } from './postfxFile';
 export { PostFxVolume, type PostFxVolumeData, type PostFxVolumeShape } from './PostFxVolume';
 export { type LutData, parseCube, loadLut } from './lut';
+export type { DayCycleKey, DayCycleOptions, DayCycleState } from './dayCycle';
 
 // ───────── 小工具函式（依用途分類）─────────
 

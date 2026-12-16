@@ -56,9 +56,9 @@ export const hierarchy = scenePlugin.hierarchy;
  */
 export const render = use(new RenderPlugin({ background: 0x15181f, shadows: true }));
 /**
- * 後製特效：這個示範用環境光遮蔽（AO，設定在場景檔 public/scenes/main.xml 的 <postfx><ao/></postfx>，
- * 地形編輯器的「光線預覽」→ AO →「加到遊戲場景…」可以改）。場景開著真實光影（environment）時，
- * 色調映射、曝光照真實光影的
+ * 後製特效與光線：場景檔 public/scenes/main.xml 的 <postfx src="postfx/island-day.postfx.json"/> 是外觀預設檔，
+ * 後製（AO、調色）與光線（真實光影：天空、太陽、霧）一起；「光線」分頁用 postfx.apply 換成黃昏、夜晚，
+ * 或 postfx.startDayCycle 日夜循環。開著真實光影時色調映射、曝光照真實光影的
  */
 export const postfx = use(new PostProcessingPlugin());
 /** 資源載入：模型（Model 元件）、貼圖、音效檔 */

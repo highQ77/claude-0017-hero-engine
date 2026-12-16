@@ -78,14 +78,23 @@ export type {
 export { AdaptiveResolution } from './AdaptiveResolution';
 export {
   DEFAULT_ENVIRONMENT,
+  blendEnvironment,
+  environmentDiff,
   environmentSettings,
   getEnvironment,
   horizonColor,
+  loadPanorama,
   setEnvironment,
   sunDirection,
   sunLight,
+  transitionEnvironment,
 } from './environment';
-export type { EnvironmentSettings, EnvironmentToneMapping } from './environment';
+export type { EnvironmentSettings, EnvironmentSkyMode, EnvironmentToneMapping } from './environment';
+export type { ShadowQuality } from './shadowQuality';
+export { BakedLighting, applyBakedLighting, bakedMaterial, loadBakedTexture } from './bakedLighting';
+export type { BakedLightingData, BakedMaterialOptions } from './bakedLighting';
+export { LightProbeGrid, bakeLightProbes, loadLightProbeFile, sampleLightProbes } from './lightProbes';
+export type { LightProbeFile, LightProbeGridData } from './lightProbes';
 export type { AdaptiveResolutionOptions } from './AdaptiveResolution';
 export type { BindingSpec } from './Binding';
 

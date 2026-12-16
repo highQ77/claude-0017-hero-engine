@@ -22,6 +22,7 @@ import { Terrain } from '../../terrain';
 import * as THREE from 'three';
 import { Collider, type ColliderShape } from '../../physics';
 import {
+  Name,
   SCENE_PREVIEW_CHANNEL,
   SceneCodecsKey,
   Transform,
@@ -36,7 +37,17 @@ import { fitCollider } from './colliders';
 import { ASSET_MIME, AssetPanel, type AssetRef } from './assets';
 import { AssetPreview } from './assetPreview';
 import { componentLabel } from './schemas';
-import { SceneDoc, duplicateEntities, insertEntity, removeEntities, setSetting, withDescendants } from './doc';
+import {
+  SceneDoc,
+  duplicateEntities,
+  entityIn,
+  insertEntity,
+  removeEntities,
+  setComponent,
+  setSetting,
+  withDescendants,
+} from './doc';
+import { Light } from '../../render';
 import {
   FOLDER,
   listFiles,
@@ -58,6 +69,9 @@ import { readMaterial, writeMaterial } from './mesh';
 import { PrefabCache, makePrefab, prefabPath, unpackPrefab, writeComponent } from './prefabs';
 import { paintCells } from './navgrid';
 import { SettingsPanel } from './settings';
+import { LightingPanel } from './lightingPanel';
+import { LightProbeGrid, bakeLightProbes, setCachedLightProbeFile } from '../../render/lightProbes';
+import { parsePostFxFile, setCachedPostFxPreset } from '../../postfx/postfxFile';
 import { PRESETS } from './presets';
 import { SceneViewport, type GizmoMode } from './viewport';
 import { uiEditorName } from '../ui-sync';
@@ -265,7 +279,101 @@ const settingsPanel = new SettingsPanel($('props'), doc, {
   openUI: (url) => openUIEditor(url),
   postfxFiles: async () => (await request<{ name: string }[]>('/__postfx/files')).map((f) => `postfx/${f.name}`),
   openPostfx: (url) => openPostfxEditor(url),
+  openLighting: () => setLightingMode(true),
 });
+// ───────── 光線模式 ─────────
+
+const lightBtn = $<HTMLButtonElement>('lightBtn');
+const lightingProps = $('lightingProps');
+const lightingPanel = new LightingPanel(lightingProps, doc, {
+  overlay: viewport.lighting,
+  setCleanView: (on) => (viewport.cleanView = on),
+  postfxFiles: async () => (await request<{ name: string }[]>('/__postfx/files')).map((f) => `postfx/${f.name}`),
+  readPreset: async (url) =>
+    parsePostFxFile(await requestText(`/__postfx/files/${encodeURIComponent(url.replace(/^\/?postfx\//, ''))}`)),
+  savePreset: async (url, file) => {
+    await request(`/__postfx/files/${encodeURIComponent(url.replace(/^\/?postfx\//, ''))}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(file),
+    });
+    setCachedPostFxPreset(url, file);
+  },
+  openPostfx: (url) => openPostfxEditor(url),
+  panoramas: () => request<{ path: string; size: number }[]>('/__postfx/panoramas'),
+  lights: () => {
+    const out = [];
+    for (const [id, e] of viewport.sync.entries()) {
+      const l = viewport.world.get(e, Light);
+      if (!l) continue;
+      out.push({
+        id,
+        name: viewport.world.get(e, Name)?.value ?? '',
+        kind: l.kind,
+        intensity: l.intensity,
+        color: `#${new THREE.Color(l.color).getHexString()}`,
+        castShadow: l.castShadow,
+      });
+    }
+    return out;
+  },
+  probeGrids: () => {
+    const out = [];
+    for (const [id, e] of viewport.sync.entries()) {
+      const g = viewport.world.get(e, LightProbeGrid);
+      if (g) out.push({ id, name: viewport.world.get(e, Name)?.value ?? '', data: { ...g } });
+    }
+    return out;
+  },
+  bakeProbes: async (id, onProgress) => {
+    const e = viewport.sync.entityOf(id);
+    const grid = e !== undefined ? viewport.world.get(e, LightProbeGrid) : undefined;
+    const matrix = viewport.worldMatrixOf(id);
+    if (!grid || !matrix) throw new Error('找不到這個探針格子');
+    if (id.includes('/')) throw new Error('預製物件裡的探針格子：到預製物件裡烘焙');
+    const data = await bakeLightProbes(viewport.render, grid, matrix, {
+      onProgress,
+      hidden: viewport.helperObjects(),
+    });
+    const base = (current?.name ?? 'scene').replace(/\.[a-z]+$/i, '').replace(/[^A-Za-z0-9_-]+/g, '-');
+    const name = `${base}-${id.replace(/[^A-Za-z0-9_-]+/g, '-')}.probes.json`;
+    await request(`/__postfx/probes/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    const path = `probes/${name}`;
+    setCachedLightProbeFile(path, data);
+    doc.commit('烘焙光照探針', (d) => {
+      const cur = (entityIn(d, id).components?.LightProbeGrid ?? {}) as Record<string, unknown>;
+      setComponent(d, id, 'LightProbeGrid', { ...cur, file: path });
+    });
+    doc.seal();
+    return path;
+  },
+  select: (id) => select(id),
+  status: (m, kind) => showStatus(m, kind),
+});
+
+/** 光線模式：右邊的面板換成光線面板 */
+function setLightingMode(on: boolean): void {
+  lightBtn.classList.toggle('on', on);
+  viewport.lighting.active = on;
+  $('props').hidden = on;
+  lightingProps.hidden = !on;
+  $('propsTitle').textContent = on ? '光線' : '屬性';
+  if (on) lightingPanel.refresh();
+  else {
+    lightingPanel.close();
+    viewport.lighting.previewHour = null;
+    viewport.lighting.solo = null;
+    viewport.lighting.lightsOff = false;
+    viewport.lighting.heatmap = false;
+    viewport.cleanView = false;
+  }
+}
+lightBtn.addEventListener('click', () => setLightingMode(!lightBtn.classList.contains('on')));
+
 const inspector = new Inspector($('props'), doc, {
   entity: (id) => entityView(id),
   renderEmpty: () => settingsPanel.render(),
@@ -381,6 +489,7 @@ if (import.meta.hot)
     // 後製預設檔：場景設定的「預設檔」清單更新（畫面由後製外掛自己重新載入）
     if (data.path.endsWith('.postfx.json')) {
       refreshPostfxPresets();
+      lightingPanel.postfxFilesChanged();
       return settingsPanel.postfxFilesChanged();
     }
     // 動畫狀態機：引擎自己會重新載入用到它的物件；這裡只更新素材清單（新增、刪除檔案）
@@ -480,6 +589,7 @@ function refreshView(): void {
 
 doc.onChange((kind) => {
   refreshView();
+  if (lightBtn.classList.contains('on')) lightingPanel.render();
   if (kind === 'load') select(null);
   else if (selection.some((id) => !entityView(id))) select(selection);
   else {
@@ -1163,6 +1273,7 @@ window.addEventListener('keydown', (e) => {
   else if (key === 'r') setGizmo('scale');
   else if (key === 'q') toggleSpace();
   else if (key === 'u') toggleUILayer();
+  else if (key === 'l') setLightingMode(!lightBtn.classList.contains('on'));
   else if (key === 'f' && selection.length) viewport.focus(selection);
   else if (key === 'f2' && primary()) hierarchy.rename(primary()!);
   else if (key === 'escape') select(null);
@@ -1261,10 +1372,20 @@ hierarchy.render();
 void assets.refresh();
 refreshFileList()
   .then(({ scenes }) => {
+    // ?file=main.xml：打開這個場景（後製編輯器的「在場景編輯器編輯光線」）；?lighting=1：打開光線模式
+    const query = new URLSearchParams(location.search);
+    const asked = query.get('file') ? refValue({ kind: 'scene', name: query.get('file')! }) : null;
+    if (query.get('lighting') === '1') setLightingMode(true);
     const last = storage.get(lastFileKey());
     const options = [...fileSelect.options].map((o) => o.value).filter(Boolean);
     const value =
-      last && options.includes(last) ? last : scenes[0] ? refValue({ kind: 'scene', name: scenes[0].name }) : null;
+      asked && options.includes(asked)
+        ? asked
+        : last && options.includes(last)
+          ? last
+          : scenes[0]
+            ? refValue({ kind: 'scene', name: scenes[0].name })
+            : null;
     if (value) {
       const [kind, ...rest] = value.split(':');
       void open({ kind: kind as DocKind, name: rest.join(':') });

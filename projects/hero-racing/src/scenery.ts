@@ -1,56 +1,13 @@
 /**
  * 畫面的光影與環境：
- * - 天空：HDR 全景圖（public/textures/sky.hdr，scripts/make-sky.mjs 產生）同時當背景與環境貼圖：
- *   車漆、玻璃、金屬反射天空與太陽，陰影裡也有天空的藍色環境光（不是一片死黑）
- * - 太陽：暖色平行光，跟著玩家的車移動（陰影貼圖只需要涵蓋車子附近，解析度高、邊緣柔和）
+ * - 天空與太陽：場景設定的 environment（public/scenes/main.xml；HDR 全景圖當背景與環境貼圖，
+ *   太陽的陰影跟著攝影機），引擎處理，這裡沒有程式
  * - 程式產生的貼圖：柏油的顆粒與補丁、草地的深淺變化（畫在畫布上，不需要圖檔）
  * - 遠山：一圈低多邊形的山，被霧淡化，畫面有景深
  */
-import type { Entity, World } from '@engine/ecs';
-import { Color, Vector3 } from '@engine/math';
-import { type Texture, create, spawn } from '@engine/render';
-import { Transform, math } from '@engine/scene';
-import { assets, render } from './engine';
+import { Color } from '@engine/math';
+import { type Texture, create } from '@engine/render';
 import type { MeshData } from './track';
-
-/** 太陽方向（指向太陽的單位向量）：和 scripts/make-sky.mjs 的 SUN 一樣，天空裡的太陽和陰影才對得上 */
-export const SUN_DIR = new Vector3(0.55, 0.62, -0.56).normalize();
-
-/** 載入天空，當背景與環境貼圖 */
-export async function loadSky(): Promise<void> {
-  const sky = await assets.load('textures/sky.hdr', 'hdr');
-  render.scene.background = sky;
-  render.scene.environment = sky;
-  // 環境光的強度（反射與天空光）；太陽另外由平行光負責
-  render.scene.environmentIntensity = 0.85;
-  render.scene.backgroundIntensity = 1;
-}
-
-/** 太陽（平行光）：投射陰影，每幀移到車子附近 */
-export function spawnSun(world: World): Entity {
-  return spawn.light(world, {
-    kind: 'directional',
-    color: '#fff1dc',
-    intensity: 3.2,
-    castShadow: true,
-    shadowMapSize: 2048,
-    shadowArea: 46,
-    position: [0, 60, 0],
-    target: [0, 0, 0],
-  });
-}
-
-const _sunPos = new Vector3();
-const _sunTarget = new Vector3();
-/** 太陽跟著 (x, z) 移動：位置在那裡往太陽方向 80 公尺，看著那一點 */
-export function followSun(world: World, sun: Entity, x: number, z: number): void {
-  const t = world.get(sun, Transform);
-  if (!t) return;
-  _sunTarget.set(x, 0, z);
-  _sunPos.copy(SUN_DIR).multiplyScalar(80).add(_sunTarget);
-  t.position.copy(_sunPos);
-  math.lookAt(t, _sunTarget);
-}
 
 // ───────── 程式產生的貼圖 ─────────
 

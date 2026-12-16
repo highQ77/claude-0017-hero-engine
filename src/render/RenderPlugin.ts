@@ -30,11 +30,20 @@ import { Binding } from './Binding';
 import { createCameraSpec, createMeshSpec, followShadowLights, lightSpec, sceneObjectSpec } from './bindings';
 import { RenderResources, createGeometry, isGeometryDesc } from './descriptors';
 import { MeshGeometryKey } from '../scene/keys';
-import { registerSceneCodecs, registerSceneSettings } from '../scene/SceneFile';
+import { registerSceneCodecs, registerScenePreloader, registerSceneSettings } from '../scene/SceneFile';
 import { DebugDraw } from './DebugDraw';
 import { CameraRig } from './CameraRig';
 import { ALL_LAYERS, CameraLayers, CameraViewport, LayerNames, RenderLayer } from './Layers';
-import { getEnvironment, setEnvironment } from './environment';
+import {
+  getEnvironment,
+  getSceneEnvironmentLayer,
+  loadPanorama,
+  setEnvironment,
+  setSceneEnvironmentLayer,
+} from './environment';
+import { type ShadowQuality, setShadowQuality, shadowQuality } from './shadowQuality';
+import { bakedLightingSystem } from './bakedLighting';
+import { lightProbeSystem } from './lightProbes';
 import { renderSettings } from './sceneSettings';
 import { renderCodecs } from './sceneCodecs';
 import { Camera, Light, MeshRenderer } from './components';
@@ -747,6 +756,23 @@ export class RenderPlugin implements Plugin {
     return Math.min(64, Math.max(1, Math.floor(this.options.maxScreenHoles ?? MAX_SCREEN_HOLES)));
   }
 
+  /**
+   * 陰影品質（off／low／medium／high／ultra，預設 high）：所有燈的陰影貼圖上限，low 時點光源不投射陰影，
+   * off 時關掉所有陰影（見 shadowQuality.ts）。設定選單、慢的裝置用；場景設定 <lighting quality="…"/>
+   */
+  get shadowQuality(): ShadowQuality {
+    return shadowQuality();
+  }
+  set shadowQuality(quality: ShadowQuality) {
+    setShadowQuality(quality);
+    if (this._renderer && this.options.shadows) this._renderer.shadowMap.enabled = quality !== 'off';
+  }
+
+  /** 這一幀經過的真實秒數（不受時間縮放影響；引擎還沒開始時 0）：真實光影的漸變用 */
+  get frameDelta(): number {
+    return this.engine?.time.unscaledDelta ?? 0;
+  }
+
   /** three.js 繪製器（進階用途）：WebGPURenderer */
   get renderer(): EngineRenderer {
     if (!this._renderer) throw new Error('RenderPlugin 尚未安裝');
@@ -1129,14 +1155,30 @@ export class RenderPlugin implements Plugin {
     const offCodecs = registerSceneCodecs(world, renderCodecs);
     const offSettings = registerSceneSettings(
       world,
-      renderSettings(() => this.scene, {
-        get: () => getEnvironment(this),
-        set: (s) => setEnvironment(this, s),
-      }),
+      renderSettings(
+        () => this.scene,
+        {
+          get: () => getEnvironment(this),
+          set: (s) => setEnvironment(this, s),
+          layer: {
+            get: () => getSceneEnvironmentLayer(this, 'scene'),
+            set: (v) => setSceneEnvironmentLayer(this, 'scene', v),
+          },
+        },
+        { get: () => this.shadowQuality, set: (q) => (this.shadowQuality = q) },
+      ),
     );
+    // 載入場景檔時先下載場景設定 environment 的全景圖（場景開始時就有天空）
+    const offPreload = registerScenePreloader((data) => {
+      const env = data.settings?.environment as { skyMode?: unknown; hdr?: unknown } | undefined;
+      return env && env.skyMode === 'hdr' && typeof env.hdr === 'string' && env.hdr
+        ? loadPanorama(env.hdr).catch(() => {})
+        : undefined;
+    });
     this.offCodecs = () => {
       offCodecs();
       offSettings();
+      offPreload();
     };
     // 提供實體的網格幾何給其他模組（例如物理從網格建立碰撞體），它們不必依賴繪製模組
     world.setResource(MeshGeometryKey, {
@@ -1161,6 +1203,17 @@ export class RenderPlugin implements Plugin {
         this.sync();
       },
     });
+    // 烘焙的光影（BakedLighting）：模型載入完成、設定改了就套用
+    const baked = bakedLightingSystem(world, (e) => this.getObject(e, 'object') ?? this.getObject(e, 'mesh'));
+    ecs.addSystem({
+      name: 'baked-lighting',
+      phase: 'render',
+      priority: RENDER_SYNC_PRIORITY + 1,
+      run: () => baked(performance.now() / 1000),
+    });
+    // 光照探針（LightProbeGrid）：依攝影機的位置換環境光
+    const probes = lightProbeSystem(world, this);
+    ecs.addSystem({ name: 'light-probes', phase: 'render', priority: RENDER_SYNC_PRIORITY + 2, run: probes });
     ecs.addSystem({
       name: 'render-draw',
       phase: 'render',

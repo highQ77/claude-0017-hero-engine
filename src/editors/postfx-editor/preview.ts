@@ -23,7 +23,8 @@ import {
   mergeSettings,
 } from '../../postfx/settings';
 import { Camera, OrbitControl, RenderPlugin } from '../../render';
-import { setEnvironment } from '../../render/environment';
+import { setEnvironment, setSceneEnvironmentLayer } from '../../render/environment';
+import type { PostFxPresetEnvironment } from '../../postfx/postfxFile';
 import { ScenePlugin, Transform, applySceneSettings, loadSceneFile, math, spawnSceneFile } from '../../scene';
 import { ShaderPlugin } from '../../shaders';
 import { TerrainPlugin } from '../../terrain';
@@ -212,11 +213,38 @@ export class PostFxPreview {
   setLighting(lighting: Lighting): void {
     this.lighting = lighting;
     if (this.source.kind !== 'chart') return;
-    setEnvironment(this.render, lighting === 'studio' ? null : { hour: LIGHTING_HOUR[lighting], clouds: 0.3 });
+    // 預設檔帶光線（外觀預設檔）時用它的光線
+    const env = this.presetEnv;
+    if (env !== null && env !== undefined) setEnvironment(this.render, env === false ? null : env);
+    else setEnvironment(this.render, lighting === 'studio' ? null : { hour: LIGHTING_HOUR[lighting], clouds: 0.3 });
+  }
+
+  /** 正在編輯的預設檔的光線（null：沒有光線，用「燈光」選單） */
+  private presetEnv: PostFxPresetEnvironment | null = null;
+  private presetEnvJson = 'null';
+
+  /**
+   * 正在編輯的預設檔的光線：測試場景直接用它；專案場景放在「預設檔」那一層（場景自己的 environment 蓋在上面）
+   * @param env 光線（null：預設檔沒有光線）
+   */
+  setPresetEnvironment(env: PostFxPresetEnvironment | null): void {
+    const json = JSON.stringify(env);
+    if (json === this.presetEnvJson) return;
+    this.presetEnvJson = json;
+    this.presetEnv = env === null ? null : structuredClone(env);
+    if (this.source.kind === 'chart') this.setLighting(this.lighting);
+    else if (this.source.kind === 'scene') setSceneEnvironmentLayer(this.render, 'preset', env ?? undefined);
+  }
+
+  /** 預設檔帶光線（「燈光」選單沒有作用） */
+  get usesPresetEnvironment(): boolean {
+    return this.presetEnv !== null;
   }
 
   /** 真實光影開著（色調映射與曝光以它為準） */
   get environmentOn(): boolean {
+    if (this.presetEnv) return true;
+    if (this.presetEnv === false) return false;
     if (this.source.kind === 'chart') return this.lighting !== 'studio';
     return this.source.kind === 'scene' && this.sceneHasEnvironment;
   }
@@ -241,8 +269,13 @@ export class PostFxPreview {
     const warnings = [...spawned.warnings];
     try {
       const r = applySceneSettings(this.world, settings);
-      this.undoSceneSettings = r.undo;
       warnings.push(...r.warnings);
+      // 預設檔的光線在下面那層（和遊戲裡的 <postfx src> 一樣）
+      if (this.presetEnv !== null) setSceneEnvironmentLayer(this.render, 'preset', this.presetEnv);
+      this.undoSceneSettings = () => {
+        setSceneEnvironmentLayer(this.render, 'preset', undefined);
+        r.undo();
+      };
     } catch (error) {
       warnings.push((error as Error).message);
     }

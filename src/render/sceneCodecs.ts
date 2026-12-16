@@ -3,6 +3,8 @@
  * SceneObject 放的是程式建立的 three.js 物件，不能存成檔案（模型之後由資源模組處理）。
  */
 import { plainCodec, type ComponentCodec } from '../scene/SceneFile';
+import { bakedLightingCodec } from './bakedLighting';
+import { lightProbeGridCodec } from './lightProbes';
 import { Camera, Light, MeshRenderer, type MeshRendererData } from './components';
 import { CameraLayers, CameraViewport, RenderLayer } from './Layers';
 import type { ComponentType } from '../ecs/Component';
@@ -102,4 +104,6 @@ export const renderCodecs: readonly ComponentCodec<never>[] = [
   renderLayerCodec,
   cameraLayersCodec,
   cameraViewportCodec,
+  bakedLightingCodec,
+  lightProbeGridCodec,
 ] as unknown as ComponentCodec<never>[];

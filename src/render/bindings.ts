@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { limitShadowMapSize, shadowAllowed, shadowQualityVersion } from './shadowQuality';
 import type { Entity } from '../ecs/Entity';
 import type { BindingSpec } from './Binding';
 import { IGNORE_TRANSFORM } from './Binding';
@@ -212,18 +213,21 @@ export const lightSpec: BindingSpec<LightData, AnyLight> = {
       light instanceof THREE.PointLight ||
       light instanceof THREE.SpotLight
     ) {
-      light.castShadow = d.castShadow;
+      const cast = d.castShadow && shadowAllowed(d.kind);
+      light.castShadow = cast;
       if (light instanceof THREE.DirectionalLight) {
-        if (d.castShadow && d.shadowFollow) {
+        if (cast && d.shadowFollow) {
           followShadowLights.add(light);
           light.userData.shadowArea = d.shadowArea;
         } else followShadowLights.delete(light);
       }
-      const shadowKey = `${d.shadowMapSize},${d.shadowArea}`;
-      if (d.castShadow && cache.shadowKey !== shadowKey) {
+      // 陰影品質（shadowQuality.ts）改了也要重新套用
+      const shadowKey = `${d.shadowMapSize},${d.shadowArea},${shadowQualityVersion()}`;
+      if (cast && cache.shadowKey !== shadowKey) {
         cache.shadowKey = shadowKey;
         const shadow = light.shadow;
-        shadow.mapSize.set(d.shadowMapSize, d.shadowMapSize);
+        const size = limitShadowMapSize(d.shadowMapSize);
+        shadow.mapSize.set(size, size);
         shadow.map?.dispose();
         shadow.map = null; // 下次繪製時以新尺寸重建
         if (light instanceof THREE.DirectionalLight) {

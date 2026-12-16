@@ -10,7 +10,20 @@ import { smaa } from 'three/examples/jsm/tsl/display/SMAANode.js';
 import type { Engine, Plugin } from '../core/Engine';
 import type { EcsPlugin, World } from '../ecs';
 import type { OverlayCompositor, RenderPlugin } from '../render/RenderPlugin';
-import { getEnvironment } from '../render/environment';
+import {
+  type EnvironmentSettings,
+  blendEnvironment,
+  environmentSettings,
+  getEnvironment,
+  getEnvironmentView,
+  getSceneEnvironmentLayer,
+  loadPanorama,
+  setEnvironment,
+  setEnvironmentView,
+  setSceneEnvironmentLayer,
+  stopEnvironmentTransition,
+  transitionEnvironment,
+} from '../render/environment';
 import { Transform } from '../scene';
 import { ColorGradeEffect, colorGradeEffect } from './ColorGradeEffect';
 import { type Easing, blendSettings, blendStops, smoothEasing } from './blend';
@@ -23,11 +36,13 @@ import {
   cachedPostFxPreset,
   loadPostFxPreset,
   normalizePresetUrl,
+  presetEnvironment,
   presetSettings,
   setCachedPostFxPreset,
 } from './postfxFile';
 import { PostFxVolume, postFxVolumeCodec, volumeWeight } from './PostFxVolume';
 import { startPostFxDebug } from './postfxDebug';
+import { type DayCycleOptions, type DayCycleState, dayCycleSpan, parseDayCycleKeys } from './dayCycle';
 import {
   type AntialiasMode,
   type DeepPartial,
@@ -324,13 +339,23 @@ export class PostProcessingPlugin implements Plugin {
     } else if ('format' in preset && 'settings' in preset) file = preset as PostFxPresetFile;
     else file = { settings: preset as DeepPartial<PostFxSettings>, base: 'current' };
     const target = presetSettings(file, this.settings, options.base);
+    // 外觀預設檔的光線（environment）：undefined 不改、null 關掉
+    const envTarget = this.render
+      ? presetEnvironment(file as PostFxPresetFile, getEnvironment(this.render), options.base)
+      : undefined;
     if (target.lut.enabled && target.lut.src) await this.ensureLut(target.lut.src);
+    if (envTarget?.skyMode === 'hdr' && envTarget.hdr) await loadPanorama(envTarget.hdr).catch(() => {});
     if (id !== this.applyId) return;
     // 引擎還沒開始時沒有畫面可以漸變（也不會前進）：直接套用
     const duration = this.drawing ? Math.max(0, options.duration ?? 0) : 0;
     this.endTransition();
+    const startEnvironment = () =>
+      envTarget !== undefined && this.render
+        ? transitionEnvironment(this.render, envTarget, { duration, easing: options.easing })
+        : Promise.resolve();
     if (duration === 0) {
       assignSettings(this.settings, target);
+      void startEnvironment();
       this.preset = url;
       return;
     }
@@ -338,6 +363,7 @@ export class PostProcessingPlugin implements Plugin {
     if (options.prewarm !== false && this.render) await this.prewarm(blendStops(from, target));
     if (id !== this.applyId) return;
     this.preset = url;
+    const envDone = startEnvironment();
     await new Promise<void>((done) => {
       this.endTransition();
       this.transition = {
@@ -349,6 +375,7 @@ export class PostProcessingPlugin implements Plugin {
         done,
       };
     });
+    await envDone;
   }
 
   /** 正在漸變中（apply 的 duration） */
@@ -360,6 +387,7 @@ export class PostProcessingPlugin implements Plugin {
   stopTransition(): void {
     this.applyId++;
     this.endTransition();
+    if (this.render) stopEnvironmentTransition(this.render);
   }
 
   private endTransition(): void {
@@ -382,6 +410,93 @@ export class PostProcessingPlugin implements Plugin {
     if (k >= 1) this.endTransition();
   }
 
+  // ───────── 日夜循環 ─────────
+
+  private cycle:
+    | (DayCycleState & {
+        id: number;
+        hours: number[];
+        looks: { settings: PostFxSettings; environment: EnvironmentSettings | null | undefined }[];
+      })
+    | null = null;
+  private cycleId = 0;
+
+  /**
+   * 日夜循環：一天裡的幾個時間點各有一個外觀預設檔，時間在兩個時間點之間時，後製與光線在兩個預設檔之間內插；
+   * 太陽的位置照實際的時間（見 dayCycle.ts）。開著時每幀蓋掉 settings 與真實光影（要用 apply 先 stopDayCycle）。
+   * 會先載入、預先編譯所有預設檔。
+   * @param options keys：時間點與預設檔；hour：從幾點開始；secondsPerHour：遊戲裡的一小時是幾秒（預設 60）；paused
+   * @example
+   * await postfx.startDayCycle({
+   *   keys: [{ hour: 6, preset: 'postfx/dawn.postfx.json' }, { hour: 13, preset: 'postfx/noon.postfx.json' },
+   *          { hour: 17.5, preset: 'postfx/dusk.postfx.json' }, { hour: 22, preset: 'postfx/night.postfx.json' }],
+   *   hour: 8,
+   *   secondsPerHour: 20,
+   * });
+   */
+  async startDayCycle(options: DayCycleOptions): Promise<void> {
+    const id = ++this.cycleId;
+    const keys = [...options.keys].sort((a, b) => a.hour - b.hour);
+    if (!keys.length) throw new Error('startDayCycle：至少要有一個時間點');
+    const files = await Promise.all(keys.map((k) => loadPostFxPreset(k.preset)));
+    if (id !== this.cycleId) return;
+    const looks = files.map((f) => ({
+      settings: presetSettings(f, this.settings),
+      environment: presetEnvironment(f, null, 'defaults'),
+    }));
+    await Promise.all(
+      looks.filter((l) => l.settings.lut.enabled && l.settings.lut.src).map((l) => this.ensureLut(l.settings.lut.src)),
+    );
+    for (const l of looks)
+      if (l.environment?.skyMode === 'hdr' && l.environment.hdr) void loadPanorama(l.environment.hdr).catch(() => {});
+    if (this.render) await this.prewarm(looks.map((l) => l.settings));
+    if (id !== this.cycleId) return;
+    this.stopTransition();
+    this.cycle = {
+      id,
+      hours: keys.map((k) => k.hour),
+      looks,
+      hour: options.hour ?? keys[0].hour,
+      secondsPerHour: Math.max(0.001, options.secondsPerHour ?? 60),
+      paused: options.paused ?? false,
+    };
+    this.stepDayCycle(0);
+  }
+
+  /** 停止日夜循環（停在目前的樣子） */
+  stopDayCycle(): void {
+    this.cycleId++;
+    this.cycle = null;
+  }
+
+  /** 進行中的日夜循環（可以直接改 hour、secondsPerHour、paused）；沒有時 null */
+  get dayCycle(): DayCycleState | null {
+    return this.cycle;
+  }
+
+  /** 每幀推進日夜循環 */
+  private stepDayCycle(dt: number): void {
+    const c = this.cycle;
+    if (!c) return;
+    if (!c.paused) c.hour += dt / c.secondsPerHour;
+    c.hour = ((c.hour % 24) + 24) % 24;
+    const { a, b, k } = dayCycleSpan(c.hours, c.hour);
+    const A = c.looks[a];
+    const B = c.looks[b];
+    const focusOn = this.settings.dof.focusOn;
+    blendSettings(this.settings, A.settings, B.settings, k);
+    this.settings.dof.focusOn = focusOn;
+    if (!this.render) return;
+    if (A.environment && B.environment) {
+      const env = blendEnvironment(A.environment, B.environment, k);
+      env.hour = c.hour;
+      setEnvironment(this.render, env);
+    } else {
+      const cur = getEnvironment(this.render);
+      if (cur && cur.hour !== c.hour) setEnvironment(this.render, { ...cur, hour: c.hour });
+    }
+  }
+
   /**
    * 預先載入並編譯這些預設檔（遊戲載入完成後呼叫：之後切換到它們時不會頓一下）
    * @param urls 預設檔的路徑
@@ -389,6 +504,10 @@ export class PostProcessingPlugin implements Plugin {
   async prewarmPresets(urls: string[]): Promise<void> {
     const files = await Promise.all(urls.map((u) => loadPostFxPreset(u)));
     const targets = files.map((f) => presetSettings(f, this.settings));
+    // 外觀預設檔的全景圖也先載入
+    for (const f of files)
+      if (f.environment && f.environment.skyMode === 'hdr' && f.environment.hdr)
+        void loadPanorama(f.environment.hdr).catch(() => {});
     await Promise.all(targets.filter((t) => t.lut.enabled && t.lut.src).map((t) => this.ensureLut(t.lut.src)));
     await this.prewarm(targets);
   }
@@ -404,6 +523,7 @@ export class PostProcessingPlugin implements Plugin {
       void loadPostFxPreset(src).then((file) => {
         if (this.sceneSrc?.src !== src) return;
         assignSettings(this.settings, mergeSettings(presetSettings(file, this.settings), overrides));
+        if (this.render) setSceneEnvironmentLayer(this.render, 'preset', file.environment);
       });
     } else if (this.preset === key) void this.apply(key);
   }
@@ -435,10 +555,18 @@ export class PostProcessingPlugin implements Plugin {
     this.endTransition();
     const entry = { src: key, overrides, id };
     this.sceneSrc = entry;
+    const render = this.render;
+    const prevEnvLayer = render ? getSceneEnvironmentLayer(render, 'preset') : undefined;
+    let touchedEnv = false;
     const run = (file: PostFxPresetFile) => {
       if (this.sceneSrc !== entry) return;
       assignSettings(this.settings, mergeSettings(presetSettings(file, this.settings), overrides));
       this.preset = key;
+      // 外觀預設檔的光線：放在場景的「預設檔」那一層（場景設定 environment 蓋在它上面）
+      if (render && (file.environment !== undefined || touchedEnv)) {
+        touchedEnv = true;
+        setSceneEnvironmentLayer(render, 'preset', file.environment);
+      }
     };
     // 先套覆寫的欄位；預設檔（通常 loadSceneFile 時已經先載入了）好了再整組套用
     assignSettings(this.settings, mergeSettings(this.settings, overrides));
@@ -452,6 +580,7 @@ export class PostProcessingPlugin implements Plugin {
         .catch((error: Error) => log.warn(error.message));
     return () => {
       if (this.sceneSrc === entry) this.sceneSrc = prevScene;
+      if (render && touchedEnv) setSceneEnvironmentLayer(render, 'preset', prevEnvLayer);
       this.endTransition();
       const focusOn = this.settings.dof.focusOn;
       assignSettings(this.settings, before);
@@ -511,8 +640,11 @@ export class PostProcessingPlugin implements Plugin {
 
   /** 這一幀用的設定：settings 疊上攝影機所在的後製範圍 */
   private computeView(camera: THREE.Camera): PostFxSettings {
-    if (!this.world || !this.volumesEnabled) return this.settings;
-    const active: { priority: number; weight: number; target: PostFxSettings }[] = [];
+    if (!this.world || !this.volumesEnabled) {
+      this.setVolumeEnvironment(null);
+      return this.settings;
+    }
+    const active: { priority: number; weight: number; target: PostFxSettings; file: PostFxPresetFile }[] = [];
     let any = false;
     this.world.query([PostFxVolume, Transform]).each((_e, v, t) => {
       if (!v.preset || !v.enabled) return;
@@ -528,10 +660,11 @@ export class PostProcessingPlugin implements Plugin {
         void loadPostFxPreset(v.preset).catch((error: Error) => log.warn(`後製範圍：${error.message}`));
         return;
       }
-      active.push({ priority: v.priority, weight: w, target: presetSettings(file, this.settings) });
+      active.push({ priority: v.priority, weight: w, target: presetSettings(file, this.settings), file });
     });
-    if (!active.length) return this.settings;
     active.sort((a, b) => a.priority - b.priority);
+    this.volumeEnvironment(active);
+    if (!active.length) return this.settings;
     const out = this.volumeView;
     assignSettings(out, this.settings);
     out.dof.focusOn = this.settings.dof.focusOn;
@@ -540,6 +673,28 @@ export class PostProcessingPlugin implements Plugin {
       blendSettings(out, cloneSettings(out), a.target, a.weight);
     }
     return out;
+  }
+
+  /** 後製範圍的預設檔有 environment 時：光線也跟著漸變（以目前的光線為基準，只改預設檔寫的欄位） */
+  private volumeEnvironment(active: { weight: number; file: PostFxPresetFile }[]): void {
+    const base = this.render && active.length ? getEnvironment(this.render) : null;
+    let env: EnvironmentSettings | null = null;
+    // 場景沒開真實光影時，範圍的光線不套用（沒有可以漸變的起點）
+    if (base)
+      for (const a of active) {
+        const e = a.file.environment;
+        if (!e) continue;
+        const from = env ?? base;
+        env = blendEnvironment(from, environmentSettings(e, from), a.weight);
+      }
+    this.setVolumeEnvironment(env);
+  }
+
+  private volumeEnvSet = false;
+  private setVolumeEnvironment(env: EnvironmentSettings | null): void {
+    if (!this.render || (!env && !this.volumeEnvSet)) return;
+    setEnvironmentView(this.render, env);
+    this.volumeEnvSet = env !== null;
   }
 
   /**
@@ -594,6 +749,7 @@ export class PostProcessingPlugin implements Plugin {
    * @param engine 引擎
    */
   install(engine: Engine): void {
+    const self = this;
     installed.add(this);
     this.engine = engine;
     const render = engine.getPlugin<RenderPlugin>('render')!;
@@ -615,11 +771,47 @@ export class PostProcessingPlugin implements Plugin {
     }
     // 載入場景檔時先下載場景設定引用的預設檔（場景開始時就是對的樣子）
     this.offPreload = registerScenePreloader((data) => {
+      const urls: string[] = [];
       const v = data.settings?.postfx as { src?: unknown } | undefined;
-      return typeof v?.src === 'string' ? loadPostFxPreset(v.src) : undefined;
+      if (typeof v?.src === 'string') urls.push(v.src);
+      const cycle = data.settings?.dayCycle as { keys?: unknown } | undefined;
+      if (typeof cycle?.keys === 'string')
+        try {
+          urls.push(...parseDayCycleKeys(cycle.keys).map((k) => k.preset));
+        } catch {
+          // 格式錯誤：套用場景設定時會報錯
+        }
+      if (!urls.length) return undefined;
+      // 外觀預設檔的全景圖也一起下載
+      return Promise.all(
+        urls.map((u) =>
+          loadPostFxPreset(u).then((f) =>
+            f.environment && f.environment.skyMode === 'hdr' && f.environment.hdr
+              ? loadPanorama(f.environment.hdr).then(() => {})
+              : undefined,
+          ),
+        ),
+      ).then(() => {});
     });
     // 開發時：後製編輯器可以讀取、即時調整這個遊戲的後製（BroadcastChannel）
-    if (import.meta.hot) this.offDebug = startPostFxDebug(this);
+    if (import.meta.hot)
+      this.offDebug = startPostFxDebug({
+        settings: this.settings,
+        get preset() {
+          return self.preset;
+        },
+        set preset(v) {
+          self.preset = v;
+        },
+        stopTransition: () => {
+          this.stopDayCycle();
+          this.stopTransition();
+        },
+        environment: {
+          get: () => getEnvironment(render),
+          set: (s) => setEnvironment(render, s),
+        },
+      });
   }
 
   uninstall(): void {
@@ -633,6 +825,7 @@ export class PostProcessingPlugin implements Plugin {
     this.offDebug();
     this.offDebug = () => {};
     this.stopTransition();
+    this.stopDayCycle();
     for (const l of this.luts.values()) l.texture?.dispose();
     this.luts.clear();
     this.engine = null;
@@ -658,7 +851,7 @@ export class PostProcessingPlugin implements Plugin {
    */
   private toneMapping(): { name: ToneMappingName; exposure: number } {
     const s = this.view;
-    const env = this.render ? getEnvironment(this.render) : null;
+    const env = this.render ? getEnvironmentView(this.render) : null;
     if (env) return { name: env.toneMapping, exposure: env.exposure * s.exposure };
     return { name: s.toneMapping, exposure: s.exposure };
   }
@@ -670,6 +863,7 @@ export class PostProcessingPlugin implements Plugin {
   ): 'encoded' | 'composited' | undefined {
     const render = this.render!;
     const renderer = render.renderer as WebGPURenderer;
+    this.stepDayCycle(this.engine?.time.delta ?? 0);
     this.stepTransition();
     this.view = this.computeView(camera);
     const tone = this.toneMapping();

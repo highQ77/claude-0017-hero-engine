@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 const W = 1024;
 const H = 512;
-/** 太陽方向（指向太陽，單位向量）：仰角約 32°；和 src/main.ts 的 SUN_DIR 一樣 */
+/** 太陽方向（指向太陽，單位向量）：仰角約 38°；public/scenes/main.xml 的 environment hour="15.79" azimuth="167.66" 是同一個方向（改這裡時一起改） */
 const SUN = normalize([0.55, 0.62, -0.56]);
 
 function normalize(v) {

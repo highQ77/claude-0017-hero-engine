@@ -87,6 +87,9 @@ await postfx.apply('postfx/night.postfx.json', { duration: 1.5 });
 </ul>
 <div class="tip">範例：<code>projects/hero-racing</code> 的電影視角（按 V）用 <code>postfx.apply</code> 在 <code>normal</code>、<code>cinematic</code> 兩個預設之間漸變；<code>projects/official-demo-005-postfx-shader</code> 的四個風格按鈕是 <code>public/postfx/</code> 的四個預設檔；<code>projects/hero-desert</code> 的場景檔用 <code>&lt;postfx src="postfx/desert-night.postfx.json"/&gt;</code>。</div>
 
+<h2>外觀預設檔（帶光線）</h2>
+<p>預設檔可以加上 <code>environment</code>（真實光影：天空、太陽、霧、曝光）：套用時後製與光線一起換。右邊「光線（外觀）」區塊勾選「帶光線」，光線在 3D 場景編輯器的光線模式調整（「在場景編輯器調整 ↗」），用「把目前的光線存進預設檔」寫回來；後製編輯器存檔時保留它。預覽用預設檔的光線（這時「燈光」選單不能選）；「從遊戲取得」也會讀遊戲目前的光線。見<a href="#/lighting">光線與外觀</a>。</p>
+
 <h2>預設檔的格式</h2>
 <script type="text/plain" class="example" data-lang="json" data-run="false" data-title="public/postfx/night.postfx.json">
 {

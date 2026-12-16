@@ -16,6 +16,11 @@
  *   DELETE /__postfx/luts/<檔名>
  *   GET    /__postfx/effects            → [{ path, name }]：public/shaders 裡的全螢幕效果節點圖（有 Effect Output 的）
  *   GET    /__postfx/scenes             → [{ path }]：public/scenes 裡的場景檔（預覽用）
+ *   GET    /__postfx/panoramas          → [{ path, size }]：public 裡可以當天空的全景圖（.hdr，以及檔名或資料夾有
+ *                                        sky／hdri／panorama 的 .jpg／.png／.webp）：真實光影的 skyMode 'hdr' 用
+ *   PUT    /__postfx/probes/<名稱>       內容為光照探針檔（.probes.json，存在 public/probes；場景編輯器烘焙後存）
+ *
+ * 後製預設檔也可以帶 environment（真實光影），這時是「外觀預設檔」：後製與光線一起換。
  *
  * 檔案改了（存檔或手動修改）會送出 Vite 的自訂事件 hero:file-changed { path: 'postfx/night.postfx.json' }，
  * 不整頁重新整理：遊戲裡的後製外掛收到後重新套用。
@@ -24,6 +29,7 @@ import { promises as fs } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import type { Plugin } from 'vite';
 import { parsePostFxFile, stringifyPostFxFile } from '../src/postfx/postfxFile';
+import { checkLightProbeFile } from '../src/render/lightProbeFile';
 import { httpError, listFiles, readBody, sendError, sendJson } from './dev-http';
 
 /** 預設檔名 */
@@ -36,6 +42,14 @@ const MAX_SIZE = 1024 * 1024;
 const MAX_LUT = 8 * 1024 * 1024;
 /** 場景檔、預製物件 */
 const SCENE_FILE = /\.(xml|json)$/i;
+/** 光照探針檔名 */
+const VALID_PROBES = /^[A-Za-z0-9_-]+\.probes\.json$/;
+/** 探針檔最大 8MB */
+const MAX_PROBES = 8 * 1024 * 1024;
+/** 全景圖：.hdr，或名稱裡有 sky／hdri／panorama 的圖片 */
+const PANORAMA = /\.hdr$/i;
+const PANORAMA_IMAGE = /\.(jpe?g|png|webp)$/i;
+const PANORAMA_HINT = /sky|hdri|panorama|environment/i;
 
 export function postfxFilesPlugin(): Plugin {
   let publicDir = '';
@@ -79,6 +93,32 @@ export function postfxFilesPlugin(): Plugin {
     return out;
   };
 
+  /** public 裡的全景圖（最多 4 層資料夾） */
+  const panoramas = async (): Promise<{ path: string; size: number }[]> => {
+    const out: { path: string; size: number }[] = [];
+    const walk = async (rel: string, depth: number) => {
+      let entries: import('node:fs').Dirent[];
+      try {
+        entries = await fs.readdir(join(publicDir, rel), { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
+        if (e.name.startsWith('.') || e.name === 'node_modules') continue;
+        const path = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) {
+          if (depth < 4) await walk(path, depth + 1);
+        } else if (
+          (PANORAMA.test(e.name) && !/lightmap/i.test(e.name)) ||
+          (PANORAMA_IMAGE.test(e.name) && PANORAMA_HINT.test(path))
+        )
+          out.push({ path, size: (await fs.stat(join(publicDir, path))).size });
+      }
+    };
+    await walk('', 0);
+    return out.sort((a, b) => a.path.localeCompare(b.path));
+  };
+
   /** 全螢幕效果的節點圖（public/shaders/*.shader.json，有 Effect Output 節點的） */
   const effects = async () => {
     const out: { path: string; name: string }[] = [];
@@ -112,6 +152,12 @@ export function postfxFilesPlugin(): Plugin {
     },
     // 存檔：通知開著的頁面，不要整頁重新整理
     handleHotUpdate(ctx) {
+      // 光照探針檔：烘焙後存檔，開著的遊戲重新載入
+      if (ctx.file.startsWith(join(publicDir, 'probes') + sep) && VALID_PROBES.test(ctx.file.split(sep).pop() ?? '')) {
+        const path = relative(publicDir, ctx.file).split(sep).join('/');
+        ctx.server.ws.send({ type: 'custom', event: 'hero:file-changed', data: { path } });
+        return [];
+      }
       if (!ctx.file.startsWith(dir + sep)) return;
       const rel = relative(dir, ctx.file).split(sep).join('/');
       if (!VALID.test(rel) && !(rel.startsWith('luts/') && VALID_LUT.test(rel.slice(5)))) return;
@@ -133,6 +179,23 @@ export function postfxFilesPlugin(): Plugin {
               200,
               (await sceneFiles()).filter((p) => p.startsWith('scenes/')).map((p) => ({ path: p })),
             );
+          if (req.method === 'GET' && path === '/panoramas') return sendJson(res, 200, await panoramas());
+          const probes = /^\/probes\/([^/]+)$/.exec(path);
+          if (probes && req.method === 'PUT') {
+            const name = decodeURIComponent(probes[1]);
+            if (!VALID_PROBES.test(name)) throw httpError(400, `檔名「${name}」不合法：要是 英數字-_.probes.json`);
+            let data: unknown;
+            try {
+              data = JSON.parse(await readBody(req, MAX_PROBES));
+            } catch {
+              throw httpError(400, '不是 JSON');
+            }
+            const errors = checkLightProbeFile(data);
+            if (errors.length) throw httpError(400, `不是正確的探針檔：${errors.join('；')}`);
+            await fs.mkdir(join(publicDir, 'probes'), { recursive: true });
+            await fs.writeFile(join(publicDir, 'probes', name), `${JSON.stringify(data)}\n`, 'utf8');
+            return sendJson(res, 200, { ok: true, path: `probes/${name}` });
+          }
           if (req.method === 'POST' && path === '/rename') {
             const body = JSON.parse(await readBody(req, 10_000)) as { from?: string; to?: string; dryRun?: boolean };
             const from = fileOf(String(body.from ?? ''));

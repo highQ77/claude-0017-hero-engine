@@ -24,6 +24,7 @@
       <UIButton text="物理" style="tab" select="pages:physics"/>
       <UIButton text="尋路" style="tab" select="pages:nav"/>
       <UIButton text="改地形" style="tab" select="pages:sculpt"/>
+      <UIButton text="光線" style="tab" select="pages:light"/>
     </UILayout>
 
     <UIStackView id="pages" flex="1" transition="fade" onChange="page">
@@ -101,6 +102,35 @@
         <UILabel style="field">筆刷半徑</UILabel>
         <UISlider id="brushRadius" min="2" max="12" step="0.5" value="5" showValue="true" suffix=" 公尺"/>
         <UILabel style="hint">在這一頁點地面是挖坑或堆土；其他頁點地面是丟球。挖到海面以下就變成水池。</UILabel>
+      </UIScrollView>
+
+      <!-- ⑤ 光線：外觀預設檔（後製＋光線） -->
+      <UIScrollView id="light" gap="10">
+        <UILabel style="title">外觀預設檔與日夜循環</UILabel>
+        <UILabel style="text">外觀預設檔（public/postfx/*.postfx.json）同時有後製（調色、光暈、AO）與光線（天空、太陽、月亮、星星、霧、曝光）。apply 在幾秒內漸變過去，太陽沿著天空移動。</UILabel>
+        <UILayout style="codeBox">
+          <UILabel style="codeLine">postfx.apply('postfx/island-night.postfx.json',</UILabel>
+          <UILabel style="codeLine">  { duration: 3 });</UILabel>
+        </UILayout>
+        <UILayout dir="h" gap="6">
+          <UIButton id="look-dawn" text="清晨" flex="1" onClick="look"/>
+          <UIButton id="look-day" text="下午" flex="1" onClick="look"/>
+          <UIButton id="look-dusk" text="黃昏" flex="1" onClick="look"/>
+          <UIButton id="look-night" text="夜晚" flex="1" onClick="look"/>
+        </UILayout>
+        <UILabel style="section">日夜循環</UILabel>
+        <UILabel style="text">一天裡的幾個時間點各一個預設檔，中間的時間自動內插。</UILabel>
+        <UILayout style="codeBox">
+          <UILabel style="codeLine">postfx.startDayCycle({ keys: [</UILabel>
+          <UILabel style="codeLine">  { hour: 6.3, preset: '…dawn…' }, …],</UILabel>
+          <UILabel style="codeLine">  secondsPerHour: 2 });</UILabel>
+        </UILayout>
+        <UIToggle id="dayCycle" text="開始日夜循環（一小時 2 秒）" onChange="dayCycle"/>
+        <UILayout style="box">
+          <UILabel style="hint">現在</UILabel>
+          <UILabel id="clock" style="stat">16:30</UILabel>
+          <UILabel id="lookName" style="field">島：下午</UILabel>
+        </UILayout>
       </UIScrollView>
     </UIStackView>
 

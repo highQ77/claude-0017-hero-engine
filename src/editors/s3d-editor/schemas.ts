@@ -17,6 +17,8 @@ import { UIPanel3D } from '../../ui3d';
 import { Brain, PathFollower, SteeringAgent } from '../../ai';
 import { StickToTerrain, Terrain } from '../../terrain';
 import { PostFxVolume } from '../../postfx/PostFxVolume';
+import { BakedLighting } from '../../render/bakedLighting';
+import { LightProbeGrid } from '../../render/lightProbes';
 
 export type FieldKind =
   | 'number'
@@ -732,6 +734,79 @@ export const SCHEMAS: readonly ComponentSchema[] = [
       { key: 'enabled', label: '啟用', kind: 'bool' },
     ],
   },
+  {
+    name: 'BakedLighting',
+    label: '烘焙的光影',
+    type: BakedLighting,
+    fields: [
+      {
+        key: 'lightMap',
+        label: '光照貼圖',
+        kind: 'text',
+        placeholder: 'models/ship/baked/{name}_Lightmap.hdr',
+        hint: '外部（例如 Blender）烘焙好的光照貼圖，相對 public/；{name} 換成模型最上層的物件名稱；.hdr 或 .png',
+      },
+      {
+        key: 'aoMap',
+        label: '環境遮蔽',
+        kind: 'text',
+        placeholder: 'models/ship/baked/{name}_AO.png',
+        hint: '烘焙好的 AO 貼圖（同上）',
+      },
+      {
+        key: 'intensity',
+        label: '亮度',
+        kind: 'number',
+        step: 0.05,
+        min: 0,
+        hint: '光照貼圖的倍率（1 = 和烘焙的一樣）',
+      },
+      { key: 'aoIntensity', label: 'AO 強度', kind: 'number', step: 0.05, min: 0, max: 1 },
+      {
+        key: 'unlit',
+        label: '不受燈光影響',
+        kind: 'bool',
+        hint: '打勾：光影全部烘焙好（底色 × 光照貼圖 × AO）；不勾：保留原本的材質，光照貼圖當額外的間接光',
+      },
+      {
+        key: 'uv',
+        label: 'UV',
+        kind: 'number',
+        step: 1,
+        min: 0,
+        max: 1,
+        hint: '貼圖用第幾組 UV（Blender 的光照貼圖常用第二組：1）',
+      },
+    ],
+  },
+  {
+    name: 'LightProbeGrid',
+    label: '光照探針格子',
+    type: LightProbeGrid,
+    fields: [
+      {
+        key: 'file',
+        label: '烘焙結果',
+        kind: 'text',
+        placeholder: '（在光線模式烘焙）',
+        hint: '光線模式的「光照探針」烘焙後自動填上（public/probes/*.probes.json）',
+      },
+      { key: 'size', label: '範圍', kind: 'vec3', step: 0.5, default: [10, 4, 10] },
+      { key: 'counts', label: '探針數量', kind: 'vec3', step: 1, default: [3, 2, 3], hint: '每個方向幾個（1～16）' },
+      { key: 'intensity', label: '亮度', kind: 'number', step: 0.05, min: 0 },
+      {
+        key: 'replaceAmbient',
+        label: '取代天空光',
+        kind: 'number',
+        step: 0.05,
+        min: 0,
+        max: 1,
+        hint: '在範圍裡時天空光減少多少（1：洞穴、室內完全不被天空照亮）',
+      },
+      { key: 'blend', label: '漸變距離', kind: 'number', step: 0.5, min: 0, hint: '範圍外面多遠開始漸變（公尺）' },
+      { key: 'enabled', label: '啟用', kind: 'bool' },
+    ],
+  },
 ];
 
 export const schemaOf = (name: string) => SCHEMAS.find((s) => s.name === name);
@@ -803,6 +878,8 @@ export const NEW_COMPONENT: Record<string, unknown> = {
   CameraViewport: { x: 0.72, y: 0.05, width: 0.25, height: 0.3 },
   UIPanel3D: {},
   PostFxVolume: { preset: '', shape: 'box', size: [10, 6, 10] },
+  BakedLighting: { lightMap: '', aoMap: '' },
+  LightProbeGrid: { size: [10, 4, 10], counts: [3, 2, 3] },
 };
 
 /** 元件的顯示名稱 */

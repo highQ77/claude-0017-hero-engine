@@ -16,6 +16,7 @@ import {
   POSTFX_FORMAT,
   POSTFX_VERSION,
   type PostFxPresetBase,
+  type PostFxPresetEnvironment,
   type PostFxPresetFile,
   checkPostFxFile,
   hexText,
@@ -75,6 +76,8 @@ interface Doc {
   name: string;
   base: PostFxPresetBase;
   settings: PostFxSettings;
+  /** 外觀預設檔的光線（真實光影；在 3D 場景編輯器的光線模式編輯）；省略時不改光線 */
+  environment?: PostFxPresetEnvironment;
 }
 
 let doc: Doc = { name: '', base: 'defaults', settings: defaultPostFxSettings() };
@@ -95,11 +98,22 @@ const game = new GameLink();
 const undoStack: string[] = [];
 const redoStack: string[] = [];
 let pending: string | null = null;
-const snapshot = () => JSON.stringify({ name: doc.name, base: doc.base, settings: settingsDiff(doc.settings) });
+const snapshot = () =>
+  JSON.stringify({
+    name: doc.name,
+    base: doc.base,
+    settings: settingsDiff(doc.settings),
+    environment: doc.environment,
+  });
 
 function restore(text: string): void {
-  const s = JSON.parse(text) as { name: string; base: PostFxPresetBase; settings: PostFxPresetFile['settings'] };
-  doc = { name: s.name, base: s.base, settings: fullSettings(s.settings) };
+  const s = JSON.parse(text) as {
+    name: string;
+    base: PostFxPresetBase;
+    settings: PostFxPresetFile['settings'];
+    environment?: PostFxPresetEnvironment;
+  };
+  doc = { name: s.name, base: s.base, settings: fullSettings(s.settings), environment: s.environment };
 }
 
 /** 預設檔的設定 → 完整的設定（沒寫的用預設值） */
@@ -115,6 +129,7 @@ function toFile(): PostFxPresetFile {
   };
   if (doc.name) file.name = doc.name;
   if (doc.base !== 'defaults') file.base = doc.base;
+  if (doc.environment !== undefined) file.environment = structuredClone(doc.environment);
   if (Object.keys(editorMeta).length) file.editor = editorMeta;
   return file;
 }
@@ -149,7 +164,8 @@ function change(fn: () => void, done = true, rebuild = false): void {
 /** 把設定交給預覽（與即時套用的遊戲） */
 function pushPreview(): void {
   preview.setSettings(doc.settings);
-  game.update(settingsDiff(doc.settings));
+  preview.setPresetEnvironment(doc.environment ?? null);
+  game.update(settingsDiff(doc.settings), doc.environment);
   updateEnvNote();
 }
 
@@ -301,6 +317,7 @@ async function openFile(name: string): Promise<void> {
           name: restored.name ?? '',
           base: restored.base ?? 'defaults',
           settings: fullSettings(restored.settings),
+          environment: restored.environment,
         };
         afterHistory();
       } else storage.remove(`${KEY}/backup`);
@@ -315,7 +332,12 @@ async function openFile(name: string): Promise<void> {
 /** 換成這個預設檔的內容 */
 function load(file: PostFxPresetFile, name: string | null): void {
   fileName = name;
-  doc = { name: file.name ?? '', base: file.base ?? 'defaults', settings: fullSettings(file.settings) };
+  doc = {
+    name: file.name ?? '',
+    base: file.base ?? 'defaults',
+    settings: fullSettings(file.settings),
+    environment: file.environment,
+  };
   editorMeta = { ...(file.editor ?? {}) };
   savedText = name === null ? '' : stringifyPostFxFile({ ...file, editor: undefined });
   // 重新整理成存檔的寫法（舊檔案的欄位順序不同也不算修改）
@@ -681,6 +703,49 @@ function renderParams(): void {
     );
     if (doc.base === 'current')
       body.append(h('div', 'note', '只會寫入和預設值不同的欄位；套用時只改這些欄位，其他保持遊戲目前的值'));
+    root.append(sec);
+  }
+
+  // 光線（外觀預設檔的 environment）
+  {
+    const [sec, body] = section('environment', '光線（外觀）');
+    const env = doc.environment;
+    const has = env !== undefined;
+    body.append(
+      checkRow(
+        '帶光線',
+        has,
+        (v) => change(() => (doc.environment = v ? {} : undefined), true, true),
+        '打勾：套用這個預設檔時，真實光影（天空、太陽、霧、曝光）也一起換——「外觀預設檔」。光線在 3D 場景編輯器的光線模式調整，用「把光線存進預設檔」寫回這裡',
+      ),
+    );
+    if (env === false) body.append(h('div', 'note', '套用時關掉真實光影'));
+    else if (env) {
+      const keys = Object.entries(env);
+      body.append(
+        h(
+          'div',
+          'note',
+          keys.length
+            ? keys.map(([k, v]) => `${k} ${typeof v === 'string' ? v || '自動' : v}`).join('、')
+            : '（全部用預設值：下午 3 點的物理天空）',
+        ),
+      );
+      const open = h('button', 'small', '在場景編輯器調整 ↗');
+      open.title = '打開 3D 場景編輯器（用這個預設檔的場景），按「☀ 光線」調整後「把目前的光線存進預設檔」';
+      open.addEventListener('click', () => {
+        const scene = Object.entries(usage).find(([url]) => url === `postfx/${fileName}`)?.[1]?.[0];
+        window.open(
+          `s3d-editor.html?lighting=1${scene ? `&file=${encodeURIComponent(scene.replace(/^scenes\//, ''))}` : ''}`,
+          'hero-s3d-editor',
+        );
+      });
+      const clear = h('button', 'small', '移除光線');
+      clear.addEventListener('click', () => change(() => (doc.environment = undefined), true, true));
+      const r = h('div', 'row wide');
+      r.append(open, clear);
+      body.append(r);
+    }
     root.append(sec);
   }
 
@@ -1311,6 +1376,12 @@ $<HTMLInputElement>('imageInput').addEventListener('change', async (ev) => {
 
 function updateEnvNote(): void {
   $('envNote').hidden = !preview.environmentOn;
+  // 預設檔帶光線時「燈光」選單沒有作用（測試場景用預設檔的光線）
+  const select = $<HTMLSelectElement>('lightSelect');
+  select.disabled = preview.usesPresetEnvironment;
+  select.title = preview.usesPresetEnvironment
+    ? '這個預設檔帶光線（外觀預設檔）：預覽用它的光線'
+    : '測試場景的光線：自己的燈光，或真實光影（天空、太陽）的時段';
 }
 
 // ───────── 比較、對焦、示波器 ─────────
@@ -1595,7 +1666,15 @@ $('gameGetBtn').addEventListener('click', async () => {
   if (!id) return;
   try {
     const r = await game.get(id);
-    change(() => (doc.settings = fullSettings(r.settings)), true, true);
+    change(
+      () => {
+        doc.settings = fullSettings(r.settings);
+        // 遊戲開著真實光影時連光線一起讀進來（外觀預設檔）；沒開時保留預設檔原本的光線
+        if (r.environment) doc.environment = r.environment;
+      },
+      true,
+      true,
+    );
     toast(`已讀進遊戲目前的設定${r.preset ? `（遊戲正在用 ${r.preset}）` : ''}`);
   } catch (error) {
     toast((error as Error).message, true);
@@ -1608,7 +1687,7 @@ $('gameLiveBtn').addEventListener('click', () => {
     game.stopLive();
     toast('停止即時套用：遊戲恢復原本的設定');
   } else {
-    game.startLive(id, settingsDiff(doc.settings));
+    game.startLive(id, settingsDiff(doc.settings), doc.environment);
     toast('即時套用中：編輯器的每個修改都會馬上出現在遊戲裡');
   }
   renderGames();

@@ -1,0 +1,22 @@
+{
+  "format": "hero-postfx",
+  "version": 1,
+  "name": "島：下午",
+  "settings": {
+    "ao": {
+      "enabled": true,
+      "radius": 2,
+      "intensity": 0.5
+    }
+  },
+  "environment": {
+    "hour": 16.5,
+    "clouds": 0.35,
+    "haze": 3,
+    "sun": 5,
+    "ambient": 1,
+    "fog": 0.005,
+    "exposure": 0.5,
+    "shadowArea": 192
+  }
+}

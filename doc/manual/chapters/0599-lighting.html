@@ -1,0 +1,133 @@
+<!-- group: 核心 -->
+<h1>光線與外觀</h1>
+<p class="lead">場景的光線（天空、太陽、月亮、星星、天空光、霧、曝光、陰影）在 <a href="#/scene-editor">3D 場景編輯器</a>的<b>光線模式</b>（工具列「☀ 光線」或按 L）調整。光線可以和後製（調色、光暈…）一起存成<b>外觀預設檔</b> <code>public/postfx/名稱.postfx.json</code>：遊戲用 <code>postfx.apply(外觀預設檔, { duration: 3 })</code> 從白天慢慢變成黃昏，<code>postfx.startDayCycle</code> 做日夜循環，<code>PostFxVolume</code>（後製範圍）也能帶光線（走進洞穴時變暗）。另外有陰影品質（畫質選項）、外部烘焙的光照貼圖（<code>BakedLighting</code>）、光照探針（<code>LightProbeGrid</code>）。</p>
+
+<h2>光線模式（3D 場景編輯器）</h2>
+<p>按工具列的「☀ 光線」（L），右邊的屬性面板換成光線面板：</p>
+<ul>
+  <li><b>看法</b>（只在編輯器裡，不存檔）：
+    <ul>
+      <li><b>乾淨的畫面</b>：藏起格線、圖示、選取框、控制器、碰撞體、範圍的線框，看真正的光影。</li>
+      <li><b>亮度熱圖</b>：畫面換成亮度的顏色（下面有圖例：太暗 → 剛好 → 偏亮 → 快過曝 → 過曝），找太暗、過曝的地方。</li>
+      <li><b>照射範圍</b>、<b>陰影範圍</b>：點光源、聚光燈照得到多遠；平行光的陰影涵蓋哪裡（陰影太模糊時把範圍縮小）。</li>
+      <li><b>預覽時間</b>：拖曳看一天裡其他時間的樣子（按 ▶ 自動播），不改場景；「用這個時間」才寫進設定。</li>
+    </ul></li>
+  <li><b>外觀預設檔</b>：選場景用的預設檔（場景設定的 <code>&lt;postfx src&gt;</code>）。「把目前的光線存進預設檔」把現在的光線寫進預設檔的 <code>environment</code>；「清掉場景的光線覆寫」：場景自己的 <code>&lt;environment&gt;</code> 拿掉，用預設檔的光線。「編輯」在<a href="#/postfx-editor">後製編輯器</a>打開它（調色、光暈）。</li>
+  <li><b>真實光影</b>：
+    <ul>
+      <li>時間（快速選：日出、早上、正午、下午、黃昏、藍調、夜晚）、方位（轉動太陽的路徑）。</li>
+      <li>天空：<b>物理天空</b>（大氣散射、雲、混濁）、<b>全景圖</b>（<code>public</code> 裡的 .hdr，可以旋轉、模糊、調亮度）、<b>漸層天空</b>（天頂、地平線、地面三個顏色，風格化的遊戲）。三種都會產生天空光與反射。</li>
+      <li>太陽的亮度與顏色（空白：照時間自動，越低越橘）；月亮的亮度與顏色（太陽在地平線下時換成月光）；星星；夜裡的天空光。</li>
+      <li>天空光（環境光的強度）、霧（濃度與顏色，空白：地平線的天空顏色）、曝光、色調映射。</li>
+      <li>陰影：開關、範圍（跟著攝影機，範圍越小越清楚）、解析度。</li>
+    </ul></li>
+  <li><b>陰影品質</b>：場景設定的 <code>&lt;lighting quality="…"/&gt;</code>（見下面），在編輯器裡可以先看低品質的樣子。</li>
+  <li><b>場景的燈</b>：列出所有的燈（點名稱選取）。<b>只看</b>：其他燈暫時不發光；<b>關掉所有的燈</b>：只看天空光與太陽（都不存檔）。直接改亮度、顏色。開著真實光影時，平行光、環境光、半球光會標「被真實光影取代」（它們不發光，見 <code>replaceLights</code>）。</li>
+  <li><b>光照探針</b>：場景裡的光照探針格子，按「烘焙」（見下面）。</li>
+</ul>
+<p>場景設定（沒選任何物件時的屬性面板）的「真實光影」只有開關與摘要，按「☀ 打開光線模式」到這裡調。</p>
+
+<h2>外觀預設檔</h2>
+<p>後製預設檔加上 <code>environment</code> 欄位就是外觀預設檔：套用時後製與光線一起換，用同樣的秒數漸變（數字、顏色內插，時間走最短的路：23 點到 1 點經過午夜；天空的種類、全景圖到一半時切換）。</p>
+<script type="text/plain" class="example" data-lang="json" data-run="false" data-title="public/postfx/dusk.postfx.json">
+{
+  "format": "hero-postfx",
+  "version": 1,
+  "name": "黃昏",
+  "settings": {
+    "bloom": {
+      "enabled": true,
+      "strength": 0.4
+    },
+    "color": {
+      "enabled": true,
+      "saturation": 1.1
+    }
+  },
+  "environment": {
+    "hour": 17.6,
+    "haze": 4.5,
+    "fog": 0.006,
+    "exposure": 0.7
+  }
+}
+</script>
+<ul>
+  <li><code>environment</code> 只寫要改的欄位（沒寫的用預設值；<code>base: "current"</code> 的預設檔沿用目前的值）；<code>false</code>：套用時關掉真實光影；沒有這個欄位：不改光線（只是後製預設檔）。</li>
+  <li>場景檔 <code>&lt;Settings&gt;&lt;postfx src="postfx/dusk.postfx.json"/&gt;&lt;/Settings&gt;</code>：預設檔的光線是底層，場景自己的 <code>&lt;environment&gt;</code> 蓋在上面（只寫要改的欄位）。</li>
+  <li>後製範圍（<code>PostFxVolume</code>）的預設檔帶光線時，攝影機進到範圍裡光線也跟著變（邊緣漸變），例如洞穴裡曝光變高、霧變濃。只在開著真實光影時有作用。</li>
+  <li>地形編輯器的光線預覽也可以選外觀預設檔；「加到遊戲場景」會寫成 <code>&lt;postfx src&gt;</code>。</li>
+</ul>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="白天變成夜晚">
+import { postfx } from './engine';
+
+// 先下載、預先編譯（第一次切換不會頓一下；全景圖也會先下載）
+await postfx.prewarmPresets(['postfx/day.postfx.json', 'postfx/dusk.postfx.json', 'postfx/night.postfx.json']);
+await postfx.apply('postfx/day.postfx.json');
+// 3 秒內變成黃昏：太陽沿著天空落下、顏色變暖、光暈變強
+await postfx.apply('postfx/dusk.postfx.json', { duration: 3 });
+await postfx.apply('postfx/night.postfx.json', { duration: 4 });
+</script>
+
+<h2>日夜循環</h2>
+<p>一天裡的幾個時間點各一個外觀預設檔，中間的時間自動內插；太陽、月亮照實際的時間移動。</p>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="日夜循環">
+import { engine, input, postfx } from './engine';
+
+await postfx.startDayCycle({
+  keys: [
+    { hour: 6.3, preset: 'postfx/dawn.postfx.json' },
+    { hour: 13, preset: 'postfx/day.postfx.json' },
+    { hour: 17.6, preset: 'postfx/dusk.postfx.json' },
+    { hour: 22, preset: 'postfx/night.postfx.json' },
+  ],
+  hour: 8, // 從早上 8 點開始
+  secondsPerHour: 30, // 一天 12 分鐘
+});
+engine.on('update', () => {
+  const cycle = postfx.dayCycle;
+  if (cycle && input.wasPressed('KeyN')) cycle.hour = 21; // 跳到晚上
+});
+// 換成固定的外觀前先停掉（循環開著時每幀會蓋掉設定）
+// postfx.stopDayCycle();
+</script>
+<p>場景檔：<code>&lt;dayCycle keys="6.3 postfx/dawn.postfx.json, 13 postfx/day.postfx.json, 22 postfx/night.postfx.json" hour="8" secondsPerHour="30"/&gt;</code>。</p>
+
+<h2>陰影品質</h2>
+<p>遊戲的畫質選項：<code>render.shadowQuality = 'low'</code>，或場景設定 <code>&lt;lighting quality="medium"/&gt;</code>。</p>
+<table>
+  <tr><th>品質</th><th>陰影貼圖最大</th><th>說明</th></tr>
+  <tr><td><code>off</code></td><td>—</td><td>沒有陰影</td></tr>
+  <tr><td><code>low</code></td><td>1024</td><td>點光源不投射陰影（最貴：六張陰影貼圖）</td></tr>
+  <tr><td><code>medium</code></td><td>2048</td><td></td></tr>
+  <tr><td><code>high</code></td><td>4096</td><td>預設</td></tr>
+  <tr><td><code>ultra</code></td><td>8192</td><td></td></tr>
+</table>
+<p>燈自己的 <code>shadowMapSize</code> 比上限大時用上限；真實光影的太陽也一樣。</p>
+
+<h2>烘焙的光照貼圖（BakedLighting）</h2>
+<p>在 Blender 等工具烘焙好的光照貼圖（Lightmap）與環境遮蔽（AO），用 <code>BakedLighting</code> 元件套到同一個實體的模型：路徑裡的 <code>{name}</code> 換成模型最上層的物件名稱（每個物件一組貼圖）。</p>
+<script type="text/plain" class="example" data-lang="xml" data-run="false" data-title="烘焙好光影的船">
+<Entity id="ship" name="船">
+  <Transform/>
+  <Model url="models/ship/ship.glb"/>
+  <BakedLighting lightMap="models/ship/baked/{name}_Lightmap.hdr" aoMap="models/ship/baked/{name}_AO.png" uv="1"/>
+</Entity>
+</script>
+<ul>
+  <li><code>unlit="true"</code>（預設）：光影全部烘焙好，材質換成不受燈光影響的（底色 × 光照貼圖 × AO），底色用原本的貼圖（沒有時用自發光貼圖：Blender 匯出烘焙底色時常放在那裡）。<code>unlit="false"</code>：保留原本的物理材質，光照貼圖當額外的間接光（角色的手電筒仍然照得亮）。</li>
+  <li><code>uv</code>：貼圖用第幾組 UV（Blender 的光照貼圖常用第二組：1）；<code>intensity</code>、<code>aoIntensity</code>：亮度與 AO 強度。</li>
+  <li>自己載入模型時：<code>applyBakedLighting(物件, 設定)</code>，或 <code>loadBakedTexture</code> + <code>bakedMaterial</code> 自己組（<code>projects/hero-desert</code> 這樣做：之後還要換成自己的表面材質）。</li>
+  <li>烘焙好的光影不會再投射即時陰影（會暗兩次）：烘焙過的模型關掉 <code>castShadow</code>。</li>
+</ul>
+
+<h2>光照探針（LightProbeGrid）</h2>
+<p>洞穴、室內不應該被天空照亮：在那裡放一個<b>光照探針格子</b>（3D 場景編輯器「加入元件」→「光照探針格子」，設定範圍與每個方向幾個探針），在光線模式按「烘焙」。編輯器在每個探針的位置拍一張六面的環境圖，存成 <code>public/probes/場景-實體.probes.json</code>。遊戲裡攝影機進到範圍時，天空光換成探針的光（<code>replaceAmbient</code>，邊緣 <code>blend</code> 公尺內漸變）。</p>
+<ul>
+  <li>場景的光線、燈、模型改了之後要重新烘焙（烘焙時會藏起編輯器的輔助線）。</li>
+  <li>烘焙結果是球諧係數（每個探針 27 個數字），檔案很小；<code>sampleLightProbes</code> 可以拿某個位置的光（自己的特效配合環境亮度）。</li>
+  <li>開著真實光影時調的是天空光的比例；沒開時調場景環境貼圖的強度。</li>
+</ul>
+
+<h2>範例</h2>
+<div class="tip"><code>projects/official-demo-012-terrain</code> 的「光線」分頁：四個外觀預設檔（清晨、下午、黃昏、夜晚：月光、星星）用 <code>postfx.apply</code> 漸變，或開始日夜循環。<code>projects/hero-racing</code> 的天空是場景設定的 <code>environment</code>（<code>skyMode="hdr"</code> 的全景圖，太陽的方向對準全景圖裡的太陽）。<code>projects/hero-desert</code> 用 <code>loadBakedTexture</code>、<code>bakedMaterial</code> 套 Blender 烘焙的光影（星空與月亮是自己畫的風格化版本）。</div>

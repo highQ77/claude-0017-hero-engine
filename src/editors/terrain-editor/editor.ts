@@ -117,7 +117,9 @@ import {
 import { TerrainView3D, type TerrainPoint } from './view';
 import { type Buf, expand, fullBuf, shrink } from './undoPatch';
 import { type LibraryItem, ObjectLibrary, loadGltf } from './library';
-import { type SceneModelRef, scenesUsing, setXmlSceneSetting } from './sceneRefs';
+import { type SceneModelRef, scenesUsing } from './sceneRefs';
+import { setXmlSceneAttribute, setXmlSceneSetting } from '../shared/sceneXml';
+import { loadPostFxPreset, presetEnvironment } from '../../postfx/postfxFile';
 import {
   SURFACES,
   SURFACE_KINDS,
@@ -279,6 +281,8 @@ const prefs = preferences('hero-terrain-editor', {
     clouds: 0.35,
     haze: 3,
     exposure: 0.5,
+    /** 外觀預設檔（postfx/*.postfx.json，帶光線的）：真實光影用它的設定；空字串：用上面的滑桿 */
+    look: '',
     /** 環境光遮蔽（後製的 GTAO；遊戲裡是場景設定 postfx 的 ao） */
     ao: false,
     aoIntensity: 1,
@@ -6272,7 +6276,18 @@ function renderLighting(): void {
   $<HTMLInputElement>('lightExposure').value = String(l.exposure ?? 0.5);
   // 真實光影時霧的顏色是天空的顏色
   $<HTMLInputElement>('lightFogColor').disabled = real;
-  if (l.on && real) {
+  const look = real ? (l.look ?? '') : '';
+  $('lightSliders').hidden = !!look;
+  renderLookSelect(look);
+  if (l.on && real && look) {
+    view.setLighting(null);
+    void lookEnvironment(look).then((env) => {
+      // 選單已經換掉時不套用
+      if ((prefs.get('lighting').look ?? '') !== look || !prefs.get('lighting').on) return;
+      view.setEnvironment(env ?? environmentFromLighting());
+      if (!env) setStatus(`${look} 沒有帶光線：用滑桿的設定（在 3D 場景編輯器的光線模式把光線存進預設檔）`, false);
+    });
+  } else if (l.on && real) {
     view.setLighting(null);
     view.setEnvironment(environmentFromLighting());
   } else {
@@ -6289,6 +6304,41 @@ function renderLighting(): void {
   view.setAO(ao);
   $('toSceneRow').hidden = !(l.on && real) && !ao;
   renderCode();
+}
+
+/** 外觀預設檔的清單（打開光線預覽時讀一次） */
+let lookFiles: string[] | null = null;
+function renderLookSelect(look: string): void {
+  const sel = $<HTMLSelectElement>('lightLook');
+  if (lookFiles === null) {
+    lookFiles = [];
+    fetch('/__postfx/files', { cache: 'no-store' })
+      .then((r) => (r.ok ? (r.json() as Promise<{ name: string }[]>) : []))
+      .then((list) => {
+        lookFiles = list.map((f) => `postfx/${f.name}`);
+        renderLookSelect(prefs.get('lighting').look ?? '');
+      })
+      .catch(() => {});
+  }
+  const options = ['', ...lookFiles];
+  if (look && !options.includes(look)) options.push(look);
+  sel.replaceChildren(
+    ...options.map((v) =>
+      el('option', { value: v }, v ? v.replace(/^postfx\//, '').replace(/\.postfx\.json$/, '') : '（用滑桿）'),
+    ),
+  );
+  sel.value = look;
+}
+
+/** 外觀預設檔的光線（沒帶光線時 null） */
+async function lookEnvironment(url: string): Promise<EnvironmentSettings | null> {
+  try {
+    const file = await loadPostFxPreset(url);
+    return presetEnvironment(file, null, 'defaults') ?? null;
+  } catch (e) {
+    setStatus(`讀不到 ${url}：${(e as Error).message}`, false);
+    return null;
+  }
 }
 
 /** AO 的設定（沒開時 null；遊戲的場景設定 postfx.ao 用同一組） */
@@ -6323,10 +6373,17 @@ async function environmentToScene(): Promise<void> {
     return void (await showAlert('專案裡還沒有場景用到這塊地形。先在 3D 場景編輯器把地形拖進場景並存檔。'));
   const pick = sceneList.find((s) => s.name === prefs.get('sceneRef')) ?? sceneList[0];
   const l = prefs.get('lighting');
-  const env = l.on && l.realistic ? environmentFromLighting() : null;
+  const look = l.on && l.realistic ? (l.look ?? '') : '';
+  const env = l.on && l.realistic && !look ? environmentFromLighting() : null;
   const ao = aoFromLighting();
-  if (!env && !ao) return;
-  const what = [env ? '真實光影（environment）' : '', ao ? 'AO（postfx 的 ao）' : ''].filter(Boolean).join('、');
+  if (!env && !ao && !look) return;
+  const what = [
+    env ? '真實光影（environment）' : '',
+    look ? `外觀預設檔（postfx src="${look}"）` : '',
+    ao ? 'AO（postfx 的 ao）' : '',
+  ]
+    .filter(Boolean)
+    .join('、');
   const ok = await showConfirm(
     `把${what}寫進場景「${pick.name}」的設定？之後遊戲與 3D 場景編輯器都是現在的樣子。${ao ? '遊戲的 engine.ts 要裝 PostProcessingPlugin，AO 才有效果（3D 場景編輯器會自動裝）。' : ''}${sceneList.length > 1 ? '（要寫進別的場景：先在「物件」面板的「場景的物件」選它）' : ''}`,
     { ok: '寫進場景' },
@@ -6343,11 +6400,13 @@ async function environmentToScene(): Promise<void> {
     if (xml) {
       body = text;
       if (env) body = setXmlSceneSetting(body, 'environment', env as Record<string, number>);
+      if (look) body = setXmlSceneAttribute(body, 'postfx', 'src', look);
       if (aoAttrs) body = setXmlSceneSetting(body, ['postfx', 'ao'], aoAttrs);
     } else {
       const data = parseSceneFile(text);
       const settings = { ...(data.settings ?? {}) };
       if (env) settings.environment = env;
+      if (look) settings.postfx = { ...((settings.postfx as Record<string, unknown>) ?? {}), src: look };
       if (aoAttrs) settings.postfx = { ...((settings.postfx as Record<string, unknown>) ?? {}), ao: aoAttrs };
       data.settings = settings;
       body = stringifySceneFile(data);
@@ -6387,6 +6446,10 @@ $<HTMLInputElement>('lightFogColor').oninput = (e) => {
 };
 $<HTMLInputElement>('aoOn').onchange = (e) => {
   prefs.set('lighting', { ...prefs.get('lighting'), ao: (e.target as HTMLInputElement).checked });
+  renderLighting();
+};
+$<HTMLSelectElement>('lightLook').onchange = (e) => {
+  prefs.set('lighting', { ...prefs.get('lighting'), look: (e.target as HTMLSelectElement).value });
   renderLighting();
 };
 $<HTMLInputElement>('lightReal').onchange = (e) => {

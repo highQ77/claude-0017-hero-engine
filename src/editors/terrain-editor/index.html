@@ -418,9 +418,12 @@
           <div id="lightBox">
             <div class="row"><label>渲染</label><label class="hint" style="margin:0" title="物理天空（大氣散射、雲）、天空光（環境貼圖：暗面、反光是天空的顏色）、跟著攝影機的太陽陰影、大氣的霧、ACES 色調映射。遊戲裡用場景設定 environment 或 setEnvironment"><input id="lightReal" type="checkbox" /> 真實光影（天空、天空光、陰影）</label></div>
             <div id="lightRealBox">
+              <div class="row"><label>外觀</label><select id="lightLook" title="外觀預設檔（postfx/*.postfx.json）：帶光線的預設檔直接用它的天空、太陽、霧、曝光（在 3D 場景編輯器的光線模式調整）；「加到遊戲場景」寫成 &lt;postfx src&gt;"></select></div>
+              <div id="lightSliders">
               <div class="row"><label>雲量</label><input id="lightClouds" type="range" min="0" max="1" step="0.05" /></div>
               <div class="row"><label>混濁</label><input id="lightHaze" type="range" min="1" max="10" step="0.5" title="空氣的混濁程度：1 很清澈、10 霧濛濛" /></div>
               <div class="row"><label>曝光</label><input id="lightExposure" type="range" min="0.1" max="1.5" step="0.05" /></div>
+              </div>
             </div>
             <div class="row"><label>時間</label><div class="pair"><input id="lightHour" type="range" min="0" max="24" step="0.25" /><span class="val" id="lightHourVal"></span></div></div>
             <div class="row"><label>方位</label><div class="pair"><input id="lightAzimuth" type="range" min="0" max="360" step="5" title="轉動太陽的路徑" /><span class="val" id="lightAzimuthVal"></span></div></div>

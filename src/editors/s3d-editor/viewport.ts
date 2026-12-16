@@ -35,6 +35,7 @@ import { scriptListCodec } from '../../scripts/ScriptList';
 import { ParticlePlugin } from '../../particles';
 import { PostProcessingPlugin } from '../../postfx';
 import { PostFxVolume, type PostFxVolumeData, postFxVolumeCodec } from '../../postfx/PostFxVolume';
+import { LightingOverlay } from './lighting';
 import { AIPlugin, navGridFromFile, type NavGrid } from '../../ai';
 import { applySceneSettings, tick } from '../../scene';
 import { AudioPlugin } from '../../audio';
@@ -126,6 +127,12 @@ export class SceneViewport {
     transparent: true,
   });
   private collidersWanted = true;
+  /** 光線模式的畫面（燈的範圍、探針、熱圖…，見 lighting.ts） */
+  readonly lighting: LightingOverlay;
+  /** 乾淨的畫面（光線模式看光影時）：不畫格線、圖示、選取框、控制器、碰撞體、範圍 */
+  private clean = false;
+  /** 光線模式要後製外掛（亮度熱圖） */
+  private forcePostfx = false;
   /** 後製範圍的線框：實線是完整套用的範圍，淡的是開始漸變的地方（範圍外 blend 公尺） */
   private readonly volumes = new Map<string, { lines: THREE.Group; key: string }>();
   private readonly volumeMaterial = new THREE.LineBasicMaterial({ color: 0xffa94d, transparent: true, opacity: 0.6 });
@@ -234,8 +241,48 @@ export class SceneViewport {
     // 每幀：更新圖示、選取框、控制器位置（在繪製外掛同步之後、繪製之前）
     ecs.addSystem({ name: 'editor-overlay', phase: 'render', priority: 950, run: () => this.updateOverlay() });
 
+    this.lighting = new LightingOverlay({
+      engine: this.engine,
+      world: this.world,
+      render: this.render,
+      sync: this.sync,
+      needPostfx: (on) => {
+        if (this.forcePostfx === on) return;
+        this.forcePostfx = on;
+        this.settingsJson = '';
+        this.applySettings(this.lastData?.settings);
+      },
+    });
+
     this.installPointer();
     this.engine.start();
+  }
+
+  /** 編輯器自己的輔助物件（格線、圖示、選取框、線框…；烘焙光照探針時藏起來） */
+  helperObjects(): THREE.Object3D[] {
+    const out: THREE.Object3D[] = [
+      this.grid,
+      this.selectionBox,
+      this.hoverBox,
+      this.markers,
+      this.gizmo.getHelper(),
+      ...this.extraBoxes,
+      ...[...this.icons.values()].map((i) => i.group),
+      ...[...this.colliders.values()].map((c) => c.lines),
+      ...[...this.volumes.values()].map((v) => v.lines),
+      ...this.lighting.objects(),
+    ];
+    if (this.navOverlay) out.push(this.navOverlay);
+    return out;
+  }
+
+  /** 乾淨的畫面：不畫格線、圖示、選取框、控制器、碰撞體、範圍（看真正的光影） */
+  get cleanView(): boolean {
+    return this.clean;
+  }
+  set cleanView(v: boolean) {
+    this.clean = v;
+    if (!this._playing) this.setOverlayVisible(true);
   }
 
   private get canvas(): HTMLCanvasElement {
@@ -277,7 +324,7 @@ export class SceneViewport {
     this.settingsJson = json;
     this.undoSettings?.();
     this.undoSettings = null;
-    const wantPostfx = settings?.postfx !== undefined;
+    const wantPostfx = settings?.postfx !== undefined || this.forcePostfx;
     if (wantPostfx && !this.engine.getPlugin('postfx')) this.engine.use(new PostProcessingPlugin());
     if (!wantPostfx && this.engine.getPlugin('postfx')) this.engine.removePlugin('postfx');
     try {
@@ -452,7 +499,7 @@ export class SceneViewport {
 
   set gridVisible(v: boolean) {
     this.gridWanted = v;
-    this.grid.visible = v && !this._playing;
+    this.grid.visible = v && !this._playing && !this.clean;
   }
 
   private onDragging(active: boolean): void {
@@ -561,7 +608,7 @@ export class SceneViewport {
       group.add(line);
       group.userData.editorId = id;
       group.matrixAutoUpdate = false;
-      group.visible = !this._playing;
+      group.visible = !this._playing && !this.clean;
       this.render.scene.add(group);
       this.icons.set(id, { group, kind });
     }
@@ -649,6 +696,12 @@ export class SceneViewport {
     if (cam && this.gizmo.camera !== cam) this.gizmo.camera = cam;
     this.updateColliders();
     this.updateVolumes();
+    this.lighting.update(this._playing, this.clean);
+    if (this.clean && !this._playing) {
+      this.selectionBox.visible = false;
+      this.hoverBox.visible = false;
+      for (const helper of this.extraBoxes) helper.visible = false;
+    }
   }
 
   // ───────── 階層的滑鼠提示 ─────────
@@ -727,7 +780,7 @@ export class SceneViewport {
   }
 
   private updateColliders(): void {
-    const show = this.collidersWanted && !this._playing;
+    const show = this.collidersWanted && !this._playing && !this.clean;
     const seen = new Set<string>();
     for (const [id, e] of this.sync.entries()) {
       const c = this.world.get(e, Collider);
@@ -775,7 +828,7 @@ export class SceneViewport {
 
   private updateVolumes(): void {
     const seen = new Set<string>();
-    if (!this._playing)
+    if (!this._playing && !this.clean)
       for (const [id, e] of this.sync.entries()) {
         const v = this.world.get(e, PostFxVolume);
         const t = this.world.get(e, Transform);
@@ -1057,13 +1110,14 @@ export class SceneViewport {
 
   private gridWanted = true;
   private setOverlayVisible(v: boolean): void {
-    this.grid.visible = v && this.gridWanted;
-    this.selectionBox.visible = v;
-    for (const icon of this.icons.values()) icon.group.visible = v;
-    this.gizmo.getHelper().visible = v;
-    if (this.navOverlay) this.navOverlay.visible = v && this.navWanted;
-    this.markers.visible = v;
-    this.gizmo.enabled = v;
+    const show = v && !this.clean;
+    this.grid.visible = show && this.gridWanted;
+    this.selectionBox.visible = show;
+    for (const icon of this.icons.values()) icon.group.visible = show;
+    this.gizmo.getHelper().visible = show;
+    if (this.navOverlay) this.navOverlay.visible = show && this.navWanted;
+    this.markers.visible = show;
+    this.gizmo.enabled = show;
   }
 
   /** 新物件放置的位置：攝影機繞轉的中心點（落在地面上，取到 0.5） */
@@ -1123,6 +1177,7 @@ export class SceneViewport {
     this.colliderMaterial.dispose();
     this.colliderSelected.dispose();
     for (const id of [...this.volumes.keys()]) this.removeVolume(id);
+    this.lighting.dispose();
     this.volumeMaterial.dispose();
     this.volumeFade.dispose();
     this.volumeSelected.dispose();

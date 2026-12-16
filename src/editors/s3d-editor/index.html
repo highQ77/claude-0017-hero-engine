@@ -205,6 +205,21 @@
         border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 6px 8px; }
       .f-json:focus { outline: none; border-color: var(--accent-lo); }
       .f-json.error { border-color: var(--error); }
+      /* 光線模式 */
+      .lighting .f-inline { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
+      .lighting .comp > div > .f-check, .lighting .comp > .f-check { display: flex; align-items: center; gap: 4px; margin: 3px 0; }
+      .lighting .f-inline .f-check { display: inline-flex; }
+      .lighting .f-inline > .f-num, .lighting .f-inline > input { flex: 1; min-width: 60px; }
+      .time-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+      .heat-legend { display: flex; gap: 4px; flex-wrap: wrap; margin: 2px 0 6px 22px; }
+      .heat-chip { font-size: 11px; padding: 1px 6px; border-radius: 4px; color: #fff; background: var(--c); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6); }
+      .light-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+      .light-name { background: none; border: none; padding: 0; color: var(--text); font-weight: 600; cursor: pointer; text-align: left; }
+      .light-name:hover { color: var(--accent-hi); text-decoration: underline; }
+      .light-kind { color: var(--muted); font-size: 11px; }
+      .light-tag { font-size: 10.5px; padding: 0 6px; border-radius: 8px; border: 1px solid var(--line); color: var(--muted); }
+      .light-tag.shadow { border-color: var(--accent); color: var(--accent-hi); }
+      #lightBtn.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
     </style>
   </head>
   <body>
@@ -242,6 +257,7 @@
         <span class="bar-label">顯示</span>
         <button id="gridBtn" class="on" title="顯示格線">格線</button>
         <button id="colliderBtn" class="on" title="顯示碰撞體的形狀（藍色線框）">碰撞體</button>
+        <button id="lightBtn" title="光線模式：天空、太陽、霧、燈、陰影品質、光照探針；看法（乾淨的畫面、亮度熱圖、時間預覽）只在編輯器（L 鍵）">☀ 光線</button>
         <button id="uiBtn" class="on" title="顯示／隱藏場景搭配的介面（UI 層，只顯示不能點；U 鍵切換）；要換哪些介面檔：不選物件，在屬性面板的「介面（UI 層）」設定">UI 層</button>
         <div class="divider"></div>
         <button id="uiEditBtn" title="在 UI 編輯器打開這個場景的介面（另一個分頁），修改會即時顯示在 UI 層">編輯 UI ↗</button>
@@ -277,8 +293,9 @@
         </div>
       </section>
       <aside class="right">
-        <div class="panel-head"><span class="title">屬性</span></div>
+        <div class="panel-head"><span class="title" id="propsTitle">屬性</span></div>
         <div class="panel-body" id="props"></div>
+        <div class="panel-body" id="lightingProps" hidden></div>
       </aside>
     </main>
     <script type="module" src="./editor.ts"></script>

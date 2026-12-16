@@ -5,7 +5,7 @@
 <h2>3D 文字、後製效果與著色器</h2>
 <ul>
   <li><strong>Text3D</strong>（<code>@engine/text3d</code>）：<code>mode: 'extrude'</code> 是有厚度的立體字（內建 helvetiker 英文字型，可以投影、加倒角）；<code>mode: 'flat'</code> 是畫在畫布上的平面文字，支援中文，<code>billboard: true</code> 時永遠面向攝影機（名牌、傷害數字）。</li>
-  <li><strong>PostProcessingPlugin</strong>（<code>@engine/postfx</code>）：光暈（bloom）、環境光遮蔽（ao）、景深（dof）、底片顆粒、暗角、調色（白平衡、陰影／中間調／亮部、分離色調、色相、自然飽和度）、LUT、反鋸齒。整組的風格用<a href="#/postfx-editor">後製編輯器</a>做成預設檔，<code>postfx.apply('postfx/night.postfx.json', { duration: 1.5 })</code> 慢慢換過去；一塊範圍（水下）用 <code>PostFxVolume</code> 元件。</li>
+  <li><strong>PostProcessingPlugin</strong>（<code>@engine/postfx</code>）：光暈（bloom）、環境光遮蔽（ao）、景深（dof）、底片顆粒、暗角、調色（白平衡、陰影／中間調／亮部、分離色調、色相、自然飽和度）、LUT、反鋸齒。整組的風格用<a href="#/postfx-editor">後製編輯器</a>做成預設檔，<code>postfx.apply('postfx/night.postfx.json', { duration: 1.5 })</code> 慢慢換過去；一塊範圍（水下）用 <code>PostFxVolume</code> 元件。預設檔也可以帶光線（外觀預設檔：天空、太陽、霧一起漸變），<code>postfx.startDayCycle</code> 做日夜循環，見<a href="#/lighting">光線與外觀</a>。</li>
   <li><strong>ShaderPlugin</strong>（<code>@engine/shaders</code>）：定義自訂材質與全畫面效果；內建溶解、全像投影、波浪、像素化、色差、雨落窗等預設。</li>
 </ul>
 <p><strong>雨落窗</strong>（<code>EffectPresets.rainOnWindow()</code>）：像隔著淋雨的玻璃看出去——大水滴一頓一頓往下滑、留下一串小水珠，小水滴會出現再蒸發，水滴折射後面的畫面，其他地方有一點水氣。加在 <code>'display'</code> 階段，2D 介面不受影響（介面畫在玻璃前面）。參數：<code>amount</code> 雨量（0~1）、<code>speed</code> 速度、<code>scale</code> 水滴密度、<code>distortion</code> 折射強度、<code>fog</code> 水氣模糊（像素）、<code>darken</code> 水氣變暗。範例專案 official-demo-000-start 的選單「畫面」分頁可以開關「雨滴玻璃」、調整雨量。</p>

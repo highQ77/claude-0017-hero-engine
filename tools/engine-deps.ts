@@ -40,6 +40,7 @@ export const ENGINE_DEPS = [
     'utils/SkeletonUtils.js',
     // 真實光影的物理天空（src/render/environment.ts）
     'objects/SkyMesh.js',
+    'lights/LightProbeGenerator.js',
     // 後製（TSL 節點）
     'tsl/display/BloomNode.js',
     // 毛玻璃（介面的 backdropBlur）

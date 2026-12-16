@@ -1,0 +1,38 @@
+{
+  "format": "hero-postfx",
+  "version": 1,
+  "name": "島：黃昏",
+  "settings": {
+    "bloom": {
+      "enabled": true,
+      "strength": 0.4,
+      "radius": 0.6,
+      "threshold": 0.9
+    },
+    "ao": {
+      "enabled": true,
+      "radius": 2,
+      "intensity": 0.5
+    },
+    "vignette": {
+      "enabled": true,
+      "offset": 1.1,
+      "darkness": 0.7
+    },
+    "color": {
+      "enabled": true,
+      "contrast": 1.05,
+      "saturation": 1.1
+    }
+  },
+  "environment": {
+    "hour": 17.6,
+    "clouds": 0.45,
+    "haze": 4.5,
+    "sun": 5,
+    "ambient": 1,
+    "fog": 0.006,
+    "exposure": 0.7,
+    "shadowArea": 192
+  }
+}

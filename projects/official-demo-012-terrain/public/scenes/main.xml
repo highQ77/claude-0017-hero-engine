@@ -2,12 +2,10 @@
   <SceneUI src="ui/scene.xml"/>
   <!-- 地形在地形編輯器編輯（/terrain-editor.html?file=island），存檔後開著的遊戲自動更新；
        玩家、AI、球、挖坑在 src/main.ts -->
+  <!-- 外觀：後製與光線（真實光影：天空、太陽、霧）放在外觀預設檔 public/postfx/island-day.postfx.json；
+       「光線」分頁用 postfx.apply 換成黃昏、夜晚，或開始日夜循環。在 3D 場景編輯器的「☀ 光線」調整、存回預設檔 -->
   <Settings background="#9fc4e8">
-    <fog color="#9fc4e8" near="120" far="300"/>
-    <environment hour="16.5" azimuth="0" clouds="0.35" haze="3" sun="5" ambient="1" exposure="0.5" shadowArea="192"/>
-    <postfx>
-      <ao enabled="true" radius="2" intensity=".5"/>
-    </postfx>
+    <postfx src="postfx/island-day.postfx.json"/>
   </Settings>
   <Entity id="camera" name="攝影機（跟著玩家）">
     <Transform position="6 17 38" rotation="-26.565 0 0"/>

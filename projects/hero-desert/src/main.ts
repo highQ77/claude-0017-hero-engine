@@ -9,7 +9,9 @@ import { Transform, create, load, previewScene } from '@engine/scene';
 import {
   MeshRenderer,
   OrbitControl,
+  bakedMaterial,
   create as createRender,
+  loadBakedTexture,
   type Mesh,
   type MeshBasicMaterial,
   type MeshStandardMaterial,
@@ -28,6 +30,8 @@ import perfMonitor from '@engine/packages/perf-monitor';
 import * as ui2d from '@engine/ui2d';
 
 // ───────── 幽靈船：套用 Blender 烘焙好的光照貼圖（Lightmap）與環境遮蔽（AO） ─────────
+// （用引擎的 loadBakedTexture、bakedMaterial；沒有寫程式的專案可以在場景檔用 BakedLighting 元件。
+//   這裡自己載入：之後還要換成 surfaces.ts 的表面材質、船帆的擺動，要拿到網格）
 // 最終顏色 = 底色 × 光照貼圖 × AO（和 Blender 的 build_baked_materials 相同），光影都已經烘焙好，不受場景燈光影響
 // 底色用模型裡內嵌的貼圖；光照貼圖原本是 EXR，用 node tools/exr-to-hdr.mjs 轉成 .hdr（重新烘焙後要再轉一次）
 const SHIP_DIR = 'models/ghost_ship_desert';
@@ -38,17 +42,12 @@ const AO_STRENGTH = 1;
 /** 月亮的亮度：超過光暈門檻（場景檔 bloom 的 threshold）的部分會向外發光，形成月暈 */
 const MOON_BRIGHTNESS = 10;
 
+/** 一個物件的烘焙貼圖（引擎的 loadBakedTexture：.hdr 改成一般貼圖的 UV 對應、不翻轉、AO 不做色彩轉換） */
 async function bakedMaps(name: string): Promise<{ lightMap: Texture; aoMap: Texture }> {
   const [lightMap, aoMap] = await Promise.all([
-    assets.load(`${SHIP_DIR}/baked/${name}_Lightmap.hdr`, 'hdr'),
-    assets.load(`${SHIP_DIR}/baked/${name}_AO.png`, 'texture'),
+    loadBakedTexture(`${SHIP_DIR}/baked/${name}_Lightmap.hdr`, 'light'),
+    loadBakedTexture(`${SHIP_DIR}/baked/${name}_AO.png`, 'ao'),
   ]);
-  // glTF 的 UV 是上下顛倒的慣例（和模型內嵌的貼圖一樣不翻轉）；.hdr 載入時預設是全景圖，要改回一般貼圖
-  lightMap.mapping = aoMap.mapping; // 一般貼圖的對應方式（UV）
-  lightMap.flipY = false;
-  aoMap.flipY = false;
-  aoMap.colorSpace = ''; // 不做色彩轉換（AO 是資料）
-  lightMap.needsUpdate = aoMap.needsUpdate = true;
   return { lightMap, aoMap };
 }
 
@@ -71,16 +70,13 @@ await Promise.all(
     if (!maps.has(name)) maps.set(name, bakedMaps(name));
     const { lightMap, aoMap } = await maps.get(name)!;
     const old = mesh.material as MeshStandardMaterial;
-    mesh.material = createRender.material({
-      basic: {
-        name: old.name,
-        map: old.emissiveMap, // 匯出時把烘焙的底色放在自發光貼圖
-        lightMap,
-        lightMapIntensity: Math.PI * LIGHTMAP_GAIN, // three.js 的基本材質會把光照貼圖除以 π，這裡乘回來
-        aoMap,
-        aoMapIntensity: AO_STRENGTH,
-        side: old.side,
-      },
+    // 引擎的 bakedMaterial：不受燈光影響的材質，底色 × 光照貼圖 × AO
+    mesh.material = bakedMaterial(old, {
+      map: old.emissiveMap, // 匯出時把烘焙的底色放在自發光貼圖
+      lightMap,
+      intensity: LIGHTMAP_GAIN,
+      aoMap,
+      aoIntensity: AO_STRENGTH,
     });
     old.dispose();
   }),

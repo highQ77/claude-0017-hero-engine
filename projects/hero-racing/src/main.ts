@@ -19,7 +19,7 @@ import { AI_PROFILES, AIDriver, CATCH_UP, CATCH_UP_GAP } from './ai';
 import { CAR_RADIUS, Car, type CarControls, DEFAULT_SPEC } from './car';
 import { engine, input, scenes, ui, world } from './engine';
 import { cinematicOn, setCinematic } from './cinematic';
-import { asphaltTexture, followSun, grassTexture, loadSky, mountainMesh, spawnSun } from './scenery';
+import { asphaltTexture, grassTexture, mountainMesh } from './scenery';
 import { AIEngineAudio, PlayerAudio, playMusic, preloadSounds, sfx, toggleMute } from './sound';
 import { type MeshData, Track } from './track';
 
@@ -51,7 +51,6 @@ interface Racer {
 
 let racers: Racer[] = [];
 let camera: Entity | undefined;
-let sun: Entity | undefined;
 /** 比賽時間（GO 之後開始算） */
 let clock = -COUNTDOWN;
 /** ready：等玩家按 GO（攝影機繞著車子轉）；countdown：倒數；racing：比賽中；finished：玩家完賽 */
@@ -482,11 +481,6 @@ engine.on('update', (time) => {
   if (p.impact > 3) shake = Math.min(0.5, p.impact * 0.04);
 
   for (const r of racers) r.car.sync();
-  // 太陽跟著玩家：陰影貼圖只涵蓋車子附近（解析度高）；往車頭方向偏一點，前面的陰影也看得到
-  if (sun !== undefined) {
-    const car = racers[0].car;
-    followSun(world, sun, car.x - Math.sin(car.heading) * 12, car.z - Math.cos(car.heading) * 12);
-  }
   updateCamera(dt, time.elapsed);
   updateHud(dt);
   updateOverlays();
@@ -506,7 +500,6 @@ scenes.register(
   sceneCreate.sceneFromFile('main', await load.sceneFile('scenes/main.xml'), {
     setup(_w, spawned) {
       camera = spawned.entities.get('camera');
-      sun = spawnSun(world);
       buildTrack();
       createRacers();
       // 電影感預設關閉（按 V 開啟；景深對焦在玩家的車上）
@@ -516,12 +509,12 @@ scenes.register(
       stopAudio();
       for (const r of racers) r.car.dispose();
       racers = [];
-      camera = sun = undefined;
+      camera = undefined;
     },
   }),
 );
-// 天空（HDR）：背景與環境貼圖（反射、環境光）；音效先下載（按 GO 後馬上能播）
-await Promise.all([loadSky(), preloadSounds()]);
+// 音效先下載（按 GO 後馬上能播）；天空的 HDR 全景圖由場景檔的 environment 載入（載入場景前先下載）
+await preloadSounds();
 scenes.load(previewScene() ?? 'main');
 
 engine.start();

@@ -1,0 +1,40 @@
+{
+  "format": "hero-postfx",
+  "version": 1,
+  "name": "島：夜晚",
+  "settings": {
+    "bloom": {
+      "enabled": true,
+      "strength": 0.3,
+      "radius": 0.5,
+      "threshold": 0.9
+    },
+    "ao": {
+      "enabled": true,
+      "radius": 2,
+      "intensity": 0.5
+    },
+    "vignette": {
+      "enabled": true,
+      "offset": 1,
+      "darkness": 1
+    },
+    "color": {
+      "enabled": true,
+      "saturation": 0.8
+    }
+  },
+  "environment": {
+    "hour": 22,
+    "clouds": 0.25,
+    "haze": 2,
+    "sun": 5,
+    "moon": 0.6,
+    "stars": 1,
+    "ambient": 1,
+    "nightAmbient": 0.6,
+    "fog": 0.004,
+    "exposure": 1.3,
+    "shadowArea": 192
+  }
+}

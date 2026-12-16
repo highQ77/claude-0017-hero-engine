@@ -1,3 +1,5 @@
+import { bakedLightingCodec } from '../src/render/bakedLighting';
+import { lightProbeGridCodec } from '../src/render/lightProbes';
 import { describe, expect, test } from 'vitest';
 import { postFxVolumeCodec } from '../src/postfx/PostFxVolume';
 import { stickToTerrainCodec, terrainCodec } from '../src/terrain';
@@ -93,6 +95,8 @@ describe('3D 場景編輯器：欄位說明', () => {
       Terrain: terrainCodec,
       StickToTerrain: stickToTerrainCodec,
       PostFxVolume: postFxVolumeCodec,
+      BakedLighting: bakedLightingCodec,
+      LightProbeGrid: lightProbeGridCodec,
     } as const;
     for (const schema of SCHEMAS) {
       const codec = codecs[schema.name as keyof typeof codecs];

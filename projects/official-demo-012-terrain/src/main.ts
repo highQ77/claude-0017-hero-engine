@@ -11,12 +11,12 @@
 import type { Entity } from '@engine/ecs';
 import { Vector3 } from '@engine/math';
 import { Transform, create, load, previewScene } from '@engine/scene';
-import { OrbitControl, SceneObject, spawn } from '@engine/render';
+import { OrbitControl, SceneObject, getEnvironment, spawn } from '@engine/render';
 import { Collider, RigidBody } from '@engine/physics';
 import { NavGrid, PathFollower, SteeringAgent } from '@engine/ai';
 import { StickToTerrain, Terrain, applyHeightBrush, terrain } from '@engine/terrain';
 import type { UILabel, UIProgressBar, UISlider, UIStackView, UIToggle } from '@engine/ui2d';
-import { ai, engine, input, render, scenes, terrainPlugin, ui, world } from './engine';
+import { ai, engine, input, postfx, render, scenes, terrainPlugin, ui, world } from './engine';
 
 /** 走路的速度（公尺／秒） */
 const WALK_SPEED = 7;
@@ -112,8 +112,47 @@ scenes.register(
         bakeGrid();
       }
 
+      // ───────── 光線：外觀預設檔（後製＋光線）、日夜循環 ─────────
+      const LOOKS = {
+        dawn: { hour: 6.3, url: 'postfx/island-dawn.postfx.json' },
+        day: { hour: 16.5, url: 'postfx/island-day.postfx.json' },
+        dusk: { hour: 17.6, url: 'postfx/island-dusk.postfx.json' },
+        night: { hour: 22, url: 'postfx/island-night.postfx.json' },
+      };
+      // 先下載、預先編譯（第一次切換時不會卡）
+      void postfx.prewarmPresets(Object.values(LOOKS).map((l) => l.url));
+      const cycleToggle = ui.require<UIToggle>('dayCycle');
+      const clock = ui.require<UILabel>('clock');
+      const lookName = ui.require<UILabel>('lookName');
+      const names = { dawn: '島：清晨', day: '島：下午', dusk: '島：黃昏', night: '島：夜晚' };
+      let lookHour = 16.5;
+
+      /** 換外觀預設檔（後製＋光線）：3 秒漸變 */
+      function setLook(key: keyof typeof LOOKS): void {
+        const look = LOOKS[key];
+        if (!look) return;
+        // 換預設檔前先停掉日夜循環（循環開著時每幀會蓋掉設定）
+        postfx.stopDayCycle();
+        cycleToggle.checked = false;
+        lookHour = look.hour;
+        lookName.setText(names[key]);
+        void postfx.apply(look.url, { duration: 3 });
+      }
+      /** 開始、停止日夜循環（從現在的時間開始） */
+      function setDayCycle(on: boolean): void {
+        if (!on) return postfx.stopDayCycle();
+        lookName.setText('日夜循環');
+        const keys = (Object.keys(LOOKS) as (keyof typeof LOOKS)[]).map((k) => ({
+          hour: LOOKS[k].hour,
+          preset: LOOKS[k].url,
+        }));
+        void postfx.startDayCycle({ keys, hour: lookHour, secondsPerHour: 2 });
+      }
+
       ui.setHandlers({
         page: () => (page = ui.require<UIStackView>('pages').selectedPage?.id ?? 'island'),
+        look: (e) => setLook((e.target.id ?? '').replace('look-', '') as keyof typeof LOOKS),
+        dayCycle: (e) => setDayCycle(e.checked === true),
         sculptTool: (e) => (sculptTool = e.value === 'raise' ? 'raise' : 'dig'),
         clearBalls: () => {
           for (const b of balls) w.destroy(b);
@@ -206,6 +245,10 @@ scenes.register(
           // 草比樹多很多：長條用平方根，少的也看得出來
           ui.require<UIProgressBar>(`fol${i}`).value = Math.sqrt((counts[i] ?? 0) / most) * 100;
         }
+        // 現在幾點：日夜循環的時間，或真實光影的時間（apply 漸變時太陽也在動）
+        const hour = postfx.dayCycle?.hour ?? getEnvironment(render)?.hour ?? lookHour;
+        if (postfx.dayCycle) lookHour = hour;
+        clock.setText(`${Math.floor(hour)}:${String(Math.floor((hour % 1) * 60)).padStart(2, '0')}`);
         ui.require<UILabel>('ballCount').setText(`${balls.length} 顆`);
         const near = foxes.filter((f) => w.require(f, Transform).position.distanceTo(pos) < 6).length;
         ui.require<UILabel>('foxNear').setText(`${near} / ${foxes.length}`);

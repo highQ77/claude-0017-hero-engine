@@ -1348,3 +1348,241 @@ render.scene.background = horizonColor(elevation, 4);
 // 霧的顏色和天空一樣（場景設定 fog 也可以）
 console.log('地平線', `#${horizonColor(elevation, 4).getHexString()}`);
 ```
+
+## transitionEnvironment
+從目前的光線慢慢變到另一組設定（秒數、曲線）：數字與顏色內插，時間走最短的路，太陽沿著天空移動。後製的 `postfx.apply(外觀預設檔, { duration })` 帶光線時就是用它。
+
+```ts
+spawn.camera(world, { position: [0, 3, 9], target: [0, 1, 0] });
+const ball = create.mesh({ sphere: 1 }, { standard: { color: '#dddddd' } });
+ball.position.y = 1;
+world.spawn(Transform, SceneObject.with({ object: ball }));
+setEnvironment(world, { hour: 12 });
+engine.start();
+// 3 秒內變成黃昏（沒寫的欄位回到預設值；base: 'current' 時沿用目前的值）
+await transitionEnvironment(world, { hour: 17.6, haze: 5, exposure: 0.7 }, { duration: 3 });
+// 再慢慢變成夜晚：月光、星星
+await transitionEnvironment(world, { hour: 22, stars: 1, nightAmbient: 0.3, exposure: 1 }, { duration: 4 });
+```
+
+## blendEnvironment
+兩組光線之間的某個進度（0～1）：自己做漸變、日夜循環時用。不能內插的（天空的種類、全景圖、色調映射）到一半時切換。
+
+```ts
+const noon = environmentSettings({ hour: 12, clouds: 0.2 });
+const night = environmentSettings({ hour: 22, stars: 1, exposure: 1 });
+for (const k of [0, 0.25, 0.5, 1]) {
+  const s = blendEnvironment(noon, night, k);
+  console.log(k, s.hour.toFixed(1), '點，星星', s.stars.toFixed(2));
+}
+```
+
+## environmentDiff
+只留下和預設值（或另一組）不同的欄位：存檔、寫進外觀預設檔用。
+
+```ts
+const s = environmentSettings({ hour: 9, clouds: 0.6 });
+console.log(environmentDiff(s)); // { hour: 9, clouds: 0.6 }
+console.log(environmentDiff(s, environmentSettings({ hour: 9 }))); // { clouds: 0.6 }
+```
+
+## EnvironmentSkyMode
+天空的種類：`'physical'`（物理天空：大氣散射、雲，跟著時間變化）、`'hdr'`（全景圖：`hdr` 欄位的 .hdr／.jpg）、`'gradient'`（三色漸層：風格化的遊戲）。三種都會產生天空光與反射。
+
+```ts
+const modes: EnvironmentSkyMode[] = ['physical', 'gradient'];
+let i = 0;
+setEnvironment(world, { skyMode: modes[i], skyTop: '#2a3f7a', skyHorizon: '#f0b48a', skyBottom: '#3a3040' });
+engine.on('update', () => {
+  if (!input.wasPressed('KeyK')) return; // 按 K 換天空
+  i = (i + 1) % modes.length;
+  setEnvironment(world, { ...getEnvironment(world), skyMode: modes[i] });
+});
+// 全景圖：setEnvironment(world, { skyMode: 'hdr', hdr: 'textures/sky.hdr', hdrRotation: 90 });
+```
+
+## loadPanorama
+先載入全景圖（同一張只載入一次）：換到 `skyMode: 'hdr'` 的光線時不用等下載。
+
+```ts
+const url = 'textures/sky.hdr';
+try {
+  await loadPanorama(url);
+  setEnvironment(world, { skyMode: 'hdr', hdr: url, hdrBlur: 0.1 });
+} catch {
+  console.log('沒有', url, '：用物理天空');
+  setEnvironment(world, { hour: 15 });
+}
+```
+
+## ShadowQuality
+陰影品質（遊戲的畫質選項）：`'off'` 沒有陰影、`'low'` 點光源不投射、陰影貼圖最大 1024，`'medium'` 2048、`'high'` 4096、`'ultra'` 8192。場景檔 `<lighting quality="medium"/>` 也可以。
+
+```ts
+const levels: ShadowQuality[] = ['off', 'low', 'medium', 'high', 'ultra'];
+console.log('現在', render.shadowQuality);
+// 手機用低一點
+render.shadowQuality = /Mobi/.test(navigator.userAgent) ? 'low' : 'high';
+engine.on('update', () => {
+  if (!input.wasPressed('KeyQ')) return; // 按 Q 換品質
+  render.shadowQuality = levels[(levels.indexOf(render.shadowQuality) + 1) % levels.length];
+  console.log('陰影品質', render.shadowQuality);
+});
+```
+
+## BakedLighting
+外部（例如 Blender）烘焙好的光照貼圖與環境遮蔽，套到同一個實體的模型：`{name}` 換成模型最上層的物件名稱（每個物件一組貼圖）。`unlit`（預設）時光影全部烘焙好，不受燈光影響。場景檔：`<BakedLighting lightMap="models/ship/baked/{name}_Lightmap.hdr" aoMap="models/ship/baked/{name}_AO.png"/>`。
+
+```ts
+world.spawn(
+  Transform,
+  Model.with({ url: 'models/ship/ship.glb' }),
+  BakedLighting.with({
+    lightMap: 'models/ship/baked/{name}_Lightmap.hdr',
+    aoMap: 'models/ship/baked/{name}_AO.png',
+    intensity: 1.2,
+    uv: 1, // Blender 的光照貼圖常用第二組 UV
+  }),
+);
+```
+
+## BakedLightingData
+BakedLighting 的欄位：`lightMap`、`aoMap`（路徑，`{name}` 換成物件名稱）、`intensity`、`aoIntensity`、`unlit`、`uv`。
+
+```ts
+const data: BakedLightingData = {
+  lightMap: 'models/room/{name}_light.png',
+  aoMap: '',
+  intensity: 1,
+  aoIntensity: 1,
+  unlit: false, // 保留原本的物理材質，光照貼圖當額外的間接光（角色走進房間仍然有即時的燈光）
+  uv: 1,
+};
+world.spawn(Transform, Model.with({ url: 'models/room.glb' }), BakedLighting.with(data));
+```
+
+## applyBakedLighting
+不用元件、直接把烘焙的光影套到一個已經載入的物件（自己載入模型時用）；回傳套了幾個網格。
+
+```ts
+const gltf = await assets.load('models/ship/ship.glb', 'gltf');
+const n = await applyBakedLighting(gltf.scene, {
+  ...BakedLighting.create(),
+  lightMap: 'models/ship/baked/{name}_Lightmap.hdr',
+  aoMap: 'models/ship/baked/{name}_AO.png',
+});
+console.log('套了', n, '個網格');
+world.spawn(Transform, SceneObject.with({ object: gltf.scene }));
+```
+
+## loadBakedTexture
+載入一張烘焙貼圖（光照貼圖或 AO；.hdr 或一般圖片），設好 UV 對應、不翻轉、色彩空間；同一張只載入一次。自己組材質時用。
+
+```ts
+const light = await loadBakedTexture('models/ship/baked/Hull_Lightmap.hdr', 'light');
+const ao = await loadBakedTexture('models/ship/baked/Hull_AO.png', 'ao');
+console.log(light.mapping, ao.colorSpace);
+```
+
+## bakedMaterial
+一個材質換成套上烘焙光影的版本（不改原本的材質）：`unlit`（預設）時是不受燈光影響的基本材質，底色用原本的 `map`（沒有時 `emissiveMap`）。
+
+```ts
+const gltf = await assets.load('models/ship/ship.glb', 'gltf');
+const lightMap = await loadBakedTexture('models/ship/baked/Ship_Lightmap.hdr', 'light');
+gltf.scene.traverse((o) => {
+  const mesh = o as Mesh;
+  if (!mesh.isMesh) return;
+  mesh.material = bakedMaterial(mesh.material as Material, { lightMap, intensity: 1.1 });
+});
+world.spawn(Transform, SceneObject.with({ object: gltf.scene }));
+```
+
+## BakedMaterialOptions
+bakedMaterial 的選項：`lightMap`、`aoMap`、`intensity`、`aoIntensity`、`unlit`、`map`（底色貼圖）、`uv`。
+
+```ts
+const options: BakedMaterialOptions = {
+  lightMap: await loadBakedTexture('models/hall/hall_light.hdr', 'light'),
+  aoMap: await loadBakedTexture('models/hall/hall_ao.png', 'ao'),
+  aoIntensity: 0.8,
+  unlit: false,
+  uv: 1,
+};
+const floor = create.mesh({ plane: [10, 10] }, { standard: { color: '#c8b89a' } });
+floor.material = bakedMaterial(floor.material as Material, options);
+```
+
+## LightProbeGrid
+光照探針格子：在範圍裡排好的探針記錄每個位置的間接光（3D 場景編輯器的「☀ 光線」→ 光照探針 → 烘焙）。物件、角色走進範圍時用探針的光取代天空光：洞穴、室內不會被天空照亮。
+
+```ts
+world.spawn(
+  Transform.with({ position: new Vector3(0, 2, 0) }),
+  LightProbeGrid.with({
+    file: 'probes/main-cave.probes.json', // 烘焙結果
+    size: { x: 12, y: 4, z: 20 },
+    counts: { x: 3, y: 2, z: 5 },
+    replaceAmbient: 1, // 在裡面時天空光完全換成探針的光
+    blend: 3, // 範圍外 3 公尺開始漸變
+  }),
+);
+```
+
+## LightProbeGridData
+LightProbeGrid 的欄位：`file`、`size`、`counts`、`intensity`、`replaceAmbient`、`blend`、`enabled`。
+
+```ts
+const cave: LightProbeGridData = {
+  ...LightProbeGrid.create(),
+  file: 'probes/main-cave.probes.json',
+  size: { x: 12, y: 4, z: 20 },
+  intensity: 1.3,
+};
+const e = world.spawn(Transform, LightProbeGrid.with(cave));
+// 劇情需要時暫時不用
+world.require(e, LightProbeGrid).enabled = false;
+```
+
+## LightProbeFile
+烘焙結果（`public/probes/*.probes.json`）：`counts`（每個方向幾個）與每個探針的球諧係數（27 個數字：RGB 各 9 個）。
+
+```ts
+const file: LightProbeFile = await loadLightProbeFile('probes/main-cave.probes.json');
+console.log(file.format, file.counts, file.sh.length, '個探針');
+```
+
+## loadLightProbeFile
+載入探針檔（同一個只載入一次；開發時檔案改了自動重新載入）。
+
+```ts
+const file = await loadLightProbeFile('probes/main-cave.probes.json');
+const [x, y, z] = file.counts;
+console.log(`${x} × ${y} × ${z} 個探針`);
+```
+
+## sampleLightProbes
+格子裡某個位置的光（內插相鄰的探針，球諧係數 27 個數字）：自己的特效、粒子想配合環境的亮度時用。
+
+```ts
+const file = await loadLightProbeFile('probes/main-cave.probes.json');
+const size = { x: 12, y: 4, z: 20 };
+const sh = sampleLightProbes(file, size, { x: 0, y: 0, z: 5 });
+// 第一個係數（RGB）是平均的亮度與顏色
+console.log('平均的光', sh[0].toFixed(2), sh[1].toFixed(2), sh[2].toFixed(2));
+```
+
+## bakeLightProbes
+在每個探針的位置拍一張六面的環境圖，轉成球諧係數（需要 GPU；3D 場景編輯器的烘焙按鈕用它）。遊戲裡想在執行時烘焙（例如程式產生的關卡）也可以。
+
+```ts
+engine.start();
+const e = world.spawn(Transform, LightProbeGrid.with({ size: { x: 10, y: 4, z: 10 } }));
+const grid = world.require(e, LightProbeGrid);
+const matrix = world.require(e, Transform).worldMatrix;
+const file = await bakeLightProbes(render, grid, matrix, {
+  resolution: 16,
+  onProgress: (done, total) => console.log(`烘焙 ${done}/${total}`),
+});
+console.log('烘焙好了', file.sh.length, '個探針');
+```

@@ -1,8 +1,12 @@
 <Scene format="hero-scene" version="1">
   <SceneUI src="ui/scene.xml"/>
-  <!-- 賽道、車子、太陽（會投射陰影、跟著車子移動）在 src/main.ts 用程式產生；
-       天空是 HDR 全景圖（public/textures/sky.hdr），背景與環境光都用它，所以這裡不設背景色 -->
+  <!-- 賽道、車子在 src/main.ts 用程式產生。
+       天空與太陽：真實光影（environment）用 HDR 全景圖（public/textures/sky.hdr，scripts/make-sky.mjs 產生）
+       當背景與環境貼圖（車漆、玻璃反射天空，陰影裡有天空的藍色），太陽的方向（hour、azimuth）對準全景圖裡的太陽，
+       陰影跟著攝影機（shadowArea 46 公尺，解析度高、邊緣柔和）。在 3D 場景編輯器的「☀ 光線」調整。
+       replaceLights="false"：保留下面的天空補光（半球光） -->
   <Settings>
+    <environment skyMode="hdr" hdr="textures/sky.hdr" hour="15.79" azimuth="167.66" sun="3.2" sunColor="#fff1dc" ambient="0.85" exposure="1" toneMapping="aces" shadowArea="46" shadowMapSize="2048" replaceLights="false"/>
     <fog color="#a9bfd8" near="160" far="420"/>
   </Settings>
   <Entity id="camera" name="攝影機（追車，src/main.ts 控制）">

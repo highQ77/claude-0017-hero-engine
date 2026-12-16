@@ -12,13 +12,22 @@
  *       "color": { "enabled": true, "temperature": -0.3, "tint": "#c8d4ff" },
  *       "lut": { "enabled": true, "src": "postfx/luts/moonlight.lut.png" }
  *     },
+ *     "environment": { "hour": 19.5, "stars": 1 },   真實光影（可省略：不改目前的光線；false：關掉真實光影）
  *     "editor": { … }                    後製編輯器自己用的（預覽的場景、攝影機），遊戲不讀
  *   }
+ * 有 environment 時這是一個「外觀預設檔」：後製與光線（天空、太陽、霧、曝光）一起換。
  *
  * 遊戲：await postfx.apply('postfx/night.postfx.json', { duration: 2 })；
  * 場景檔：<Settings><postfx src="postfx/night.postfx.json"/></Settings>（同一個節點上再寫的欄位會覆寫檔案的值）。
  * 檢查（checkPostFxSettings）也用在場景設定 postfx 上，編輯器、開發伺服器、遊戲共用同一份規則。
  */
+import {
+  DEFAULT_ENVIRONMENT,
+  type EnvironmentSettings,
+  checkEnvironmentSettings,
+  environmentSettings,
+  orderedEnvironment,
+} from '../render/environmentSettings';
 import {
   ANTIALIAS_MODES,
   type DeepPartial,
@@ -40,7 +49,10 @@ export type PostFxPresetBase = 'defaults' | 'current';
 /** 預設檔裡的設定（只寫要改的；dof 沒有 focusOn） */
 export type PostFxPresetSettings = DeepPartial<PostFxSettings>;
 
-/** 後製預設檔 */
+/** 預設檔裡的真實光影：只寫要改的欄位；false 關掉真實光影 */
+export type PostFxPresetEnvironment = Partial<EnvironmentSettings> | false;
+
+/** 後製預設檔（有 environment 時也帶光線：外觀預設檔） */
 export interface PostFxPresetFile {
   /** 一定是 'hero-postfx' */
   format: typeof POSTFX_FORMAT;
@@ -52,6 +64,8 @@ export interface PostFxPresetFile {
   base?: PostFxPresetBase;
   /** 設定（只寫要改的） */
   settings: PostFxPresetSettings;
+  /** 真實光影（只寫要改的；false 關掉；省略時不改目前的光線） */
+  environment?: PostFxPresetEnvironment;
   /** 編輯器自己用的資料（遊戲不讀） */
   editor?: Record<string, unknown>;
 }
@@ -165,8 +179,13 @@ export function checkPostFxFile(data: unknown): string[] {
   if (data.editor !== undefined && !isObject(data.editor)) errors.push('editor 要是物件');
   if (data.settings === undefined) errors.push('缺少 settings');
   else errors.push(...checkPostFxSettings(data.settings).map((e) => `settings：${e}`));
+  if (data.environment !== undefined && data.environment !== false) {
+    if (!isObject(data.environment)) errors.push('environment 要是物件（只寫要改的欄位）或 false');
+    else errors.push(...checkEnvironmentSettings(data.environment));
+  }
   for (const k of Object.keys(data))
-    if (!['format', 'version', 'name', 'base', 'settings', 'editor'].includes(k)) errors.push(`不認識的欄位「${k}」`);
+    if (!['format', 'version', 'name', 'base', 'settings', 'environment', 'editor'].includes(k))
+      errors.push(`不認識的欄位「${k}」`);
   return errors;
 }
 
@@ -212,6 +231,8 @@ export function stringifyPostFxFile(file: PostFxPresetFile): string {
     file.settings as Record<string, unknown>,
     defaultPostFxSettings() as unknown as Record<string, unknown>,
   );
+  if (file.environment !== undefined)
+    out.environment = file.environment === false ? false : orderedEnvironment(file.environment);
   if (file.editor && Object.keys(file.editor).length) out.editor = file.editor;
   const text = JSON.stringify(out, null, 2);
   // 只有數字的陣列寫在同一行：[0, 0, 0]
@@ -297,6 +318,22 @@ export function presetSettings(
   const out = mergeSettings(start, file.settings);
   out.dof.focusOn = current.dof.focusOn;
   return out;
+}
+
+/**
+ * 套用預設檔之後的真實光影：undefined 不改目前的光線、null 關掉、否則是完整的設定
+ * @param file 預設檔
+ * @param current 目前的真實光影（沒開時 null）
+ * @param base defaults：沒寫的欄位用預設值；current：沿用目前的值（後製範圍用）
+ */
+export function presetEnvironment(
+  file: Pick<PostFxPresetFile, 'environment' | 'base'>,
+  current: EnvironmentSettings | null,
+  base: PostFxPresetBase = file.base ?? 'defaults',
+): EnvironmentSettings | null | undefined {
+  if (file.environment === undefined) return undefined;
+  if (file.environment === false) return null;
+  return environmentSettings(file.environment, base === 'current' && current ? current : DEFAULT_ENVIRONMENT);
 }
 
 // ───────── 載入 ─────────

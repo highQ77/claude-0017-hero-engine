@@ -218,6 +218,25 @@ console.log('目前的飽和度：', postfx.settings.color.saturation);
 engine.start();
 ```
 
+## PostFxPresetEnvironment
+外觀預設檔的光線（`environment` 欄位）：寫了時套用預設檔也換真實光影（天空、太陽、霧、曝光），和後製用同樣的秒數漸變；`false` 關掉真實光影；沒寫時不改光線。3D 場景編輯器的「☀ 光線」可以把目前的光線存進預設檔。
+
+```ts
+spawn.camera(world, { position: [0, 2, 6], target: [0, 1, 0] });
+spawn.mesh(world, { geometry: { torusKnot: [0.8, 0.25] }, material: '#e0e0e0', position: [0, 1.2, 0] });
+const dusk: PostFxPresetEnvironment = { hour: 17.6, haze: 5, exposure: 0.7 };
+const look: PostFxPresetFile = {
+  format: 'hero-postfx',
+  version: 1,
+  name: '黃昏',
+  settings: { bloom: { enabled: true, strength: 0.4 }, color: { enabled: true, saturation: 1.1 } },
+  environment: dusk,
+};
+engine.start();
+await postfx.apply({ format: 'hero-postfx', version: 1, settings: {}, environment: { hour: 12 } });
+await postfx.apply(look, { duration: 4 }); // 太陽在 4 秒內落到黃昏的位置
+```
+
 ## PostFxPresetBase
 `defaults`：沒寫的欄位回到預設值（一般的風格）；`current`：只改寫在檔案裡的欄位（疊加用的小預設，例如受傷時畫面變紅，不會關掉原本的光暈）。點畫面受傷一下。
 
@@ -418,3 +437,52 @@ const lut = await loadLut(url);
 console.log('大小：', lut.size, '，最後一格：', Array.from(lut.data.slice(-3)).map((v) => v.toFixed(2)).join(' '));
 ```
 
+## DayCycleKey
+日夜循環的一個時間點：幾點（`hour`）用哪個外觀預設檔（`preset`）。兩個時間點之間的後製與光線自動內插，太陽照實際的時間移動。
+
+```ts
+const keys: DayCycleKey[] = [
+  { hour: 6, preset: 'postfx/dawn.postfx.json' },
+  { hour: 13, preset: 'postfx/noon.postfx.json' },
+  { hour: 17.5, preset: 'postfx/dusk.postfx.json' },
+  { hour: 22, preset: 'postfx/night.postfx.json' },
+];
+await postfx.startDayCycle({ keys });
+engine.start();
+```
+
+## DayCycleOptions
+`postfx.startDayCycle` 的設定：`keys`、從幾點開始（`hour`）、遊戲裡的一小時是幾秒（`secondsPerHour`，預設 60）、`paused`。場景檔：`<dayCycle keys="6 postfx/dawn.postfx.json, 13 postfx/noon.postfx.json" hour="8" secondsPerHour="30"/>`。
+
+```ts
+const options: DayCycleOptions = {
+  keys: [
+    { hour: 7, preset: 'postfx/morning.postfx.json' },
+    { hour: 20, preset: 'postfx/night.postfx.json' },
+  ],
+  hour: 17, // 從傍晚開始
+  secondsPerHour: 5, // 2 分鐘一天
+};
+await postfx.startDayCycle(options);
+engine.start();
+```
+
+## DayCycleState
+進行中的日夜循環（`postfx.dayCycle`）：可以直接改 `hour`（跳到某個時間）、`secondsPerHour`、`paused`。換別的預設檔（`apply`）前先 `postfx.stopDayCycle()`。
+
+```ts
+await postfx.startDayCycle({
+  keys: [
+    { hour: 6, preset: 'postfx/dawn.postfx.json' },
+    { hour: 20, preset: 'postfx/night.postfx.json' },
+  ],
+});
+engine.start();
+const cycle: DayCycleState | null = postfx.dayCycle;
+engine.on('update', () => {
+  if (!cycle) return;
+  if (input.wasPressed('KeyP')) cycle.paused = !cycle.paused; // 按 P 暫停時間
+  if (input.wasPressed('KeyN')) cycle.hour = 21; // 按 N 跳到晚上
+  if (input.wasPressed('KeyF')) cycle.secondsPerHour = cycle.secondsPerHour === 60 ? 2 : 60; // 按 F 快轉
+});
+```
