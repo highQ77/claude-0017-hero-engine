@@ -60,6 +60,8 @@ const RULES: Record<string, { deps: string[]; keys?: string[]; files?: string[] 
   openbone: { deps: ['core', 'render', 'ui2d'] },
   // 動畫的行為樹節點：只用 animation 的資源鍵（AnimationControlKey；有 AnimationPlugin 時才有作用）
   ai: { deps: ['core', 'ecs', 'scene', 'physics'], keys: ['animation'] },
+  // 程序生成：網格資料與網格檔（render/meshFile）、場景檔的格式、尋路格子的編碼（ai/sceneSettings）
+  procgen: { deps: ['core', 'ecs', 'math', 'scene', 'render'], files: ['ai/sceneSettings'] },
   scripts: { deps: ['core', 'ecs', 'scene'], keys: ['render', 'input', 'audio', 'physics', 'animation', 'assets'] },
   // 最上層：套件管理只需要資源鍵與註冊用的小檔案（完整的引擎 API 在 api.ts，由遊戲決定要不要用）
   plugins: { deps: ['core', 'ecs'], keys: ['assets', 'shaders'], files: ['ui2d/registry'] },

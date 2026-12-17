@@ -1586,3 +1586,94 @@ const file = await bakeLightProbes(render, grid, matrix, {
 });
 console.log('烘焙好了', file.sh.length, '個探針');
 ```
+
+## encodeMeshFile
+網格資料存成網格檔（`.mesh.bin`：頂點、索引、法線、貼圖座標、頂點顏色，比 JSON 小很多，讀取不用解析）。程序生成工具烘焙時用它。
+
+```ts
+const bytes = encodeMeshFile({ vertices: [0, 0, 0, 1, 0, 0, 0, 0, 1], indices: [0, 2, 1], colors: [1, 0, 0, 0, 1, 0, 0, 0, 1] });
+console.log(`${bytes.byteLength} 位元組`);
+console.log(decodeMeshFile(bytes));
+```
+
+## decodeMeshFile
+讀網格檔的內容（不是網格檔時丟出錯誤）。
+
+```ts
+const m = new MeshBuilder();
+m.box(0, 0.5, 0, 1, 1, 1);
+const back = decodeMeshFile(encodeMeshFile(m.build()));
+console.log(`${back.vertices.length / 3} 個頂點、${back.indices?.length ?? 0} 個索引、有法線：${!!back.normals}`);
+```
+
+## loadMeshFile
+下載網格檔（同一個網址只下載一次）。場景檔裡的幾何寫 `{ mesh: '….mesh.bin' }` 時，載入場景會自動先下載（不用自己呼叫）。這裡用 Blob 網址代替。
+
+```ts
+spawn.camera(world, { position: [2, 2, 3], target: [0, 0.3, 0] });
+spawn.defaultLights(world);
+const m = new MeshBuilder({ colors: true });
+m.color = rgb('#f0b35a');
+m.cone(0, 0, 0, 0.8, 1.2, 6);
+const url = URL.createObjectURL(new Blob([encodeMeshFile(m.build())]));
+await loadMeshFile(url);
+spawn.mesh(world, { geometry: { mesh: url }, material: { standard: { vertexColors: true } } });
+engine.start();
+```
+
+## registerMeshData
+直接登記網格（不用下載）：之後幾何描述 `{ mesh: 名稱 }` 就拿得到。執行時生成的關卡（`createProcgenLevel`）用它。
+
+```ts
+spawn.camera(world, { position: [0, 2, 4], target: [0, 0, 0] });
+spawn.defaultLights(world);
+registerMeshData('my:triangle', { vertices: [-1, 0, 0, 1, 0, 0, 0, 1.5, 0] });
+spawn.mesh(world, { geometry: { mesh: 'my:triangle' }, material: { standard: { color: '#4cc9f0', side: 'double' } } });
+engine.start();
+```
+
+## meshFileData
+已經載入（或登記）的網格；還沒有時是 undefined。
+
+```ts
+console.log(meshFileData('my:box'));
+registerMeshData('my:box', { vertices: [0, 0, 0, 1, 0, 0, 0, 1, 0] });
+console.log(meshFileData('my:box')?.vertices.length);
+```
+
+## forgetMeshFile
+從記憶體移除網格（網址或名稱的開頭符合的全部移除），例如換關卡時。
+
+```ts
+registerMeshData('level1/floor', { vertices: [0, 0, 0, 1, 0, 0, 0, 0, 1] });
+registerMeshData('level1/walls', { vertices: [0, 0, 0, 1, 0, 0, 0, 1, 0] });
+forgetMeshFile('level1/');
+console.log(meshFileData('level1/floor'), meshFileData('level1/walls'));
+```
+
+## meshFilesOf
+場景檔（含預製物件、覆寫）用到的網格檔網址：自己先下載、或檢查檔案都在。
+
+```ts
+const scene = parseSceneFile({
+  format: 'hero-scene', version: 1,
+  entities: [{ id: 'road', components: { MeshRenderer: { geometry: { mesh: 'procgen/oval/road.1a2b3c4d.mesh.bin' } } } }],
+});
+console.log(meshFilesOf(scene));
+```
+
+## MeshData
+網格資料（`encodeMeshFile`、`registerMeshData`、`MeshBuilder.build()`）：頂點 [x, y, z, …]，其他可以省略（沒有法線時自動算）。
+
+```ts
+const data: MeshData = { vertices: [0, 0, 0, 1, 0, 0, 0, 0, 1], indices: [0, 2, 1] };
+console.log(encodeMeshFile(data).byteLength);
+```
+
+## MeshArrays
+讀出來的網格（`decodeMeshFile`、`meshFileData`）：都是型別陣列，直接給 three.js 的 BufferAttribute。
+
+```ts
+const arrays: MeshArrays = decodeMeshFile(encodeMeshFile({ vertices: [0, 0, 0, 1, 0, 0, 0, 0, 1] }));
+console.log(arrays.vertices instanceof Float32Array);
+```

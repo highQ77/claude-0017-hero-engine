@@ -166,3 +166,13 @@ export const math = {
   /** [x, y, z] 或 { x, y, z } 轉成 THREE.Vector3 */
   toVector3: toVector3,
 } as const;
+export {
+  encodeMeshFile,
+  decodeMeshFile,
+  loadMeshFile,
+  registerMeshData,
+  meshFileData,
+  forgetMeshFile,
+  meshFilesOf,
+} from './meshFile';
+export type { MeshData, MeshArrays } from './meshFile';

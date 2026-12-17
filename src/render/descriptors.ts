@@ -16,6 +16,10 @@
  * 注意：描述在建立後不要直接修改裡面的值；要換外觀請指定一個新的描述（或改用 three.js 物件）。
  */
 import * as THREE from 'three';
+import { createLogger } from '../core/Logger';
+import { meshFileData } from './meshFile';
+
+const log = createLogger('render');
 
 /** 三維向量的寫法：[x, y, z]、{ x, y, z } 或 THREE.Vector3 */
 export type Vec3Like =
@@ -115,6 +119,13 @@ export type GeometryDesc = (
       /** 法線 [x, y, z, …]；沒給時自動計算 */
       readonly normals?: readonly number[];
     }
+  | {
+      /**
+       * 網格檔（.mesh.bin，程序生成工具烘焙的）：網址，例如 'procgen/track/road.mesh.bin'。
+       * 載入場景檔時會先下載；自己用程式建立時先 await loadMeshFile(網址)
+       */
+      readonly mesh: string;
+    }
 ) & {
   /** 先把幾何轉好（弧度，依 X、Y、Z 順序） */
   readonly rotation?: readonly number[];
@@ -159,9 +170,28 @@ function shape(desc: GeometryDesc): THREE.BufferGeometry {
   if ('octahedron' in desc) return new THREE.OctahedronGeometry(...poly(desc.octahedron));
   if ('tetrahedron' in desc) return new THREE.TetrahedronGeometry(...poly(desc.tetrahedron));
   if ('vertices' in desc) return customGeometry(desc);
+  if ('mesh' in desc) return meshFileGeometry(desc.mesh);
   throw new Error(
-    `不認識的幾何描述：${JSON.stringify(desc)}（可用：box、sphere、plane、circle、cylinder、cone、capsule、torus、torusKnot、dodecahedron、icosahedron、octahedron、tetrahedron、vertices）`,
+    `不認識的幾何描述：${JSON.stringify(desc)}（可用：box、sphere、plane、circle、cylinder、cone、capsule、torus、torusKnot、dodecahedron、icosahedron、octahedron、tetrahedron、vertices、mesh）`,
   );
+}
+
+/** 網格檔的幾何（要先載入；沒有時是空的幾何並警告） */
+function meshFileGeometry(url: string): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  const data = meshFileData(url);
+  if (!data) {
+    log.warn(`網格檔 ${url} 還沒載入（場景檔會自動先下載；自己建立時先 await loadMeshFile('${url}')）`);
+    g.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
+    return g;
+  }
+  g.setAttribute('position', new THREE.BufferAttribute(data.vertices, 3));
+  if (data.normals) g.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+  if (data.uvs) g.setAttribute('uv', new THREE.BufferAttribute(data.uvs, 2));
+  if (data.colors) g.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
+  if (data.indices) g.setIndex(new THREE.BufferAttribute(data.indices, 1));
+  if (!data.normals) g.computeVertexNormals();
+  return g;
 }
 
 /** 自己給頂點的幾何（vertices、indices、colors、uvs、normals） */

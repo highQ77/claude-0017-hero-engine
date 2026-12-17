@@ -1,0 +1,300 @@
+<Scene format="hero-scene" version="1">
+  <!-- 由程序生成工具烘焙（public/procgen/downtown.procgen.json），重新烘焙會覆蓋：要改請改生成設定，或在場景裡覆寫 -->
+  <Entity id="procgen" name="市中心">
+    <Transform/>
+    <Entity id="asphalt" name="柏油路面">
+      <Transform/>
+      <MeshRenderer receiveShadow="true">
+        <geometry plane="372 372" rotation="-1.5707963267948966 0 0"/>
+        <material>
+          <standard color="#3b3e44" roughness="0.92"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="outskirts" name="城外地面">
+      <Transform position="0 -0.03 0"/>
+      <MeshRenderer receiveShadow="true">
+        <geometry circle="540 64" rotation="-1.5707963267948966 0 0"/>
+        <material>
+          <standard color="#6f8f55" roughness="1"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="chunk--1_0" name="區塊 -1, 0">
+      <Transform/>
+      <Entity id="details--1_0" name="路燈與樹">
+        <Transform/>
+        <MeshRenderer castShadow="true" receiveShadow="true">
+          <geometry mesh="procgen/downtown/details--1_0.0644f7da.mesh.bin"/>
+          <material>
+            <standard roughness="0.8" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+    </Entity>
+    <Entity id="chunk--1_1" name="區塊 -1, 1">
+      <Transform/>
+      <Entity id="details--1_1" name="路燈與樹">
+        <Transform/>
+        <MeshRenderer castShadow="true" receiveShadow="true">
+          <geometry mesh="procgen/downtown/details--1_1.6739d03f.mesh.bin"/>
+          <material>
+            <standard roughness="0.8" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+    </Entity>
+    <Entity id="chunk-0_-1" name="區塊 0, -1">
+      <Transform/>
+      <Entity id="details-0_-1" name="路燈與樹">
+        <Transform/>
+        <MeshRenderer castShadow="true" receiveShadow="true">
+          <geometry mesh="procgen/downtown/details-0_-1.1295b2e6.mesh.bin"/>
+          <material>
+            <standard roughness="0.8" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+    </Entity>
+    <Entity id="chunk-0_0" name="區塊 0, 0">
+      <Transform/>
+      <Entity id="sidewalks-0_0" name="人行道">
+        <Transform/>
+        <MeshRenderer receiveShadow="true">
+          <geometry mesh="procgen/downtown/sidewalks-0_0.465286b6.mesh.bin"/>
+          <material>
+            <standard color="#a39e96" roughness="0.95"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="ground-0_0" name="公園與廣場">
+        <Transform/>
+        <MeshRenderer receiveShadow="true">
+          <geometry mesh="procgen/downtown/ground-0_0.6714efe0.mesh.bin"/>
+          <material>
+            <standard roughness="1" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="markings-0_0" name="標線">
+        <Transform/>
+        <MeshRenderer receiveShadow="true">
+          <geometry mesh="procgen/downtown/markings-0_0.5f01ba56.mesh.bin"/>
+          <material>
+            <standard roughness="0.8" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="buildings-0_0" name="建築">
+        <Transform/>
+        <MeshRenderer castShadow="true" receiveShadow="true">
+          <geometry mesh="procgen/downtown/buildings-0_0.ddbbbed5.mesh.bin"/>
+          <material>
+            <standard roughness="0.85" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="windows-0_0" name="窗戶">
+        <Transform/>
+        <MeshRenderer receiveShadow="true">
+          <geometry mesh="procgen/downtown/windows-0_0.0325fb5f.mesh.bin"/>
+          <material>
+            <standard roughness="0.25" metalness="0.3" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="details-0_0" name="路燈與樹">
+        <Transform/>
+        <MeshRenderer castShadow="true" receiveShadow="true">
+          <geometry mesh="procgen/downtown/details-0_0.46449505.mesh.bin"/>
+          <material>
+            <standard roughness="0.8" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+    </Entity>
+    <Entity id="chunk-0_1" name="區塊 0, 1">
+      <Transform/>
+      <Entity id="sidewalks-0_1" name="人行道">
+        <Transform/>
+        <MeshRenderer receiveShadow="true">
+          <geometry mesh="procgen/downtown/sidewalks-0_1.1d4a52e8.mesh.bin"/>
+          <material>
+            <standard color="#a39e96" roughness="0.95"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="ground-0_1" name="公園與廣場">
+        <Transform/>
+        <MeshRenderer receiveShadow="true">
+          <geometry mesh="procgen/downtown/ground-0_1.e693d789.mesh.bin"/>
+          <material>
+            <standard roughness="1" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="markings-0_1" name="標線">
+        <Transform/>
+        <MeshRenderer receiveShadow="true">
+          <geometry mesh="procgen/downtown/markings-0_1.50a88b79.mesh.bin"/>
+          <material>
+            <standard roughness="0.8" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="buildings-0_1" name="建築">
+        <Transform/>
+        <MeshRenderer castShadow="true" receiveShadow="true">
+          <geometry mesh="procgen/downtown/buildings-0_1.cd1ddc0f.mesh.bin"/>
+          <material>
+            <standard roughness="0.85" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="windows-0_1" name="窗戶">
+        <Transform/>
+        <MeshRenderer receiveShadow="true">
+          <geometry mesh="procgen/downtown/windows-0_1.eb6e8439.mesh.bin"/>
+          <material>
+            <standard roughness="0.25" metalness="0.3" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="details-0_1" name="路燈與樹">
+        <Transform/>
+        <MeshRenderer castShadow="true" receiveShadow="true">
+          <geometry mesh="procgen/downtown/details-0_1.ede4a04c.mesh.bin"/>
+          <material>
+            <standard roughness="0.8" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+    </Entity>
+    <Entity id="chunk-1_-1" name="區塊 1, -1">
+      <Transform/>
+      <Entity id="details-1_-1" name="路燈與樹">
+        <Transform/>
+        <MeshRenderer castShadow="true" receiveShadow="true">
+          <geometry mesh="procgen/downtown/details-1_-1.d96b2466.mesh.bin"/>
+          <material>
+            <standard roughness="0.8" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+    </Entity>
+    <Entity id="chunk-1_0" name="區塊 1, 0">
+      <Transform/>
+      <Entity id="sidewalks-1_0" name="人行道">
+        <Transform/>
+        <MeshRenderer receiveShadow="true">
+          <geometry mesh="procgen/downtown/sidewalks-1_0.414881c2.mesh.bin"/>
+          <material>
+            <standard color="#a39e96" roughness="0.95"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="ground-1_0" name="公園與廣場">
+        <Transform/>
+        <MeshRenderer receiveShadow="true">
+          <geometry mesh="procgen/downtown/ground-1_0.dd4ca0dd.mesh.bin"/>
+          <material>
+            <standard roughness="1" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="markings-1_0" name="標線">
+        <Transform/>
+        <MeshRenderer receiveShadow="true">
+          <geometry mesh="procgen/downtown/markings-1_0.8df2c7a1.mesh.bin"/>
+          <material>
+            <standard roughness="0.8" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="buildings-1_0" name="建築">
+        <Transform/>
+        <MeshRenderer castShadow="true" receiveShadow="true">
+          <geometry mesh="procgen/downtown/buildings-1_0.c862b4eb.mesh.bin"/>
+          <material>
+            <standard roughness="0.85" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="windows-1_0" name="窗戶">
+        <Transform/>
+        <MeshRenderer receiveShadow="true">
+          <geometry mesh="procgen/downtown/windows-1_0.163d2e46.mesh.bin"/>
+          <material>
+            <standard roughness="0.25" metalness="0.3" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="details-1_0" name="路燈與樹">
+        <Transform/>
+        <MeshRenderer castShadow="true" receiveShadow="true">
+          <geometry mesh="procgen/downtown/details-1_0.5da29d4d.mesh.bin"/>
+          <material>
+            <standard roughness="0.8" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+    </Entity>
+    <Entity id="chunk-1_1" name="區塊 1, 1">
+      <Transform/>
+      <Entity id="sidewalks-1_1" name="人行道">
+        <Transform/>
+        <MeshRenderer receiveShadow="true">
+          <geometry mesh="procgen/downtown/sidewalks-1_1.76b428fe.mesh.bin"/>
+          <material>
+            <standard color="#a39e96" roughness="0.95"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="ground-1_1" name="公園與廣場">
+        <Transform/>
+        <MeshRenderer receiveShadow="true">
+          <geometry mesh="procgen/downtown/ground-1_1.08b38299.mesh.bin"/>
+          <material>
+            <standard roughness="1" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="markings-1_1" name="標線">
+        <Transform/>
+        <MeshRenderer receiveShadow="true">
+          <geometry mesh="procgen/downtown/markings-1_1.32e9adad.mesh.bin"/>
+          <material>
+            <standard roughness="0.8" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="buildings-1_1" name="建築">
+        <Transform/>
+        <MeshRenderer castShadow="true" receiveShadow="true">
+          <geometry mesh="procgen/downtown/buildings-1_1.ad88e3d3.mesh.bin"/>
+          <material>
+            <standard roughness="0.85" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="windows-1_1" name="窗戶">
+        <Transform/>
+        <MeshRenderer receiveShadow="true">
+          <geometry mesh="procgen/downtown/windows-1_1.f529ba4c.mesh.bin"/>
+          <material>
+            <standard roughness="0.25" metalness="0.3" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="details-1_1" name="路燈與樹">
+        <Transform/>
+        <MeshRenderer castShadow="true" receiveShadow="true">
+          <geometry mesh="procgen/downtown/details-1_1.419b9bfe.mesh.bin"/>
+          <material>
+            <standard roughness="0.8" vertexColors="true"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+    </Entity>
+  </Entity>
+</Scene>

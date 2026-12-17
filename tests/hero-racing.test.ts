@@ -1,21 +1,40 @@
 /**
- * 範例專案 hero-racing：賽道的形狀合理（轉彎半徑夠大、護欄不交叉）、投影正確，
- * AI 在不用畫面的模擬裡能跑完 3 圈，而且不會跑出護欄、不會卡住。
+ * 範例專案 hero-racing：賽道（程序生成工具烘焙的 public/procgen/<名稱>/track.json）的形狀合理
+ * （轉彎半徑夠大、護欄不交叉）、投影正確，AI 在不用畫面的模擬裡能跑完 3 圈，而且不會跑出護欄、不會卡住。
  */
 import { describe, expect, test } from 'vitest';
 import { World } from '../src/ecs';
+import { TrackPath } from '../src/procgen';
 import { Hierarchy } from '../src/scene';
 import { AI_PROFILES, AIDriver } from '../projects/hero-racing/src/ai';
 import { CAR_RADIUS, Car, DEFAULT_SPEC } from '../projects/hero-racing/src/car';
-import { Track, WALL } from '../projects/hero-racing/src/track';
+import { TRACKS } from '../projects/hero-racing/src/track';
 
-const track = new Track();
+const { readFileSync } = (await import('node:fs' as string)) as { readFileSync(path: URL, enc?: 'utf8'): string };
+const PUBLIC = new URL('../projects/hero-racing/public/', import.meta.url);
+/** 烘焙好的中心線 */
+const loadTrack = (name: string) =>
+  TrackPath.fromJSON(JSON.parse(readFileSync(new URL(`procgen/${name}/track.json`, PUBLIC), 'utf8')));
+const track = loadTrack('classic');
+const WALL = track.wall;
 
 describe('hero-racing 的賽道', () => {
-  test('一圈 500 ~ 1200 公尺；最小轉彎半徑大於護欄的距離（內側的護欄不會交叉）', () => {
-    expect(track.length).toBeGreaterThan(500);
-    expect(track.length).toBeLessThan(1200);
-    expect(track.minRadius()).toBeGreaterThan(WALL + 1);
+  test.each(TRACKS.map(([name]) => name))(
+    '%s：一圈 500 ~ 1200 公尺；最小轉彎半徑大於護欄的距離（內側的護欄不會交叉）',
+    (name) => {
+      const t = loadTrack(name);
+      expect(t.length).toBeGreaterThan(500);
+      expect(t.length).toBeLessThan(1200);
+      expect(t.minRadius()).toBeGreaterThan(t.wall + 1);
+    },
+  );
+
+  test.each(TRACKS.map(([name]) => name))('%s：生成設定檔、烘焙的預製物件都在，預製物件引用的網格檔都在', (name) => {
+    const prefab = readFileSync(new URL(`prefabs/procgen/${name}.xml`, PUBLIC), 'utf8');
+    readFileSync(new URL(`procgen/${name}.procgen.json`, PUBLIC), 'utf8');
+    const meshes = [...prefab.matchAll(/mesh="([^"]+)"/g)].map((m) => m[1]);
+    expect(meshes.length).toBeGreaterThan(4);
+    for (const m of meshes) expect(() => readFileSync(new URL(m, PUBLIC)), m).not.toThrow();
   });
 
   test('投影：中心線上的點離中心線 0；往右手邊移 3 公尺是 +3；沿線距離連續', () => {
@@ -24,7 +43,9 @@ describe('hero-racing 的賽道', () => {
       const right = track.pointAt(s, 3);
       expect(Math.abs(track.project(p.x, p.z).lateral)).toBeLessThan(0.05);
       expect(track.project(right.x, right.z).lateral).toBeCloseTo(3, 1);
-      expect(Math.abs(track.project(p.x, p.z).s - s)).toBeLessThan(1.6);
+      // 沿線距離在一圈的頭尾接在一起（0 和 length 是同一點）
+      const ds = Math.abs(track.project(p.x, p.z).s - s);
+      expect(Math.min(ds, track.length - ds)).toBeLessThan(1.6);
     }
   });
 });
@@ -58,6 +79,30 @@ describe('hero-racing 的車子與 AI', () => {
       }
     return cars;
   }
+
+  test('山谷賽道：AI 也跑得完 3 圈，不會跑出護欄', () => {
+    const valley = loadTrack('valley');
+    const world = new World();
+    new Hierarchy(world);
+    const p = AI_PROFILES[0];
+    const car = new Car(world, valley, p.color, DEFAULT_SPEC);
+    car.place(valley.length - 7, 3);
+    const ai = new AIDriver(car, valley, p.skill, p.lane);
+    let progress = 0;
+    let last = car.at.s;
+    let maxLateral = 0;
+    for (let t = 0; t < 120; t += 1 / 120) {
+      car.update(ai.drive(1 / 120), 1 / 120);
+      let d = car.at.s - last;
+      if (d > valley.length / 2) d -= valley.length;
+      if (d < -valley.length / 2) d += valley.length;
+      progress += d;
+      last = car.at.s;
+      maxLateral = Math.max(maxLateral, Math.abs(car.at.lateral));
+    }
+    expect(progress / valley.length).toBeGreaterThan(3);
+    expect(maxLateral).toBeLessThanOrEqual(valley.wall - CAR_RADIUS + 0.01);
+  });
 
   test('AI 在 80 秒內跑完 3 圈，從頭到尾都在護欄內', () => {
     for (const c of race(80)) {

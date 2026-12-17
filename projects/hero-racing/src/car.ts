@@ -11,7 +11,7 @@ import { ParticleEmitter, type ParticleEmitterData, play } from '@engine/particl
 import { type SpawnMeshOptions, spawn } from '@engine/render';
 import { type Hierarchy, HierarchyKey, Transform } from '@engine/scene';
 import { bodyGeometry, glassGeometry, roofGeometry } from './carModel';
-import { CURB, ROAD, type Track, type TrackPoint, WALL } from './track';
+import type { Track, TrackPoint } from './track';
 
 /** 車子的性能（AI 可以給不同的數值） */
 export interface CarSpec {
@@ -301,7 +301,7 @@ export class Car {
     this.x += this.vx * dt;
     this.z += this.vz * dt;
     this.collideWalls();
-    this.onGrass = Math.abs(this.at.lateral) > ROAD + CURB;
+    this.onGrass = Math.abs(this.at.lateral) > this.track.road + this.track.curb;
     // 外觀用的轉向、車輪轉動
     this.steerVis += (c.steer - this.steerVis) * Math.min(1, dt * 10);
     this.wheelSpin += (vf / 0.36) * dt;
@@ -311,7 +311,7 @@ export class Car {
   /** 軟牆：推回賽道、去掉撞向牆的速度、車頭稍微轉向牆的方向 */
   private collideWalls(): void {
     const at = this.track.project(this.x, this.z, this.at.index, this.at);
-    const limit = WALL - CAR_RADIUS;
+    const limit = this.track.wall - CAR_RADIUS;
     this.impact = 0;
     this.touchingWall = false;
     if (Math.abs(at.lateral) <= limit) return;

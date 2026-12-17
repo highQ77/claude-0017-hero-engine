@@ -2,21 +2,22 @@
 
 開發時用的工具，每個編輯器一個資料夾（不屬於遊戲執行期的引擎，打包遊戲時不會包含）：
 
-| 資料夾            | 編輯器                                                                                                                                        | 頁面                                                         |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| `ui-editor/`      | 2D 介面（XML）編輯器                                                                                                                          | `ui-editor/index.html`，開發時在 `/ui-editor.html`           |
-| `s3d-editor/`     | 3D 場景編輯器（場景檔 `public/scenes/*.xml`）                                                                                                 | `s3d-editor/index.html`，開發時在 `/s3d-editor.html`         |
-| `shader-editor/`  | 著色器編輯器（節點式，節點圖檔 `public/shaders/*.shader.json`）                                                                               | `shader-editor/index.html`，開發時在 `/shader-editor.html`   |
-| `se-editor/`      | 音效編輯器（Tone.js 合成，存成 `public/sounds/*.sfx.json` 與 `.wav`）                                                                         | `se-editor/index.html`，開發時在 `/se-editor.html`           |
-| `p-editor/`       | 粒子編輯器（特效檔 `public/particles/*.particle.json`，遊戲用 `loadParticleEffect` 載入）                                                     | `p-editor/index.html`，開發時在 `/p-editor.html`             |
-| `bt-editor/`      | 行為樹編輯器（AI，`public/ai/*.bt.json`，遊戲用 `loadBehaviorTree` 或 `<Brain src>` 載入）                                                    | `bt-editor/index.html`，開發時在 `/bt-editor.html`           |
-| `anim-editor/`    | 動畫編輯器：狀態機（`public/anims/*.animsm.json`：混合樹、圖層與骨骼遮罩）與事件（`*.animev.json`），預覽可以看根骨骼位移                     | `anim-editor/index.html`，開發時在 `/anim-editor.html`       |
-| `terrain-editor/` | 地形編輯器（`public/terrain/*.terrain.json` ＋ 高度圖、貼圖混合的 PNG）：升高、降低、平滑、整平、雜訊筆刷，畫貼圖層，依高度、坡度自動上色     | `terrain-editor/index.html`，開發時在 `/terrain-editor.html` |
-| `postfx-editor/`  | 後製／調色預設編輯器（`public/postfx/*.postfx.json`、LUT `public/postfx/luts/`）：色調映射、光暈、景深、調色、LUT，遊戲用 `postfx.apply` 切換 | `postfx-editor/index.html`，開發時在 `/postfx-editor.html`   |
-| `atlas-editor/`   | 貼圖／圖集編輯器（`public/atlases/*.atlas.json`）：哪些小圖在發布時打包成圖集、九宮格、中心點、格子圖、影格動畫，試打包與 TexturePacker 匯出  | `atlas-editor/index.html`，開發時在 `/atlas-editor.html`     |
-| `obone-viewer/`   | OpenBone 骨骼動畫預覽器（`.obonb`／`.obon`；UI2D 上層／UI2D／UI2D 下層、3D 場景裡的 UI3D、3D 場景下層五個畫面）                               | `obone-viewer/index.html`，開發時在 `/obone-viewer.html`     |
-| `build-editor/`   | 建置與發布設定（`projects/<專案>/build.json`：App 名稱、版本號、識別碼、圖示、啟動畫面、各平台設定；簽章；直接打包）                          | `build-editor/index.html`，開發時在 `/build-editor.html`     |
-| `portal/`         | 入口頁：列出專案，點一下切換；也能新增、刪除專案（同 `node hero select／create／remove`）                                                     | `portal/index.html`，開發時在 `/portal.html`                 |
+| 資料夾            | 編輯器                                                                                                                                                      | 頁面                                                         |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `ui-editor/`      | 2D 介面（XML）編輯器                                                                                                                                        | `ui-editor/index.html`，開發時在 `/ui-editor.html`           |
+| `s3d-editor/`     | 3D 場景編輯器（場景檔 `public/scenes/*.xml`）                                                                                                               | `s3d-editor/index.html`，開發時在 `/s3d-editor.html`         |
+| `shader-editor/`  | 著色器編輯器（節點式，節點圖檔 `public/shaders/*.shader.json`）                                                                                             | `shader-editor/index.html`，開發時在 `/shader-editor.html`   |
+| `se-editor/`      | 音效編輯器（Tone.js 合成，存成 `public/sounds/*.sfx.json` 與 `.wav`）                                                                                       | `se-editor/index.html`，開發時在 `/se-editor.html`           |
+| `p-editor/`       | 粒子編輯器（特效檔 `public/particles/*.particle.json`，遊戲用 `loadParticleEffect` 載入）                                                                   | `p-editor/index.html`，開發時在 `/p-editor.html`             |
+| `bt-editor/`      | 行為樹編輯器（AI，`public/ai/*.bt.json`，遊戲用 `loadBehaviorTree` 或 `<Brain src>` 載入）                                                                  | `bt-editor/index.html`，開發時在 `/bt-editor.html`           |
+| `anim-editor/`    | 動畫編輯器：狀態機（`public/anims/*.animsm.json`：混合樹、圖層與骨骼遮罩）與事件（`*.animev.json`），預覽可以看根骨骼位移                                   | `anim-editor/index.html`，開發時在 `/anim-editor.html`       |
+| `terrain-editor/` | 地形編輯器（`public/terrain/*.terrain.json` ＋ 高度圖、貼圖混合的 PNG）：升高、降低、平滑、整平、雜訊筆刷，畫貼圖層，依高度、坡度自動上色                   | `terrain-editor/index.html`，開發時在 `/terrain-editor.html` |
+| `postfx-editor/`  | 後製／調色預設編輯器（`public/postfx/*.postfx.json`、LUT `public/postfx/luts/`）：色調映射、光暈、景深、調色、LUT，遊戲用 `postfx.apply` 切換               | `postfx-editor/index.html`，開發時在 `/postfx-editor.html`   |
+| `atlas-editor/`   | 貼圖／圖集編輯器（`public/atlases/*.atlas.json`）：哪些小圖在發布時打包成圖集、九宮格、中心點、格子圖、影格動畫，試打包與 TexturePacker 匯出                | `atlas-editor/index.html`，開發時在 `/atlas-editor.html`     |
+| `procgen-editor/` | 程序生成工具（`public/procgen/*.procgen.json`）：賽道、地城、城市街道的生成器，調參數、換種子、2D 配置與 3D 預覽、檢查，烘焙成預製物件與 `.mesh.bin` 網格檔 | `procgen-editor/index.html`，開發時在 `/procgen-editor.html` |
+| `obone-viewer/`   | OpenBone 骨骼動畫預覽器（`.obonb`／`.obon`；UI2D 上層／UI2D／UI2D 下層、3D 場景裡的 UI3D、3D 場景下層五個畫面）                                             | `obone-viewer/index.html`，開發時在 `/obone-viewer.html`     |
+| `build-editor/`   | 建置與發布設定（`projects/<專案>/build.json`：App 名稱、版本號、識別碼、圖示、啟動畫面、各平台設定；簽章；直接打包）                                        | `build-editor/index.html`，開發時在 `/build-editor.html`     |
+| `portal/`         | 入口頁：列出專案，點一下切換；也能新增、刪除專案（同 `node hero select／create／remove`）                                                                   | `portal/index.html`，開發時在 `/portal.html`                 |
 
 3D 場景編輯器工具列的 📁 選單可以切換專案（`tools/project.ts` 的 `/__projects`：開發伺服器換成那個專案後重新啟動，只影響這次執行）。入口頁 `portal/` 用同一個 API 並加上 `save: true`，同時寫進 `.selected-project`（等同 `node hero select`）；專案說明（專案名稱下面那一行）可以在入口頁編輯，存在專案 `src/main.ts` 開頭註解的第一行（`/__projects/summary`）；新增、刪除專案用 `/__projects/create`、`/__projects/remove`，檔案操作和 `node hero create／remove` 共用 `tools/project-files.js`（刪除一樣要輸入專案名稱確認；預設專案不能刪，刪除這次執行正在用的專案時會先切換到預設專案）。
 
@@ -33,6 +34,8 @@ OpenBone 預覽器用引擎的 `src/openbone`（骨架、IK、網格、動畫、
 後製編輯器的預覽用引擎本身（`PostProcessingPlugin`；`preview.ts` 建一個只有預覽用的引擎，內建測試場景在 `testScene.ts`），設定的值直接交給 `postfx.settings`，比較模式（`postfx.compare`）、拖曳時不換著色器（`postfx.gradeHold`）是外掛給編輯器的開關。預設檔的格式、檢查、讀寫與快取在引擎的 `src/postfx/postfxFile.ts`，調色的 CPU 版（烘焙 LUT 用，和著色器同一套公式）在 `src/postfx/grade.ts`，LUT 的讀寫在 `src/postfx/lut.ts`（編輯器的匯入、PNG 編碼在 `postfx-editor/lutIO.ts`），漸變的規則在 `src/postfx/blend.ts`，範圍在 `src/postfx/PostFxVolume.ts`。讀寫檔案、改名時更新場景的引用、列出 LUT、節點圖效果、場景透過 `tools/postfx-files-plugin.ts`（`/__postfx`）。「連到遊戲」透過 `BroadcastChannel('hero-postfx-debug')`（遊戲那端是 `src/postfx/postfxDebug.ts`，後製外掛只在開發伺服器時建立）。UI 檢查：`node tools/check-postfx-editor.mjs`（開發伺服器要開著）。
 
 圖集編輯器的打包預覽（`atlas-editor/packPreview.ts`）和發布時的打包用同一套排列（引擎的 `src/core/atlasPack.ts`：MaxRects、去透明邊、縮放、邊緣延伸）。設定檔的格式、檢查、萬用字元、動畫的展開在 `src/core/atlasFile.ts`，執行時的對照表（`registerAtlases`、`atlasRegion`、`loadAtlasImage`…；介面的圖片、九宮格預設、`UIImage anim`，粒子的影格都查它）在 `src/core/atlas.ts`。讀寫設定檔、列出圖片、掃描用到的地方、試打包透過 `tools/atlas-files-plugin.ts`（`/__atlas`；開發時也提供 `/__atlas/runtime` 給引擎，網址加 `?atlas=1` 時先打包、從頁面切圖，模擬發布後）；發布時的打包在 `tools/atlas-build-plugin.ts`（頁面、對照表、拿掉原圖、報告）、`tools/atlas-build.ts`、`tools/atlas-usage.ts`（原圖能不能拿掉的規則），PNG 的讀寫在 `tools/png.ts`（不用另外的套件）。九宮格編輯器在 `shared/sliceEditor.ts`（介面編輯器與圖集編輯器共用；介面編輯器裡圖片屬於某個圖集時多一個「存到圖集設定」）。UI 檢查：`node tools/check-atlas-editor.mjs`（開發伺服器要開著，專案要有圖集）。
+
+程序生成工具的生成器、烘焙與執行時生成在引擎的 `src/procgen`（`generator.ts` 生成器的登記與 `generateLayout`、`params.ts` 參數、`procgenFile.ts` 設定檔、`meshBuilder.ts` 組網格、`track.ts`／`dungeon.ts`／`city.ts` 三個生成器、`bake.ts` 烘焙與 `createProcgenLevel`）；網格檔 `.mesh.bin` 與幾何描述 `{ mesh }` 在 `src/render/meshFile.ts`（`RenderPlugin` 登記場景的預先載入，載入場景時先下載網格檔）。編輯器的 2D 預覽由各生成器的 `draw2d` 畫，3D 預覽（`procgen-editor/preview3d.ts`）用 `createProcgenLevel` 生成、不寫檔。讀寫設定檔、改名（一起搬移輸出並改引用）、烘焙寫檔（`writeBake`：內容沒變不重寫、刪掉這次沒用到的舊網格檔、場景只在不存在時建立）透過 `tools/procgen-files-plugin.ts`（`/__procgen`）。3D 場景編輯器打開含 `{ mesh }` 的場景時先下載網格檔，選到 `prefabs/procgen/` 的預製物件時有「程序生成」按鈕。UI 檢查：`node tools/check-procgen-editor.mjs`（開發伺服器要開著，專案要有生成設定檔）。
 
 著色器編輯器移植自 Shader Composer：節點定義與編譯器放在引擎的 `src/shaders/graph`（遊戲用 `loadShaderGraph` 載入同一份檔案），預覽用 three.js 與引擎的 `ShaderLibrary`，讀寫檔案透過 `tools/shader-files-plugin.ts`。
 

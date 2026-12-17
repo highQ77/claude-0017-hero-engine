@@ -1,0 +1,109 @@
+<!-- group: 核心 -->
+<h1>程序生成工具</h1>
+<p class="lead">程序生成工具是開發時使用的網頁工具：選一個生成器（賽道、地城、城市街道），調參數、換種子，馬上看到 2D 配置與 3D 預覽；滿意了按「烘焙」，產生一般的<b>預製物件</b>（網格存成 <code>.mesh.bin</code>），之後可以在 3D 場景編輯器裡擺放、加工。同一份生成設定也可以在<b>遊戲執行時</b>生成（每一局不一樣的地城）。設定存成 <code>public/procgen/名稱.procgen.json</code>。它只在 <code>node hero dev</code> 時提供。</p>
+
+<h2>為什麼要用</h2>
+<ul>
+  <li>同樣的種子與參數，結果一定一樣：喜歡的配置記下種子就好，不用存一大堆模型檔。</li>
+  <li>生成時就檢查（彎太急、房間走不到、鑰匙被鎖在門後），問題直接標在 2D 預覽上。</li>
+  <li>烘焙出來的是一般的預製物件與網格檔：不需要在遊戲裡執行生成的程式，3D 場景編輯器打得開，也可以在場景裡覆寫某個部分。</li>
+  <li>烘焙時一起輸出遊戲邏輯要用的資料：賽道的中心線（碰撞、AI 開車）、城市的道路圖（車子、行人找路）、地城的找路網格。</li>
+</ul>
+
+<h2>開啟</h2>
+<p>執行 <code>node hero dev</code> 後打開 <code>/procgen-editor.html</code>，或在任何一個編輯器頁首按「工具」，選「程序生成」。<code>?file=crypt</code> 打開 <code>public/procgen/crypt.procgen.json</code>。範例：<code>hero-racing</code>（兩條賽道）、<code>official-demo-014-procgen</code>（地城、城市）。</p>
+
+<h2>畫面配置</h2>
+<ul>
+  <li><b>工具列</b>：設定檔（開啟、新增（選生成器）、複製、改名、刪除）、在遊戲裡試玩、烘焙（⌘/Ctrl+B）、儲存（⌘/Ctrl+S）；第二排是復原／重做（⌘/Ctrl+Z）、種子（← → 上一個／下一個，🎲 隨機，☆ 收藏、收藏的清單）、2D／3D、變化。</li>
+  <li><b>左邊</b>：參數，依分組排列。🔒 鎖住的參數按「隨機參數」時不會變（記在瀏覽器裡）；「預設值」全部還原。改過的參數名稱是橘色的。</li>
+  <li><b>中間</b>：2D 配置或 3D 預覽。下面的「變化」是同樣的參數、不同的種子的縮圖，點一下換成那個種子；「換一批」看下一批。</li>
+  <li><b>右邊</b>：檢查（問題，點一下跳到那裡）、統計、固定的東西、外觀、烘焙輸出與上一次烘焙的報告。</li>
+</ul>
+
+<h2>2D 預覽</h2>
+<ul>
+  <li>拖曳平移、滾輪縮放、F 或「全部」看整個範圍；滑鼠移到房間、地塊、控制點上顯示說明。</li>
+  <li><b>賽道</b>：拖曳控制點改形狀（隨機產生的賽道會自動改成手動控制點，原本的形狀保留），雙擊賽道加一個點，選取後按 Delete 刪除。顏色是彎道的半徑：綠色寬鬆、黃色、紅色太急。</li>
+  <li><b>固定</b>：在房間（地城）或地塊（城市）上按右鍵，固定它的用途（寶物房、商店、公園、廣場…），換種子時依照編號保留。</li>
+  <li>快速鍵：R 隨機種子、[ ] 上一個／下一個種子、Esc 取消選取。</li>
+</ul>
+
+<h2>生成器</h2>
+<table>
+  <tr><th>生成器</th><th>產生的東西</th><th>一起輸出</th></tr>
+  <tr><td><code>track</code> 賽道</td><td>隨機或手動控制點的封閉賽道：路面、路肩、草地、護欄（可加碰撞體）、起跑線、門架、發車位置、樹。賽道是平的。</td><td><code>track.json</code>：中心線與寬度（<code>loadTrack</code>、<code>TrackPath</code>）</td></tr>
+  <tr><td><code>dungeon</code> 地城</td><td>房間（隨機散佈或 BSP 切割）、走廊、繞圈的路、洞穴、門、上鎖的頭目房與鑰匙、寶箱、怪物、燈；牆的碰撞體。外觀用內建的方塊，也可以換成自己的預製物件（地板、牆、門、燈、怪物、寶箱、鑰匙）。</td><td>場景設定 <code>navGrid</code>：找路網格</td></tr>
+  <tr><td><code>city</code> 城市街道</td><td>歪斜的棋盤主幹道與小路、人行道、斑馬線、地塊、建築（越靠近市中心越高，有窗戶）、公園與樹、廣場、路燈。網格依區塊分開（看不到的區塊不畫）。</td><td><code>roads.json</code>：道路圖（<code>loadRoadGraph</code>、<code>RoadGraph</code>）</td></tr>
+</table>
+<p>生成器的版本寫在設定檔裡（<code>generatorVersion</code>）：引擎更新改了生成的方法時，打開舊的設定檔會提醒「同一個種子的結果可能不一樣」，烘焙過的檔案不受影響。</p>
+
+<h2>烘焙</h2>
+<p>按「烘焙」先存檔，再把結果寫進專案：</p>
+<ul>
+  <li><b>預製物件</b>：預設 <code>public/prefabs/procgen/名稱.xml</code>。根實體的 id 是 <code>procgen</code>；檔案開頭有註解說明是烘焙的，重新烘焙會覆蓋（要改請改生成設定，或在場景裡覆寫）。</li>
+  <li><b>網格檔</b>：預設在 <code>public/procgen/名稱/</code>，檔名帶內容的雜湊（<code>road.46376ff2.mesh.bin</code>），內容沒變就不會重寫；這次沒用到的舊網格檔會刪掉。幾何寫成 <code>{ mesh: 'procgen/名稱/road.46376ff2.mesh.bin' }</code>，載入場景時自動先下載。</li>
+  <li><b>場景</b>（可選）：寫了路徑時，第一次烘焙建立一個場景（引用預製物件，加上攝影機、太陽、天空光、場景設定）；之後不覆蓋，只更新場景設定（例如找路網格）。</li>
+  <li>報告：實體、網格（大約是繪製次數）、三角形、碰撞體、檔案大小，和上一次比較多了或少了多少。</li>
+</ul>
+<p>3D 場景編輯器裡選到烘焙的預製物件時，屬性面板多一個「程序生成」按鈕，打開它的生成設定；重新烘焙後場景編輯器自動更新。</p>
+
+<h2>在遊戲裡使用</h2>
+<h3>烘焙好的（賽道、城市）</h3>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="hero-racing：賽道的外觀與中心線">
+import { loadTrack } from '@engine/procgen';
+import { load, spawnSceneFile } from '@engine/scene';
+
+const [track, scene] = await Promise.all([
+  loadTrack('procgen/classic/track.json'),          // 碰撞、AI：track.project(x, z)
+  load.sceneFile('prefabs/procgen/classic.xml'),     // 外觀（網格檔自動先下載）
+]);
+spawnSceneFile(world, scene);
+const at = track.project(car.x, car.z);              // 離中心線多遠、跑了多遠
+if (Math.abs(at.lateral) > track.road + track.curb) console.log('開到草地上了');
+</script>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="城市：車子沿著道路找路">
+import { loadRoadGraph } from '@engine/procgen';
+
+const roads = await loadRoadGraph('procgen/downtown/roads.json');
+const route = roads.route(car.x, car.z, 120, -80);   // [[x, z], …]，經過的路口
+</script>
+
+<h3>執行時生成（地城）</h3>
+<p><code>createProcgenLevel(設定, { seed })</code> 同步生成（64 × 64 格的地城大約十幾毫秒），網格登記在記憶體裡，不用下載。<code>params</code> 可以覆蓋一部分參數，例如越深的樓層房間越多。</p>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="每一層都不一樣的地城">
+import { navGridFromFile } from '@engine/ai';
+import { type DungeonLayout, loadProcgen } from '@engine/procgen';
+import { spawnSceneFile } from '@engine/scene';
+
+const level = await loadProcgen('procgen/crypt.procgen.json', { seed: Date.now(), params: { rooms: 8 + floor * 2 } });
+const spawned = spawnSceneFile(world, level.scene);
+ai.navGrid = navGridFromFile(level.settings.navGrid);  // 怪物用 PathFollower 找路
+const layout = level.layout as DungeonLayout;          // 房間、門、擺放的東西
+const key = spawned.entities.get('key-1');             // 烘焙的實體 id：start-1、exit-1、key-1、enemy-N、door-N…
+// 換下一層：先刪掉實體，再 level.dispose() 釋放網格
+</script>
+
+<h2>自訂生成器</h2>
+<p><code>registerGenerator</code> 登記自己的生成器（參數、配置、檢查、建造網格），之後 <code>createProcgenLevel</code>、<code>bakeProcgen</code> 都能用；網格用 <code>MeshBuilder</code> 組。目前程序生成工具只列出內建的三個生成器。範例見 API 參考的 <code>registerGenerator</code>。</p>
+
+<h2>設定檔</h2>
+<script type="text/plain" class="example" data-lang="json" data-run="false" data-title="public/procgen/crypt.procgen.json">
+{
+  "format": "hero-procgen",
+  "version": 1,
+  "name": "地下墓穴",
+  "generator": "dungeon",
+  "generatorVersion": 1,
+  "seed": 1,
+  "params": { "cols": 48, "rows": 48, "rooms": 11, "caves": 0.25 },
+  "style": { "floorColor": "#6a625a", "wallPrefab": "prefabs/dungeon/wall.xml" },
+  "pins": { "room:3": "shop" },
+  "output": { "scene": "scenes/crypt.xml" },
+  "editor": { "favorites": [1, 7, 42] }
+}
+</script>
+<ul>
+  <li>只寫和預設值不一樣的參數；<code>output</code> 沒寫時用預設的位置。</li>
+  <li>程式裡讀寫：<code>parseProcgenFile</code>、<code>stringifyProcgenFile</code>、<code>checkProcgenFile</code>；只要配置（不建網格）：<code>generateLayout</code>；烘焙：<code>bakeProcgen</code>（<code>@engine/procgen</code>）。網格檔：<code>encodeMeshFile</code>、<code>loadMeshFile</code>、<code>registerMeshData</code>（<code>@engine/render</code>）。</li>
+</ul>

@@ -1,0 +1,123 @@
+<Scene format="hero-scene" version="1">
+  <!-- 由程序生成工具烘焙（public/procgen/classic.procgen.json），重新烘焙會覆蓋：要改請改生成設定，或在場景裡覆寫 -->
+  <Entity id="procgen" name="經典賽道">
+    <Transform/>
+    <Entity id="shoulder" name="路邊草地">
+      <Transform/>
+      <MeshRenderer receiveShadow="true">
+        <geometry mesh="procgen/classic/shoulder.0d4499fd.mesh.bin"/>
+        <material>
+          <standard color="#8db06a" roughness="1" map="textures/grass.png" repeat="0.25 0.65"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="road" name="路面">
+      <Transform/>
+      <MeshRenderer receiveShadow="true">
+        <geometry mesh="procgen/classic/road.46376ff2.mesh.bin"/>
+        <material>
+          <standard color="#8d9096" roughness="0.9" map="textures/asphalt.png" repeat="2 1"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="dash" name="虛線">
+      <Transform/>
+      <MeshRenderer receiveShadow="true">
+        <geometry mesh="procgen/classic/dash.9bdddeca.mesh.bin"/>
+        <material>
+          <standard color="#e8e8e8" roughness="0.7"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="curb" name="路肩">
+      <Transform/>
+      <MeshRenderer receiveShadow="true">
+        <geometry mesh="procgen/classic/curb.b8553da3.mesh.bin"/>
+        <material>
+          <standard roughness="0.65" vertexColors="true"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="start" name="起跑線">
+      <Transform/>
+      <MeshRenderer receiveShadow="true">
+        <geometry mesh="procgen/classic/start.ad11640b.mesh.bin"/>
+        <material>
+          <standard roughness="0.7" vertexColors="true"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="walls" name="護欄">
+      <Transform/>
+      <MeshRenderer castShadow="true" receiveShadow="true">
+        <geometry mesh="procgen/classic/walls.9ef416eb.mesh.bin"/>
+        <material>
+          <standard roughness="0.45" metalness="0.05" vertexColors="true"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="trees" name="樹">
+      <Transform/>
+      <MeshRenderer castShadow="true" receiveShadow="true">
+        <geometry mesh="procgen/classic/trees.4a2ed190.mesh.bin"/>
+        <material>
+          <standard roughness="0.95" vertexColors="true"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="ground" name="地面">
+      <Transform position="4.86 -0.02 44.19"/>
+      <MeshRenderer receiveShadow="true">
+        <geometry circle="399 64" rotation="-1.5707963267948966 0 0"/>
+        <material>
+          <standard color="#7c9f5c" roughness="1" map="textures/grass.png" repeat="85"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="gantry" name="起跑門架">
+      <Transform position="-40 0 0" rotation="0 -84.88 0"/>
+      <Entity id="gantry-left" name="左柱">
+        <Transform position="-11.5 3 0"/>
+        <MeshRenderer castShadow="true" receiveShadow="true">
+          <geometry box="0.5 6 0.5"/>
+          <material>
+            <standard color="#30343a" roughness="0.4" metalness="0.7"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="gantry-right" name="右柱">
+        <Transform position="11.5 3 0"/>
+        <MeshRenderer castShadow="true" receiveShadow="true">
+          <geometry box="0.5 6 0.5"/>
+          <material>
+            <standard color="#30343a" roughness="0.4" metalness="0.7"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="gantry-beam" name="橫樑">
+        <Transform position="0 6 0"/>
+        <MeshRenderer castShadow="true">
+          <geometry box="23.5 1.2 0.6"/>
+          <material>
+            <standard color="#9acd32" emissive="#9acd32" emissiveIntensity="0.2" roughness="0.5"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+    </Entity>
+    <Entity id="grid" name="發車格">
+      <Transform/>
+      <Entity id="grid-1" name="發車位置 1">
+        <Transform position="-47.7 0 -2.15" rotation="0 -85.35 0"/>
+      </Entity>
+      <Entity id="grid-2" name="發車位置 2">
+        <Transform position="-51.71 0 3.8" rotation="0 -85.05 0"/>
+      </Entity>
+      <Entity id="grid-3" name="發車位置 3">
+        <Transform position="-56.71 0 -1.36" rotation="0 -84.15 0"/>
+      </Entity>
+      <Entity id="grid-4" name="發車位置 4">
+        <Transform position="-61.98 0 4.92" rotation="0 -81.86 0"/>
+      </Entity>
+    </Entity>
+  </Entity>
+</Scene>

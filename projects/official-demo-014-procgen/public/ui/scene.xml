@@ -1,0 +1,94 @@
+<!--
+  official-demo-014-procgen 的介面：左邊是說明面板（兩個分頁），右邊是 3D 畫面。
+  可以用 UI 編輯器（/ui-editor.html）編輯。程式在 src/main.ts（onClick、onChange 的處理函式）。
+  共用的樣式在 ui/demo-theme.xml，所有官方範例都一樣；這裡只寫這個範例自己的。
+-->
+<UI width="auto" height="auto" dir="h">
+  <UIImport src="demo-theme.xml"/>
+
+  <!-- ───────── 左：說明面板 ───────── -->
+  <UILayout id="panel" style="panel">
+    <UILayout gap="2">
+      <UILabel style="eyebrow">OFFICIAL DEMO 014</UILabel>
+      <UILabel style="heading">程序生成</UILabel>
+    </UILayout>
+
+    <UILayout dir="h" gap="4">
+      <UIButton text="地城（執行時生成）" style="tab" select="pages:dungeon"/>
+      <UIButton text="城市（烘焙好的）" style="tab" select="pages:city"/>
+    </UILayout>
+
+    <UIStackView id="pages" flex="1" transition="fade" onChange="page">
+      <!-- ① 地城：每一層都是新的種子，遊戲執行時才生成 -->
+      <UIScrollView id="dungeon" gap="10">
+        <UILabel style="title">每一層都不一樣的地城</UILabel>
+        <UILabel style="text">生成設定在 public/procgen/crypt.procgen.json（用程序生成工具 /procgen-editor.html 打開，調參數、看 2D 配置）。遊戲執行時給一個新的種子，十幾毫秒就生出房間、走廊、門、燈、怪物和找路用的網格。</UILabel>
+        <UILayout style="codeBox">
+          <UILabel style="codeLine">const level = await loadProcgen(</UILabel>
+          <UILabel style="codeLine">  'procgen/crypt.procgen.json', { seed })</UILabel>
+          <UILabel style="codeLine">spawnSceneFile(world, level.scene)</UILabel>
+          <UILabel style="codeLine">ai.navGrid = navGridFromFile(</UILabel>
+          <UILabel style="codeLine">  level.settings.navGrid)</UILabel>
+        </UILayout>
+        <UILabel style="hint">WASD 或方向鍵移動。拿到金色的鑰匙才開得了頭目房的門，走到綠色的出口就下一層。紅色的怪物看到你會沿著找路網格追過來，被抓到回到起點。</UILabel>
+        <UILayout style="box">
+          <UILayout dir="h" gap="16">
+            <UILayout gap="2">
+              <UILabel style="hint">第幾層</UILabel>
+              <UILabel id="floor" style="stat">1</UILabel>
+            </UILayout>
+            <UILayout gap="2">
+              <UILabel style="hint">被抓到</UILabel>
+              <UILabel id="caught" style="stat">0</UILabel>
+            </UILayout>
+            <UILayout gap="2">
+              <UILabel style="hint">鑰匙</UILabel>
+              <UILabel id="keyState" style="stat">還沒拿</UILabel>
+            </UILayout>
+          </UILayout>
+          <UILabel id="seedInfo" style="hint">種子 —</UILabel>
+        </UILayout>
+        <UILayout dir="h" gap="6">
+          <UIButton text="換一層（新種子）" onClick="newFloor"/>
+          <UIButton text="同一個種子重來" onClick="retry"/>
+        </UILayout>
+      </UIScrollView>
+
+      <!-- ② 城市：在工具裡烘焙成預製物件與 .mesh.bin，遊戲直接載入 -->
+      <UIScrollView id="city" gap="10">
+        <UILabel style="title">烘焙好的城市街道</UILabel>
+        <UILabel style="text">public/procgen/downtown.procgen.json 在程序生成工具裡按「烘焙」，產生預製物件 prefabs/procgen/downtown.xml（建築、道路、路燈、樹）與網格檔 procgen/downtown/*.mesh.bin。烘焙好的東西可以在 3D 場景編輯器裡再加工。</UILabel>
+        <UILabel style="text">另外輸出的道路圖 procgen/downtown/roads.json 給車子找路：每輛車挑一個路口，RoadGraph.route 算出路線，開到了再挑下一個。</UILabel>
+        <UILayout style="codeBox">
+          <UILabel style="codeLine">const roads = await loadRoadGraph(</UILabel>
+          <UILabel style="codeLine">  'procgen/downtown/roads.json')</UILabel>
+          <UILabel style="codeLine">roads.route(x, z, 目標x, 目標z)</UILabel>
+        </UILayout>
+        <UILayout style="box">
+          <UILayout dir="h" gap="16">
+            <UILayout gap="2">
+              <UILabel style="hint">路口</UILabel>
+              <UILabel id="nodes" style="stat">—</UILabel>
+            </UILayout>
+            <UILayout gap="2">
+              <UILabel style="hint">路段</UILabel>
+              <UILabel id="edges" style="stat">—</UILabel>
+            </UILayout>
+            <UILayout gap="2">
+              <UILabel style="hint">車子</UILabel>
+              <UILabel id="cars" style="stat">0</UILabel>
+            </UILayout>
+          </UILayout>
+        </UILayout>
+        <UILayout dir="h" gap="6">
+          <UIButton text="多 10 輛車" onClick="moreCars"/>
+          <UIToggle id="showRoutes" text="畫出路線"/>
+        </UILayout>
+      </UIScrollView>
+    </UIStackView>
+
+    <UILabel style="hint">城市：拖曳畫面轉動視角，滾輪縮放（先點一下畫面）。網址加上 ?page=city 直接打開城市、?seed=123 指定地城的種子。</UILabel>
+  </UILayout>
+
+  <UIToast placement="top"/>
+</UI>

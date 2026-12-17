@@ -1,34 +1,36 @@
 /**
  * hero-racing：程式生成賽道的賽車範例。
  *
- * - 賽道（track.ts）：一條封閉曲線掃出路面、路肩、草地、護欄、起跑線、樹；碰撞也用同一條曲線算
+ * - 賽道（track.ts）：程序生成工具烘焙的賽道（經典、山谷；T 切換）：預製物件是外觀，中心線算碰撞
  * - 車子（car.ts）：街機風操控、甩尾、草地減速、軟牆（擦牆會順著滑過去）、塵土／輪胎煙／火花
  * - AI（ai.ts）：沿著賽道往前看、依彎道急緩調整速度
  * - 音效（sound.ts）：引擎（換檔）、輪胎尖叫、草地、風切、擦牆、撞牆、倒數、圈數、完賽、按鈕
  * - 這裡：比賽流程（按 GO → 倒數 → 3 圈 → 名次、圈速、完賽）、追車攝影機、HUD、重生
  *
  * 操作：W／↑ 油門、S／↓ 煞車（停下後倒車）、A D／← → 轉向、空白鍵 手煞車（甩尾）、R 重生、C 切換視角、V 電影感、M 靜音、
- *       Enter 開始／再跑一次
+ *       Enter 開始／再跑一次、T 換賽道（開始畫面）
  */
 import type { Entity } from '@engine/ecs';
 import { Vector3 } from '@engine/math';
-import { type Texture, create, spawn } from '@engine/render';
-import { Transform, create as sceneCreate, load, math, previewScene } from '@engine/scene';
+import { create, spawn } from '@engine/render';
+import { Transform, create as sceneCreate, load, math, previewScene, spawnSceneFile } from '@engine/scene';
 import type { UILabel } from '@engine/ui2d';
 import { AI_PROFILES, AIDriver, CATCH_UP, CATCH_UP_GAP } from './ai';
 import { CAR_RADIUS, Car, type CarControls, DEFAULT_SPEC } from './car';
 import { engine, input, scenes, ui, world } from './engine';
 import { cinematicOn, setCinematic } from './cinematic';
-import { asphaltTexture, grassTexture, mountainMesh } from './scenery';
+import { mountainMesh } from './scenery';
 import { AIEngineAudio, PlayerAudio, playMusic, preloadSounds, sfx, toggleMute } from './sound';
-import { type MeshData, Track } from './track';
+import { TRACKS, loadRaceTrack, trackFromUrl } from './track';
 
 /** 圈數 */
 const LAPS = 3;
 /** 倒數秒數 */
 const COUNTDOWN = 3;
 
-const track = new Track();
+/** 這次跑的賽道（?track=名稱） */
+const trackName = trackFromUrl();
+const { track, scene: trackScene } = await loadRaceTrack(trackName);
 
 interface Racer {
   name: string;
@@ -67,68 +69,32 @@ let lastBeep = 0;
 // ───────── 場景：賽道與車子 ─────────
 
 function buildTrack(): void {
-  // 地面（賽道外的草地）：程式產生的草地貼圖，重複很多次
-  const grassFar = grassTexture();
+  // 程序生成工具烘焙的賽道：地面、路面、路肩、草地、護欄、起跑線、門架、樹（public/prefabs/procgen/<名稱>.xml）
+  spawnSceneFile(world, trackScene);
+  // 遠山（不投射陰影，霧會把它淡化）：圍著賽道的中心
+  let x0 = Infinity;
+  let z0 = Infinity;
+  let x1 = -Infinity;
+  let z1 = -Infinity;
+  for (let i = 0; i < track.count; i++) {
+    x0 = Math.min(x0, track.px[i]);
+    x1 = Math.max(x1, track.px[i]);
+    z0 = Math.min(z0, track.pz[i]);
+    z1 = Math.max(z1, track.pz[i]);
+  }
   spawn.mesh(world, {
-    geometry: { circle: [420, 64] },
-    material: { standard: { color: '#7c9f5c', roughness: 1, map: grassFar, repeat: 90 } },
-    rotation: [-Math.PI / 2, 0, 0],
-    position: [0, -0.02, 45],
-    receiveShadow: true,
+    geometry: create.geometry(mountainMesh((x0 + x1) / 2, (z0 + z1) / 2)),
+    material: { standard: { color: '#ffffff', roughness: 1, metalness: 0, vertexColors: true } },
   });
-  // 賽道的網格資料（track.ts）→ 幾何；顏色用頂點顏色的，材質要開 vertexColors
-  type Look = {
-    color?: string;
-    roughness: number;
-    metalness?: number;
-    vertexColors?: boolean;
-    map?: Texture;
-    repeat?: [number, number];
-  };
-  const mesh = (data: MeshData, look: Look, shadow: { cast?: boolean; receive?: boolean } = { receive: true }) =>
-    spawn.mesh(world, {
-      geometry: create.geometry(data),
-      material: {
-        standard: {
-          color: look.color ?? '#ffffff',
-          roughness: look.roughness,
-          metalness: look.metalness ?? 0,
-          ...(look.vertexColors ? { vertexColors: true } : {}),
-          ...(look.map ? { map: look.map, repeat: look.repeat ?? [1, 1] } : {}),
-        },
-      },
-      castShadow: shadow.cast ?? false,
-      receiveShadow: shadow.receive ?? false,
-    });
-  mesh(track.shoulderMesh(), { color: '#8db06a', roughness: 1, map: grassTexture(), repeat: [0.25, 0.65] });
-  // 柏油：顆粒貼圖（u 是路寬 14 公尺、v 每 6 公尺一次 → 橫向重複 2 次，顆粒接近正方形）
-  mesh(track.roadMesh(), { color: '#8d9096', roughness: 0.9, map: asphaltTexture(), repeat: [2, 1] });
-  mesh(track.dashMesh(), { color: '#e8e8e8', roughness: 0.7 });
-  mesh(track.curbMesh(), { roughness: 0.65, vertexColors: true });
-  mesh(track.startLineMesh(), { roughness: 0.7, vertexColors: true });
-  mesh(track.wallMesh(), { roughness: 0.45, metalness: 0.05, vertexColors: true }, { cast: true, receive: true });
-  mesh(track.treeMesh(), { roughness: 0.95, vertexColors: true }, { cast: true, receive: true });
-  // 遠山（不投射陰影，霧會把它淡化）
-  mesh(mountainMesh(0, 45), { roughness: 1, vertexColors: true }, {});
-  // 起跑線上方的門架
-  const start = track.pointAt(0);
-  const right = [-start.tz, start.tx];
-  const span = 11.5;
-  for (const side of [-1, 1])
-    spawn.mesh(world, {
-      geometry: { box: [0.5, 6, 0.5] },
-      material: { standard: { color: '#30343a', roughness: 0.4, metalness: 0.7 } },
-      position: [start.x + right[0] * span * side, 3, start.z + right[1] * span * side],
-      castShadow: true,
-      receiveShadow: true,
-    });
-  spawn.mesh(world, {
-    geometry: { box: [span * 2 + 0.5, 1.2, 0.6] },
-    material: { standard: { color: '#9acd32', emissive: '#4f7a14', emissiveIntensity: 0.4, roughness: 0.5 } },
-    position: [start.x, 6, start.z],
-    rotation: [0, Math.atan2(-start.tx, -start.tz), 0],
-    castShadow: true,
-  });
+}
+
+/** 換下一條賽道（重新載入頁面，網址加上 ?track=名稱） */
+function nextTrack(): void {
+  const i = TRACKS.findIndex(([n]) => n === trackName);
+  const url = new URL(location.href);
+  url.searchParams.delete('procgen');
+  url.searchParams.set('track', TRACKS[(i + 1) % TRACKS.length][0]);
+  location.href = url.toString();
 }
 
 /** 建立 4 輛車（第一輛是玩家，紅色）並放到起跑格；AI 的設定在 ai.ts 的 AI_PROFILES */
@@ -205,6 +171,10 @@ function updateOverlays(): void {
     const el = ui.get(id);
     if (el && el.visible !== show) el.visible = show;
   }
+  // 開始畫面顯示這次的賽道（介面檔重新載入時也補上）
+  const trackBtn = ui.get<UILabel>('trackBtn');
+  const label = `賽道：${TRACKS.find(([n]) => n === trackName)![1]}（T 換）`;
+  if (trackBtn && trackBtn.text !== label) trackBtn.setText(label);
 }
 
 /** 按 GO：開始倒數，開始播放引擎聲 */
@@ -450,6 +420,7 @@ engine.on('update', (time) => {
   if (input.wasPressed('KeyV')) setCinematic(!cinematicOn(), racers[0].car.root);
   if (input.wasPressed('KeyR') && state === 'racing') respawn(racers[0]);
   if (input.wasPressed('KeyM')) toggleMute();
+  if (input.wasPressed('KeyT') && state === 'ready') nextTrack();
   if (input.wasPressed('Enter')) {
     if (state === 'ready') startRace();
     else if (state === 'finished') restart();
@@ -494,7 +465,7 @@ function restart(): void {
   resetRace(true);
 }
 
-ui.setHandlers({ go: () => startRace(), restart });
+ui.setHandlers({ go: () => startRace(), restart, track: nextTrack });
 
 scenes.register(
   sceneCreate.sceneFromFile('main', await load.sceneFile('scenes/main.xml'), {

@@ -29,6 +29,7 @@ import { AdaptiveResolution, type AdaptiveResolutionOptions } from './AdaptiveRe
 import { Binding } from './Binding';
 import { createCameraSpec, createMeshSpec, followShadowLights, lightSpec, sceneObjectSpec } from './bindings';
 import { RenderResources, createGeometry, isGeometryDesc } from './descriptors';
+import { loadMeshFile, meshFilesOf } from './meshFile';
 import { MeshGeometryKey } from '../scene/keys';
 import { registerSceneCodecs, registerScenePreloader, registerSceneSettings } from '../scene/SceneFile';
 import { DebugDraw } from './DebugDraw';
@@ -1175,10 +1176,16 @@ export class RenderPlugin implements Plugin {
         ? loadPanorama(env.hdr).catch(() => {})
         : undefined;
     });
+    // 網格檔（幾何描述 { mesh }，程序生成工具烘焙的）：先下載，建立實體時就有幾何
+    const offMeshPreload = registerScenePreloader((data) => {
+      const urls = meshFilesOf(data);
+      return urls.length ? Promise.all(urls.map((u) => loadMeshFile(u))) : undefined;
+    });
     this.offCodecs = () => {
       offCodecs();
       offSettings();
       offPreload();
+      offMeshPreload();
     };
     // 提供實體的網格幾何給其他模組（例如物理從網格建立碰撞體），它們不必依賴繪製模組
     world.setResource(MeshGeometryKey, {

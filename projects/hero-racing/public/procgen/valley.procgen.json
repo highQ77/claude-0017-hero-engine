@@ -1,0 +1,25 @@
+{
+  "format": "hero-procgen",
+  "version": 1,
+  "name": "山谷賽道（亂數生成）",
+  "generator": "track",
+  "generatorVersion": 1,
+  "seed": 3,
+  "params": {
+    "count": 13,
+    "radius": 115,
+    "irregularity": 0.6,
+    "minTurnRadius": 20,
+    "gridSlots": 4,
+    "colliders": false
+  },
+  "style": {
+    "roadTexture": "textures/asphalt.png",
+    "grassTexture": "textures/grass.png",
+    "wallColor": "#d6402f",
+    "gantryColor": "#f0b35a"
+  },
+  "editor": {
+    "favorites": [3, 8, 31]
+  }
+}

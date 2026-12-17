@@ -1,0 +1,27 @@
+{
+  "format": "hero-procgen",
+  "version": 1,
+  "name": "地下墓穴",
+  "generator": "dungeon",
+  "generatorVersion": 1,
+  "seed": 1,
+  "params": {
+    "cols": 48,
+    "rows": 48,
+    "rooms": 11,
+    "roomMin": 4,
+    "roomMax": 9,
+    "corridor": 2,
+    "loops": 0.2,
+    "caves": 0.25,
+    "enemies": 0.25,
+    "colliders": false,
+    "ceiling": 2.6
+  },
+  "style": {
+    "floorColor": "#6a625a",
+    "wallColor": "#8d7f72",
+    "lightColor": "#ffad5c",
+    "topColor": "#57504a"
+  }
+}

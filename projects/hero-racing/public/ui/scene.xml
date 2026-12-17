@@ -52,6 +52,7 @@
       <UILabel id="loading" fontSize="16" color="#c9d4e0" marginTop="8">載入中…</UILabel>
       <UIButton id="goBtn" text="GO" onClick="go" width="200" padding="14 22" fontSize="26" marginTop="8" hidden="true"/>
       <UILabel id="goHint" fontSize="12" color="#8f9aa8" hidden="true">或按 Enter 開始</UILabel>
+      <UIButton id="trackBtn" text="賽道" onClick="track" padding="6 14" fontSize="13" marginTop="6"/>
     </UILayout>
   </UILayout>
 

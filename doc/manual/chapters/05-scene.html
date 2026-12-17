@@ -211,6 +211,7 @@ scenePlugin.codecs.register(plainCodec(Health)); // 檔案裡寫 "Health": { "cu
 <script type="text/plain" class="example" data-lang="json" data-run="false" data-title="放置預製物件">
 { "id": "tree1", "prefab": "prefabs/tree.json", "components": { "Transform": { "position": [3, 0, 1] } } }
 </script>
+<p>賽道、地城、城市街道這類大量重複的東西，可以用<a href="#/procgen-editor">程序生成工具</a>產生，烘焙成預製物件（<code>prefabs/procgen/</code>）再放進場景。</p>
 <ul>
   <li>載入時展開：預製物件的根節點變成 <code>tree1</code>，裡面其他的實體是 <code>tree1/原本的 id</code>（例如 <code>spawned.entities.get('tree1/leaf')</code>）。</li>
   <li>實例的 <code>name</code>、<code>parent</code> 取代根節點的；實例的 <code>components</code> 逐一覆蓋根節點的同名元件（通常只有位置）。</li>

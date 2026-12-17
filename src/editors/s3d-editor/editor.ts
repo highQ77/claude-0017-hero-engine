@@ -47,7 +47,7 @@ import {
   setSetting,
   withDescendants,
 } from './doc';
-import { Light } from '../../render';
+import { Light, loadMeshFile, meshFileData, meshFilesOf } from '../../render';
 import {
   FOLDER,
   listFiles,
@@ -569,6 +569,8 @@ function pick(id: string | null, modifier: boolean): void {
 }
 
 let lastWarnings = '';
+/** 讀不到的網格檔（程序生成工具烘焙的 .mesh.bin）：不再重試 */
+const failedMeshFiles = new Set<string>();
 /** 依目前的資料更新畫面（預製物件讀好後也會呼叫） */
 function refreshView(): void {
   const data = prefabs.attach(doc.toFile());
@@ -576,6 +578,15 @@ function refreshView(): void {
     expanded = expandPrefabs(data, { missing: 'skip' }).data;
   } catch {
     expanded = data; // 預製物件互相包含等錯誤：畫面的警告會說明
+  }
+  // 幾何 { mesh: '….mesh.bin' } 的網格檔：先下載，好了再畫
+  const pending = meshFilesOf(expanded).filter((url) => !meshFileData(url) && !failedMeshFiles.has(url));
+  if (pending.length) {
+    void Promise.all(
+      // 編輯器的頁面在網站根目錄，相對網址就是 public 裡的檔案
+      pending.map((url) => loadMeshFile(url).catch(() => failedMeshFiles.add(url))),
+    ).then(() => refreshView());
+    return;
   }
   const warnings = [...viewport.show(data)];
   for (const e of doc.entities) {

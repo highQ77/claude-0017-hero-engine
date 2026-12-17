@@ -53,6 +53,7 @@ export * from './terrain';
 export * from './postfx';
 export * from './shaders';
 export * from './ai';
+export * from './procgen';
 export * from './network';
 export * from './plugins';
 

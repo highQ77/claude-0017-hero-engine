@@ -248,6 +248,7 @@ export class Inspector {
         h('span', 'insp-prefab-icon', '📦'),
         h('code', 'insp-prefab-path', path),
         action('開啟', '編輯這個預製物件（改了之後，所有用到它的地方都會跟著變）', () => this.hooks.openPrefab(path)),
+        ...procgenLink(path, action),
         action('解除連結', '換成預製物件的內容，變成一般的物件（之後改預製物件不會影響這裡）', () =>
           this.hooks.unpackPrefab(id),
         ),
@@ -928,4 +929,22 @@ export class Inspector {
       },
     };
   }
+}
+
+/**
+ * 程序生成工具烘焙的預製物件（prefabs/procgen/<名稱>.xml）：「在程序生成工具打開」，改參數後重新烘焙
+ * @param path 預製物件的路徑
+ * @param action 建立按鈕
+ */
+function procgenLink(
+  path: string,
+  action: (label: string, title: string, fn: () => void) => HTMLElement,
+): HTMLElement[] {
+  const m = /^prefabs\/procgen\/([^/]+)\.xml$/.exec(path);
+  if (!m) return [];
+  return [
+    action('程序生成', '在程序生成工具打開它的生成設定（改種子、參數後重新烘焙，這裡會自動更新）', () =>
+      window.open(`/procgen-editor.html?file=${encodeURIComponent(m[1])}`, 'procgen-editor'),
+    ),
+  ];
 }

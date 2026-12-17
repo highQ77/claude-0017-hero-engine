@@ -74,6 +74,18 @@ export const TOOLS: readonly ToolInfo[] = [
     colors: ['#7fe0c4', '#1f8f74'],
   },
   {
+    id: 'procgen-editor',
+    href: '/procgen-editor.html',
+    target: 'hero-procgen-editor',
+    name: '程序生成',
+    title: '程序生成工具',
+    desc: '用種子與參數產生賽道、地城、城市街道：2D／3D 預覽、換種子挑一個喜歡的，烘焙成預製物件與網格檔。',
+    files: 'public/procgen/*.procgen.json',
+    category: 'scene',
+    icon: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M10 6.5h4.5a2 2 0 0 1 2 2V14M6.5 10v4.5a2 2 0 0 0 2 2H14"/><circle cx="17.5" cy="6.5" r="1.6"/><circle cx="6.5" cy="17.5" r="1.6"/>',
+    colors: ['#f0b35a', '#c0661f'],
+  },
+  {
     id: 'terrain-editor',
     href: '/terrain-editor.html',
     target: 'hero-terrain-editor',

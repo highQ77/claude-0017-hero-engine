@@ -30,6 +30,7 @@ import { buildSettingsPlugin } from './build-settings-plugin';
 import { packedFilesPlugin } from './packed-files-plugin';
 import { atlasBuildPlugin } from './atlas-build-plugin';
 import { atlasFilesPlugin } from './atlas-files-plugin';
+import { procgenFilesPlugin } from './procgen-files-plugin';
 import { particleFilesPlugin } from './particle-files-plugin';
 import { postfxFilesPlugin } from './postfx-files-plugin';
 import { btFilesPlugin } from './bt-files-plugin';
@@ -55,6 +56,7 @@ const EDITORS = [
   'terrain-editor',
   'postfx-editor',
   'atlas-editor',
+  'procgen-editor',
   'obone-viewer',
   'build-editor',
   'portal',
@@ -101,6 +103,7 @@ export function defineProject(projectDir: string): UserConfig {
       buildSettingsPlugin(root),
       atlasFilesPlugin(),
       atlasBuildPlugin(),
+      procgenFilesPlugin(),
       packedFilesPlugin(),
       skipBundledDracoPlugin(),
       rawOpenCvPlugin(),

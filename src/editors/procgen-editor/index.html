@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Hero Engine 程序生成工具</title>
+    <!-- editor-theme -->
+    <style>
+      /* 共用的色票、按鈕、輸入框、面板標題…在 shared/theme.css；這裡只放程序生成工具自己的 */
+      header { display: flex; flex-direction: column; padding: 7px 14px; }
+      header .bar-row { flex-wrap: wrap; row-gap: 6px; }
+      header .doc-name { flex-shrink: 1; min-width: 80px; }
+      #fileSelect { min-width: 150px; }
+      #seedInput { width: 150px; font-family: var(--mono); }
+      #favSelect { max-width: 150px; }
+      main { display: grid; grid-template-columns: 290px minmax(0, 1fr) 310px; grid-template-rows: minmax(0, 1fr) 150px; min-height: 0; }
+      main > aside.left { grid-column: 1; grid-row: 1 / 3; }
+      main > #center { grid-column: 2; grid-row: 1; }
+      main > aside.right { grid-column: 3; grid-row: 1 / 3; }
+      main > #variants { grid-column: 2; grid-row: 2; }
+      main.no-variants { grid-template-rows: minmax(0, 1fr) 0; }
+      main.no-variants > #variants { display: none; }
+      .hint { color: var(--muted); font-size: 11px; line-height: 1.45; }
+      .switch { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text2); cursor: pointer; white-space: nowrap; }
+      .seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }
+      .seg button { border: 0; border-radius: 0; padding: 3px 11px; }
+      .seg button.on { background: var(--accent); color: var(--accent-ink); }
+
+      /* ───────── 左右：參數 ───────── */
+      .params { flex: 1; min-height: 0; overflow: auto; padding: 2px 12px 20px; }
+      .pg-group { border-top: 1px solid var(--line); padding: 6px 0 4px; }
+      .pg-group:first-child { border-top: 0; }
+      .pg-title { font-size: 12px; font-weight: 650; color: var(--text); margin: 4px 0 6px; }
+      .prow { display: grid; grid-template-columns: 18px 92px 1fr; align-items: center; gap: 6px; margin-bottom: 5px; min-height: 24px; }
+      .prow.no-lock { grid-template-columns: 0 92px 1fr; }
+      .prow > label { color: var(--text2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .prow.changed > label { color: var(--accent-hi); }
+      .prow .ctl { display: flex; gap: 6px; align-items: center; min-width: 0; }
+      .prow input[type="range"] { flex: 1; min-width: 0; }
+      .prow input[type="number"] { width: 64px; padding: 2px 5px; font: 11.5px var(--mono); }
+      .prow input[type="text"], .prow select { width: 100%; min-width: 0; font-size: 12px; }
+      .prow input[type="color"] { width: 40px; height: 22px; padding: 0; border: 1px solid var(--line); background: none; }
+      .lock { cursor: pointer; font-size: 11px; opacity: 0.35; user-select: none; text-align: center; }
+      .lock.on { opacity: 1; }
+      .panel-tools { display: flex; gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+      .panel-tools button { font-size: 11.5px; padding: 2px 9px; }
+
+      /* ───────── 中：預覽 ───────── */
+      #center { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
+      #viewBar { flex: none; display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; font-size: 12px; }
+      #viewWrap { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+      #view2d { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
+      #view2d.dragging { cursor: grabbing; }
+      #view3d { position: absolute; inset: 0; }
+      #view3d canvas { display: block; }
+      #busy { position: absolute; right: 10px; top: 8px; font: 11px var(--mono); color: var(--muted); pointer-events: none; }
+      #tip { position: fixed; z-index: 80; pointer-events: none; padding: 3px 8px; border-radius: 6px; font: 11.5px var(--mono);
+        background: var(--overlay-bg); border: 1px solid var(--line); color: var(--text); white-space: nowrap; }
+      #pinMenu { position: fixed; z-index: 81; display: flex; flex-direction: column; gap: 2px; padding: 4px; border-radius: var(--radius-sm);
+        background: var(--raise-hi); border: 1px solid var(--line-hi); box-shadow: var(--shadow-md); }
+      #pinMenu button { text-align: left; font-size: 12px; padding: 3px 10px; }
+      #pinMenu .t { font-size: 11px; color: var(--muted); padding: 2px 8px; }
+
+      /* ───────── 下：變化 ───────── */
+      #variants { display: flex; flex-direction: column; border-top: 1px solid var(--separator); background: var(--panel); min-width: 0; min-height: 0; }
+      #variants .vhead { display: flex; gap: 8px; align-items: center; padding: 4px 10px; font-size: 12px; color: var(--text2); }
+      #variantStrip { flex: 1; min-height: 0; display: flex; gap: 8px; overflow-x: auto; padding: 2px 10px 8px; }
+      .variant { flex: none; display: flex; flex-direction: column; gap: 2px; align-items: center; cursor: pointer; border-radius: 6px; padding: 3px;
+        border: 1px solid var(--line); background: var(--bg); }
+      .variant:hover { border-color: var(--accent-a40); }
+      .variant.current { border-color: var(--accent); }
+      .variant canvas { width: 120px; height: 84px; display: block; border-radius: 4px; }
+      .variant span { font: 10.5px var(--mono); color: var(--text2); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .variant span.bad { color: var(--error-text); }
+
+      /* ───────── 右：外觀、問題、統計 ───────── */
+      .issues { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; }
+      .issue { padding: 4px 8px; border-radius: 6px; cursor: pointer; border: 1px solid var(--line); }
+      .issue.error { border-color: var(--error); color: var(--error-text); }
+      .issue.warn { color: var(--warn-text); }
+      .issue.ok { color: var(--accent-hi); cursor: default; }
+      table.stats { width: 100%; border-collapse: collapse; font-size: 12px; }
+      table.stats td { padding: 2px 0; }
+      table.stats td:last-child { text-align: right; font-family: var(--mono); color: var(--text2); }
+      .pins { display: flex; flex-direction: column; gap: 3px; font: 11.5px var(--mono); }
+      .pins div { display: flex; justify-content: space-between; gap: 6px; }
+      .report { font-size: 11.5px; line-height: 1.6; color: var(--text2); white-space: pre-wrap; }
+      .report b { color: var(--text); }
+      .out-row { display: grid; grid-template-columns: 62px 1fr; gap: 6px; align-items: center; margin-bottom: 5px; font-size: 12px; }
+      .out-row input { width: 100%; font: 11.5px var(--mono); }
+
+      #toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 16px); opacity: 0; z-index: 60; pointer-events: none;
+        padding: 8px 16px; border-radius: var(--radius); background: var(--raise-hi); border: 1px solid var(--line-hi); box-shadow: var(--shadow-md);
+        transition: 0.2s var(--ease); max-width: min(640px, 90vw); text-align: center; white-space: pre-wrap; }
+      #toast.show { opacity: 1; transform: translate(-50%, 0); }
+      #toast.error { border-color: var(--error); color: var(--error-text); }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="bar-row">
+        <div class="brand"><span class="logo">PG</span><h1>程序生成工具</h1></div>
+        <nav class="editor-nav" aria-label="工具"></nav>
+        <div class="divider"></div>
+        <select id="fileSelect" title="開啟專案 public/procgen 裡的生成設定檔（.procgen.json）"></select>
+        <select id="newSelect" title="新增生成設定">
+          <option value="">新增…</option>
+        </select>
+        <button id="dupBtn" title="複製成新的生成設定">複製</button>
+        <button id="renameBtn" title="改名（用預設輸出位置的：烘焙的檔案與引用跟著改）">改名</button>
+        <button id="deleteBtn" class="danger" title="刪除這份生成設定">刪除</button>
+        <span id="docName" class="doc-name"></span>
+        <span class="spacer"></span>
+        <button id="playBtn" title="烘焙後開遊戲（網址加上 ?procgen=名稱&seed=種子；遊戲要支援）">在遊戲裡試玩</button>
+        <button id="bakeBtn" title="產生預製物件與網格檔，寫進專案（⌘/Ctrl+B）">烘焙</button>
+        <button id="saveBtn" class="primary" title="儲存到 public/procgen/名稱.procgen.json（⌘/Ctrl+S）">儲存</button>
+      </div>
+      <div class="bar-row">
+        <button id="undoBtn" title="復原（⌘/Ctrl+Z）">↶ 復原</button>
+        <button id="redoBtn" title="重做（⌘/Ctrl+Shift+Z）">↷ 重做</button>
+        <div class="divider"></div>
+        <span class="bar-label">種子</span>
+        <button id="prevSeedBtn" title="上一個種子（[）">←</button>
+        <input id="seedInput" type="text" title="種子：數字或文字；同一個種子每次產生一樣的結果" />
+        <button id="nextSeedBtn" title="下一個種子（]）">→</button>
+        <button id="diceBtn" title="隨機的種子（R）">🎲</button>
+        <button id="favBtn" title="收藏這個種子">☆</button>
+        <select id="favSelect" title="收藏的種子"></select>
+        <div class="divider"></div>
+        <div class="seg"><button id="v2dBtn" class="on" title="俯視的配置圖（很快）">2D</button><button id="v3dBtn" title="用引擎建造的結果（和烘焙一樣）">3D</button></div>
+        <label class="switch" title="下面顯示 9 個不同種子的縮圖"><input type="checkbox" id="variantsBox" checked /> 變化</label>
+        <span class="spacer"></span>
+        <span class="bar-label" id="stats"></span>
+      </div>
+    </header>
+
+    <main>
+      <aside class="left">
+        <div class="panel-head"><span class="title">參數</span><span class="spacer"></span><span class="hint" id="genLabel"></span></div>
+        <div class="panel-tools">
+          <button id="randomParamsBtn" title="隨機改沒有上鎖（🔒）的參數">隨機參數</button>
+          <button id="resetParamsBtn" title="參數全部回到預設值">預設值</button>
+        </div>
+        <div class="params" id="params"></div>
+      </aside>
+
+      <section id="center">
+        <div id="viewBar">
+          <span id="viewHint" class="hint"></span>
+          <span class="spacer"></span>
+          <button id="fitBtn" title="縮放到整個範圍（F）">⤢ 全部</button>
+        </div>
+        <div id="viewWrap">
+          <canvas id="view2d"></canvas>
+          <div id="view3d" hidden></div>
+          <div id="busy"></div>
+        </div>
+      </section>
+
+      <section id="variants">
+        <div class="vhead"><span>變化：同樣的參數、不同的種子（點一下換成那個種子）</span><span class="spacer"></span>
+          <button id="moreVariantsBtn" title="換一批">換一批</button></div>
+        <div id="variantStrip"></div>
+      </section>
+
+      <aside class="right">
+        <div class="panel-head"><span class="title">外觀與結果</span></div>
+        <div class="params" id="side">
+          <div class="pg-group" id="issuesGroup"><div class="pg-title">檢查</div><div class="issues" id="issues"></div></div>
+          <div class="pg-group"><div class="pg-title">統計</div><table class="stats" id="statsTable"></table></div>
+          <div class="pg-group" id="pinsGroup"><div class="pg-title">固定的東西 <span class="hint">在 2D 預覽上右鍵點房間或地塊</span></div><div class="pins" id="pins"></div></div>
+          <div id="style"></div>
+          <div class="pg-group"><div class="pg-title">烘焙輸出</div>
+            <div class="out-row"><label for="outPrefab">預製物件</label><input id="outPrefab" type="text" spellcheck="false" /></div>
+            <div class="out-row"><label for="outMeshes">網格資料夾</label><input id="outMeshes" type="text" spellcheck="false" /></div>
+            <div class="out-row"><label for="outScene">場景</label><input id="outScene" type="text" spellcheck="false" placeholder="（可選）第一次烘焙時建立" /></div>
+            <div class="report" id="report"></div>
+          </div>
+        </div>
+      </aside>
+    </main>
+    <div id="tip" hidden></div>
+    <div id="pinMenu" hidden></div>
+    <div id="toast"></div>
+
+    <script type="module" src="./editor.ts"></script>
+  </body>
+</html>

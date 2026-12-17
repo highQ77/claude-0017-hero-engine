@@ -1,0 +1,19 @@
+{
+  "format": "hero-procgen",
+  "version": 1,
+  "name": "經典賽道",
+  "generator": "track",
+  "generatorVersion": 1,
+  "seed": 42,
+  "params": {
+    "mode": "manual",
+    "points": [[-40, 0], [20, 0], [70, -5], [108, 15], [118, 52], [96, 84], [58, 88], [38, 66], [18, 46], [-8, 52], [-28, 82], [-62, 94], [-98, 74], [-108, 36], [-82, 8]],
+    "minTurnRadius": 16,
+    "gridSlots": 4,
+    "colliders": false
+  },
+  "style": {
+    "roadTexture": "textures/asphalt.png",
+    "grassTexture": "textures/grass.png"
+  }
+}

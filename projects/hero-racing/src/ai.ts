@@ -3,7 +3,7 @@
  * 每個 AI 有自己的「車道」（偏離中心線的距離，會慢慢飄動），開起來不會排成一直線。
  */
 import type { Car, CarControls } from './car';
-import { ROAD, type Track } from './track';
+import type { Track } from './track';
 
 /**
  * 三輛 AI 的設定（難度在這裡調）：
@@ -45,7 +45,8 @@ export class AIDriver {
     const speed = car.speed;
     const s = car.at.s;
     this.laneTime += dt;
-    const lane = Math.max(-ROAD + 2, Math.min(ROAD - 2, this.lane + Math.sin(this.laneTime * 0.25) * 2));
+    const road = this.track.road;
+    const lane = Math.max(-road + 2, Math.min(road - 2, this.lane + Math.sin(this.laneTime * 0.25) * 2));
     // 往前看：速度越快看越遠
     const look = this.track.pointAt(s + 7 + Math.max(0, speed) * 0.45, lane);
     const fx = -Math.sin(car.heading);

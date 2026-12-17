@@ -1,0 +1,12 @@
+{
+  "format": "hero-procgen",
+  "version": 1,
+  "name": "市中心",
+  "generator": "city",
+  "generatorVersion": 1,
+  "seed": "downtown",
+  "params": {
+    "size": 360,
+    "colliders": false
+  }
+}

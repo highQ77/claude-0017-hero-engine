@@ -47,6 +47,7 @@ export const MODULES = [
   ['postfx', '後製效果'],
   ['shaders', '著色器'],
   ['ai', 'AI：狀態機、行為樹、尋路、轉向'],
+  ['procgen', '程序生成：賽道、地城、城市街道'],
   ['network', '多人連線'],
   ['plugins', '套件管理'],
 ];
