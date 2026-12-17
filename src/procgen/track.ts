@@ -1,23 +1,27 @@
 /**
- * 賽道生成器（track）：一條封閉的中心曲線（Catmull-Rom）掃出路面、紅白路肩、草地、護欄、起跑線、門架、樹。
+ * 賽道生成器（track）：一條中心曲線（Catmull-Rom）掃出路面、紅白路肩、草地、護欄、起跑線、門架、樹。
+ * 賽道可以是封閉的一圈（繞圈比賽），也可以是單程的（closed 參數關掉：起點到終點，兩端用護欄封住）。
  * 控制點可以手動給（mode: 'manual'），也可以亂數產生（mode: 'random'：限制最小轉彎半徑、不能兩段太靠近）。
  *
  * 執行時的查詢用 TrackPath（車子離中心線多遠、沿線距離、前面的彎有多急）：
  *   const track = await loadTrack('procgen/classic/track.json');
  *   const at = track.project(car.x, car.z);   // at.s 沿線距離、at.lateral 離中心線多遠
  *
- * 座標：賽道在 XZ 平面（y = 0），單位公尺；right 是行進方向的右手邊。
+ * 座標：賽道在 XZ 平面，單位公尺；right 是行進方向的右手邊。高度：沒有地形時 y = 0；
+ * 有地形（terrain 參數）時，「平的」賽道仍然在 y = 0、地形往下移並沿著賽道整平（地形讓路），
+ * 「跟著地形起伏」的賽道每個樣本有自己的高度（track.json 的 py；project、pointAt 回傳 y 與坡度）。
  */
 import { Path } from '../math/Path';
 import type { Random } from '../math/Random';
 import type { SceneFileEntity } from '../scene/SceneFile';
-import { type Draw2DOptions, type GeneratorDef, type ProcgenIssue, forkRandom } from './generator';
+import { type Draw2DOptions, type GeneratorDef, type ProcgenContext, type ProcgenIssue, forkRandom } from './generator';
+import { type GroundEdit, type ProcgenGround, groundWeight } from './ground';
 import { MeshBuilder, type P3, type RGB, rgb } from './meshBuilder';
 import type { ParamSpec, ParamValues } from './params';
 
 /** 車子在賽道上的位置 */
 export interface TrackPoint {
-  /** 沿著中心線的距離（0 ~ length，起跑線是 0） */
+  /** 沿著中心線的距離（0 ~ length；封閉的賽道起跑線是 0，單程的賽道起點是 0） */
   s: number;
   /** 離中心線的距離：正的在右邊、負的在左邊 */
   lateral: number;
@@ -35,6 +39,10 @@ export interface TrackPoint {
   rx: number;
   /** 右手邊 z */
   rz: number;
+  /** 中心線上這一點的路面高度（沒有高度時 0） */
+  y: number;
+  /** 往行進方向的坡度（高度差 ÷ 水平距離；上坡是正的） */
+  grade: number;
 }
 
 /** track.json 的內容 */
@@ -53,6 +61,22 @@ export interface TrackFileData {
   px: number[];
   /** 中心線樣本的 z */
   pz: number[];
+  /** 中心線樣本的路面高度（省略時都是 0） */
+  py?: number[];
+  /** 單程的賽道是 false（省略時是封閉的一圈） */
+  closed?: boolean;
+  /** 單程的賽道：起跑線的沿線距離 */
+  start?: number;
+  /** 單程的賽道：終點線的沿線距離 */
+  finish?: number;
+}
+
+/** 單程賽道的起跑線、終點線（沿線距離，公尺） */
+export interface TrackEnds {
+  /** 起跑線（省略時是 0） */
+  start?: number;
+  /** 終點線（省略時是賽道的終點） */
+  finish?: number;
 }
 
 /** TrackPath 的寬度設定 */
@@ -66,7 +90,7 @@ export interface TrackWidths {
 }
 
 /**
- * 賽道的中心線（封閉）：查詢位置、沿線距離、轉彎。
+ * 賽道的中心線（封閉的一圈或單程）：查詢位置、沿線距離、轉彎。
  * @example
  * const track = TrackPath.fromPoints([[0, 0], [100, 0], [100, 80], [0, 80]]);
  * const at = track.project(50, 3); // at.lateral ≈ 3
@@ -76,6 +100,8 @@ export class TrackPath {
   readonly px: Float32Array;
   /** 中心線樣本的 z */
   readonly pz: Float32Array;
+  /** 中心線樣本的路面高度（沒有高度時都是 0） */
+  readonly py: Float32Array;
   /** 行進方向 x */
   readonly tx: Float32Array;
   /** 行進方向 z */
@@ -84,8 +110,14 @@ export class TrackPath {
   readonly dist: Float32Array;
   /** 樣本數 */
   readonly count: number;
-  /** 一圈的長度（公尺） */
+  /** 一圈的長度（單程的賽道是起點到終點的長度，公尺） */
   readonly length: number;
+  /** 封閉的一圈（true）或單程（false） */
+  readonly closed: boolean;
+  /** 起跑線的沿線距離（封閉的賽道是 0） */
+  readonly start: number;
+  /** 終點線的沿線距離（封閉的賽道是 length：跑完一圈） */
+  readonly finish: number;
   /** 路面寬度的一半 */
   readonly road: number;
   /** 路肩寬度 */
@@ -97,52 +129,90 @@ export class TrackPath {
    * @param px 中心線樣本的 x（第一個是起跑線；頭尾自動接起來）
    * @param pz 中心線樣本的 z
    * @param widths 路面、路肩、護欄的寬度
+   * @param py 中心線樣本的路面高度（省略時都是 0）
+   * @param ends 單程的賽道：起跑線、終點線（省略時是封閉的一圈，頭尾接起來）
    */
-  constructor(px: ArrayLike<number>, pz: ArrayLike<number>, widths: TrackWidths = {}) {
+  constructor(
+    px: ArrayLike<number>,
+    pz: ArrayLike<number>,
+    widths: TrackWidths = {},
+    py?: ArrayLike<number>,
+    ends?: TrackEnds,
+  ) {
     const n = Math.min(px.length, pz.length);
     if (n < 4) throw new Error('賽道至少要 4 個樣本');
     this.count = n;
+    this.closed = !ends;
     this.road = widths.road ?? 7;
     this.curb = widths.curb ?? 1.2;
     this.wall = widths.wall ?? 10.5;
     this.px = Float32Array.from({ length: n }, (_, i) => px[i]);
     this.pz = Float32Array.from({ length: n }, (_, i) => pz[i]);
+    this.py = Float32Array.from({ length: n }, (_, i) => (py && Number.isFinite(py[i]) ? py[i] : 0));
     this.tx = new Float32Array(n);
     this.tz = new Float32Array(n);
     this.dist = new Float32Array(n);
     let acc = 0;
+    const closed = this.closed;
     for (let i = 0; i < n; i++) {
-      const a = (i - 1 + n) % n;
-      const b = (i + 1) % n;
+      // 單程的頭尾：只用一邊的樣本算方向
+      const a = closed ? (i - 1 + n) % n : Math.max(0, i - 1);
+      const b = closed ? (i + 1) % n : Math.min(n - 1, i + 1);
       const dx = this.px[b] - this.px[a];
       const dz = this.pz[b] - this.pz[a];
       const len = Math.hypot(dx, dz) || 1;
       this.tx[i] = dx / len;
       this.tz[i] = dz / len;
       this.dist[i] = acc;
-      acc += Math.hypot(this.px[b] - this.px[i], this.pz[b] - this.pz[i]);
+      if (closed || i + 1 < n) {
+        const k = (i + 1) % n;
+        acc += Math.hypot(this.px[k] - this.px[i], this.pz[k] - this.pz[i]);
+      }
     }
     this.length = acc;
+    const clamp = (v: number) => Math.min(acc, Math.max(0, v));
+    this.start = closed ? 0 : clamp(ends?.start ?? 0);
+    this.finish = closed ? acc : Math.max(this.start, clamp(ends?.finish ?? acc));
+  }
+
+  /** 線段數（封閉的一圈和樣本數一樣；單程少一段） */
+  get segments(): number {
+    return this.closed ? this.count : this.count - 1;
+  }
+
+  /** 單程賽道的起跑線、終點線（封閉的是 undefined；建立新的 TrackPath 時傳回去） */
+  get ends(): TrackEnds | undefined {
+    return this.closed ? undefined : { start: this.start, finish: this.finish };
   }
 
   /**
-   * 控制點 → 封閉的 Catmull-Rom 曲線，每 step 公尺取一個樣本（第一個控制點是起跑線）
+   * 控制點 → Catmull-Rom 曲線，每 step 公尺取一個樣本（封閉的：第一個控制點是起跑線；單程的：第一個控制點是起點）
    * @param points 控制點 [x, z]（依行進方向排列）
    * @param step 取樣間距（公尺，預設 1.5）
    * @param widths 路面、路肩、護欄的寬度
+   * @param ends 單程的賽道：起跑線、終點線（省略時是封閉的一圈）
    */
-  static fromPoints(points: readonly (readonly [number, number])[], step = 1.5, widths: TrackWidths = {}): TrackPath {
+  static fromPoints(
+    points: readonly (readonly [number, number])[],
+    step = 1.5,
+    widths: TrackWidths = {},
+    ends?: TrackEnds,
+  ): TrackPath {
     if (points.length < 3) throw new Error('賽道至少要 3 個控制點');
+    const closed = !ends;
     const curve = new Path(
       points.map(([x, z]) => [x, 0, z] as const),
-      { closed: true },
+      { closed },
     );
     const n = Math.max(16, Math.round(curve.length / step));
-    const pts = curve.sample(n + 1).slice(0, n); // 封閉曲線：最後一點等於第一點，去掉
+    // 封閉曲線：最後一點等於第一點，去掉；單程的終點要留著
+    const pts = closed ? curve.sample(n + 1).slice(0, n) : curve.sample(n + 1);
     return new TrackPath(
       pts.map((p) => p.x),
       pts.map((p) => p.z),
       widths,
+      undefined,
+      ends,
     );
   }
 
@@ -155,7 +225,23 @@ export class TrackPath {
     if (d?.format !== 'hero-track') throw new Error('不是賽道檔（format 要是 "hero-track"）');
     if (!Array.isArray(d.px) || !Array.isArray(d.pz) || d.px.length !== d.pz.length)
       throw new Error('賽道檔的 px、pz 要是一樣長的數字陣列');
-    return new TrackPath(d.px, d.pz, { road: d.road, curb: d.curb, wall: d.wall });
+    if (d.py !== undefined && (!Array.isArray(d.py) || d.py.length !== d.px.length))
+      throw new Error('賽道檔的 py 要和 px 一樣長');
+    const ends = d.closed === false ? { start: d.start, finish: d.finish } : undefined;
+    return new TrackPath(d.px, d.pz, { road: d.road, curb: d.curb, wall: d.wall }, d.py, ends);
+  }
+
+  /** 有沒有高度（不是每個樣本都在 y = 0） */
+  get hasHeights(): boolean {
+    return this.py.some((v) => v !== 0);
+  }
+
+  /**
+   * 換上路面高度（水平位置不變）
+   * @param py 每個樣本的路面高度
+   */
+  withHeights(py: ArrayLike<number>): TrackPath {
+    return new TrackPath(this.px, this.pz, { road: this.road, curb: this.curb, wall: this.wall }, py, this.ends);
   }
 
   /** 存成 track.json 的內容（座標四捨五入到公釐） */
@@ -169,6 +255,8 @@ export class TrackPath {
       wall: this.wall,
       px: Array.from(this.px, r),
       pz: Array.from(this.pz, r),
+      ...(this.hasHeights ? { py: Array.from(this.py, r) } : {}),
+      ...(this.closed ? {} : { closed: false, start: r(this.start), finish: r(this.finish) }),
     };
   }
 
@@ -189,10 +277,14 @@ export class TrackPath {
    */
   project(x: number, z: number, hint = -1, out: Partial<TrackPoint> = {}): TrackPoint {
     const n = this.count;
+    const closed = this.closed;
     let best = -1;
     let bestD = Infinity;
     const scan = (from: number, to: number) => {
-      for (let k = from; k <= to; k++) {
+      // 單程的賽道不繞回頭
+      const lo = closed ? from : Math.max(0, from);
+      const hi = closed ? to : Math.min(n - 1, to);
+      for (let k = lo; k <= hi; k++) {
         const i = ((k % n) + n) % n;
         const d = (this.px[i] - x) ** 2 + (this.pz[i] - z) ** 2;
         if (d < bestD) {
@@ -208,8 +300,12 @@ export class TrackPath {
     let s = this.dist[best];
     let cx = this.px[best];
     let cz = this.pz[best];
+    let cy = this.py[best];
+    let grade = 0;
     let dmin = bestD;
     for (const j of [best, (best - 1 + n) % n]) {
+      // 單程：頭尾之間沒有線段
+      if (!closed && j === n - 1) continue;
       const k = (j + 1) % n;
       const ax = this.px[j];
       const az = this.pz[j];
@@ -224,13 +320,15 @@ export class TrackPath {
         dmin = d;
         cx = qx;
         cz = qz;
-        s = (this.dist[j] + Math.sqrt(segLen2) * t) % this.length;
-        if (k === 0 && j === n - 1) s = this.dist[j] + Math.sqrt(segLen2) * t; // 最後一段：接回 0 之前
+        cy = this.py[j] + (this.py[k] - this.py[j]) * t;
+        grade = (this.py[k] - this.py[j]) / Math.sqrt(segLen2);
+        s = this.dist[j] + Math.sqrt(segLen2) * t;
+        if (closed && !(k === 0 && j === n - 1)) s %= this.length; // 最後一段：接回 0 之前
       }
     }
     const [rx, rz] = this.rightOf(best);
     const o = out as TrackPoint;
-    o.s = s % this.length;
+    o.s = closed ? s % this.length : s;
     o.lateral = (x - cx) * rx + (z - cz) * rz;
     o.index = best;
     o.x = cx;
@@ -239,16 +337,18 @@ export class TrackPath {
     o.tz = this.tz[best];
     o.rx = rx;
     o.rz = rz;
+    o.y = cy;
+    o.grade = grade;
     return o;
   }
 
   /**
    * 沿線距離 s 的中心線樣本編號
-   * @param s 沿線距離（可以是負的或超過一圈）
+   * @param s 沿線距離（可以是負的或超過一圈；單程的賽道超出頭尾時是頭尾的樣本）
    */
   indexAt(s: number): number {
     const n = this.count;
-    const wrapped = ((s % this.length) + this.length) % this.length;
+    const wrapped = this.wrap(s);
     let i = Math.min(n - 1, Math.floor((wrapped / this.length) * n));
     while (i > 0 && this.dist[i] > wrapped) i--;
     while (i < n - 1 && this.dist[i + 1] <= wrapped) i++;
@@ -260,10 +360,49 @@ export class TrackPath {
    * @param s 沿線距離
    * @param lateral 離中心線的距離（右正左負）
    */
-  pointAt(s: number, lateral = 0): { x: number; z: number; tx: number; tz: number } {
+  pointAt(s: number, lateral = 0): { x: number; z: number; tx: number; tz: number; y: number } {
     const i = this.indexAt(s);
     const [rx, rz] = this.rightOf(i);
-    return { x: this.px[i] + rx * lateral, z: this.pz[i] + rz * lateral, tx: this.tx[i], tz: this.tz[i] };
+    return {
+      x: this.px[i] + rx * lateral,
+      z: this.pz[i] + rz * lateral,
+      tx: this.tx[i],
+      tz: this.tz[i],
+      y: this.heightAt(s),
+    };
+  }
+
+  /**
+   * 沿線距離 s 的路面高度（兩個樣本之間內插；沒有高度時 0）
+   * @param s 沿線距離（可以是負的或超過一圈）
+   */
+  heightAt(s: number): number {
+    const i = this.indexAt(s);
+    const j = this.closed ? (i + 1) % this.count : Math.min(i + 1, this.count - 1);
+    const wrapped = this.wrap(s);
+    const seg = (j === 0 ? this.length : this.dist[j]) - this.dist[i];
+    const t = seg > 0 ? Math.min(1, Math.max(0, (wrapped - this.dist[i]) / seg)) : 0;
+    return this.py[i] + (this.py[j] - this.py[i]) * t;
+  }
+
+  /**
+   * 沿線距離換到 0 ~ length：封閉的繞回來，單程的停在頭尾
+   * @param s 沿線距離
+   */
+  wrap(s: number): number {
+    if (!this.closed) return Math.min(this.length, Math.max(0, s));
+    return ((s % this.length) + this.length) % this.length;
+  }
+
+  /** 最陡的坡度（高度差 ÷ 水平距離，絕對值） */
+  maxGrade(): number {
+    let max = 0;
+    for (let i = 0; i < this.segments; i++) {
+      const j = (i + 1) % this.count;
+      const seg = (j === 0 ? this.length : this.dist[j]) - this.dist[i];
+      if (seg > 0) max = Math.max(max, Math.abs(this.py[j] - this.py[i]) / seg);
+    }
+    return max;
   }
 
   /**
@@ -287,11 +426,12 @@ export class TrackPath {
     const step = this.length / n;
     const out = new Float32Array(n);
     for (let i = 0; i < n; i++) {
-      const a = (i - window + n) % n;
-      const b = (i + window) % n;
+      const a = this.closed ? (i - window + n) % n : Math.max(0, i - window);
+      const b = this.closed ? (i + window) % n : Math.min(n - 1, i + window);
       const dot = this.tx[a] * this.tx[b] + this.tz[a] * this.tz[b];
       const angle = Math.acos(Math.min(1, Math.max(-1, dot)));
-      out[i] = angle < 1e-4 ? Infinity : (step * 2 * window) / angle;
+      const span = this.closed ? 2 * window : b - a;
+      out[i] = angle < 1e-4 || span === 0 ? Infinity : (step * span) / angle;
     }
     return out;
   }
@@ -324,12 +464,36 @@ export interface TrackLayout {
   path: TrackPath;
   /** 每個樣本的轉彎半徑 */
   radii: Float32Array;
-  /** 發車格（位置、朝向的角度） */
-  grid: { x: number; z: number; yaw: number }[];
-  /** 樹的位置與大小 */
-  trees: { x: number; z: number; size: number; kind: number }[];
+  /** 發車格（位置、高度、朝向的角度） */
+  grid: { x: number; y: number; z: number; yaw: number }[];
+  /** 樹的位置（y 是讓路後的地面高度）與大小 */
+  trees: { x: number; y: number; z: number; size: number; kind: number }[];
   /** 範圍 [minX, minZ, maxX, maxZ]（含護欄） */
   box: [number, number, number, number];
+  /** 配合地形（有 terrain 參數、而且給了地面高度時；沒有時 null） */
+  terrain: TrackTerrain | null;
+}
+
+/** 賽道配合地形的結果 */
+export interface TrackTerrain {
+  /** 地形檔案 */
+  src: string;
+  /** 地形實體的位置 [x, y, z]（y 讓賽道附近的地面平均起來在 0） */
+  offset: [number, number, number];
+  /** 完全整平的範圍（離中心線，公尺） */
+  flat: number;
+  /** 漸變回原本地面的寬度（公尺） */
+  falloff: number;
+  /** 地形的寬、深 */
+  size: [number, number];
+  /** 有幾個中心線樣本在地形外面 */
+  outside: number;
+  /**
+   * 讓路後的地面高度
+   * @param x 生成器座標的 x
+   * @param z 生成器座標的 z
+   */
+  groundAt(x: number, z: number): number;
 }
 
 const TRACK_PARAMS: ParamSpec[] = [
@@ -343,6 +507,15 @@ const TRACK_PARAMS: ParamSpec[] = [
       ['manual', '手動（在 2D 預覽上拖曳）'],
     ],
     group: '形狀',
+  },
+  {
+    key: 'closed',
+    noRandom: true,
+    label: '封閉（繞圈）',
+    kind: 'bool',
+    default: true,
+    group: '形狀',
+    hint: '關掉是單程的賽道：起點到終點，兩端用護欄封住（大小是起點到終點直線距離的一半）',
   },
   { key: 'points', label: '手動控制點', kind: 'points', default: [], group: '形狀', when: { mode: 'manual' } },
   {
@@ -459,6 +632,87 @@ const TRACK_PARAMS: ParamSpec[] = [
     group: '周圍',
     hint: '護欄加上 Collider（trimesh），需要物理外掛',
   },
+  {
+    key: 'terrain',
+    label: '地形',
+    kind: 'terrain',
+    default: '',
+    group: '地形',
+    hint: '用地形編輯器做的地形（.terrain.json）：烘焙時另外寫一份讓路後的地形，原本的不會改；不用地形時是平的地面',
+  },
+  {
+    key: 'elevation',
+    label: '賽道高度',
+    kind: 'choice',
+    default: 'flat',
+    options: [
+      ['flat', '平的（地形讓路）'],
+      ['follow', '跟著地形起伏'],
+    ],
+    group: '地形',
+    hint: '平的：賽道在 y = 0，地形沿著賽道整平；跟著地形起伏：路面跟著地面上下坡（遊戲要用 track 的 y、坡度）',
+  },
+  {
+    key: 'terrainX',
+    noRandom: true,
+    label: '地形中心 x',
+    kind: 'number',
+    default: 0,
+    min: -5000,
+    max: 5000,
+    step: 1,
+    group: '地形',
+    hint: '地形的中心放在賽道座標的哪裡',
+  },
+  {
+    key: 'terrainZ',
+    noRandom: true,
+    label: '地形中心 z',
+    kind: 'number',
+    default: 0,
+    min: -5000,
+    max: 5000,
+    step: 1,
+    group: '地形',
+  },
+  {
+    key: 'falloff',
+    noRandom: true,
+    label: '漸變寬度',
+    kind: 'number',
+    default: 30,
+    min: 2,
+    max: 300,
+    step: 1,
+    group: '地形',
+    hint: '護欄外面多寬的範圍慢慢接回原本的地面（越寬坡越緩）',
+  },
+  {
+    key: 'smoothing',
+    noRandom: true,
+    label: '起伏的平滑',
+    kind: 'number',
+    default: 60,
+    min: 0,
+    max: 400,
+    step: 1,
+    group: '地形',
+    hint: '沿著賽道多長（公尺）的範圍平均地面的高度：越大起伏越緩',
+    when: { elevation: 'follow' },
+  },
+  {
+    key: 'maxGrade',
+    noRandom: true,
+    label: '最大坡度（%）',
+    kind: 'number',
+    default: 8,
+    min: 1,
+    max: 30,
+    step: 0.5,
+    group: '地形',
+    hint: '超過的地方削掉山頂、填平山谷（每 100 公尺最多升降幾公尺）',
+    when: { elevation: 'follow' },
+  },
 ];
 
 const TRACK_STYLE: ParamSpec[] = [
@@ -490,6 +744,7 @@ const TRACK_STYLE: ParamSpec[] = [
 
 type TrackParams = {
   mode: 'random' | 'manual';
+  closed: boolean;
   points: [number, number][];
   count: number;
   radius: number;
@@ -509,7 +764,119 @@ type TrackParams = {
   gantry: boolean;
   gridSlots: number;
   colliders: boolean;
+  terrain: string;
+  elevation: 'flat' | 'follow';
+  terrainX: number;
+  terrainZ: number;
+  falloff: number;
+  smoothing: number;
+  maxGrade: number;
 };
+
+/** 護欄的厚度 */
+const WALL_THICK = 0.8;
+/** 護欄外面再多少公尺也完全整平 */
+const FLAT_MARGIN = 1.5;
+
+/**
+ * 一串數字做平滑（三角形的權重，前後各 half 個）
+ * @param v 每個樣本的值（直接改）
+ * @param half 前後各幾個樣本
+ * @param closed 封閉的一圈（頭尾接起來）；單程的頭尾只用有的樣本
+ */
+function smoothLoop(v: Float32Array, half: number, closed = true): void {
+  const n = v.length;
+  if (half < 1 || n < 3) return;
+  const src = v.slice();
+  for (let i = 0; i < n; i++) {
+    let sum = 0;
+    let total = 0;
+    for (let k = -half; k <= half; k++) {
+      const j = i + k;
+      if (!closed && (j < 0 || j >= n)) continue;
+      const w = half + 1 - Math.abs(k);
+      sum += src[((j % n) + n) % n] * w;
+      total += w;
+    }
+    v[i] = sum / total;
+  }
+}
+
+/**
+ * 限制坡度：削掉山頂的版本與填平山谷的版本各算一次、取平均，挖和填的量差不多
+ * @param v 每個樣本的高度（直接改）
+ * @param seg 第 i 個樣本到下一個的水平距離
+ * @param grade 最大坡度（高度差 ÷ 水平距離）
+ * @param closed 封閉的一圈（頭尾也要接得起來）
+ */
+function limitGrade(v: Float32Array, seg: Float32Array, grade: number, closed = true): void {
+  const n = v.length;
+  const cut = v.slice();
+  const fill = v.slice();
+  // 封閉的走兩圈，頭尾接得起來；單程的往前、往後各走一次（不跨過頭尾）
+  for (let round = 0; round < (closed ? 2 : 1); round++) {
+    for (let k = 1; k <= (closed ? n : n - 1); k++) {
+      const i = k % n;
+      const p = k - 1;
+      cut[i] = Math.min(cut[i], cut[p] + grade * seg[p]);
+      fill[i] = Math.max(fill[i], fill[p] - grade * seg[p]);
+    }
+    for (let k = closed ? n - 1 : n - 2; k >= 0; k--) {
+      const i = k;
+      const q = (k + 1) % n;
+      cut[i] = Math.min(cut[i], cut[q] + grade * seg[i]);
+      fill[i] = Math.max(fill[i], fill[q] - grade * seg[i]);
+    }
+  }
+  for (let i = 0; i < n; i++) v[i] = (cut[i] + fill[i]) / 2;
+}
+
+/** 配合地形：地形放在哪裡、路面的高度、讓路後的地面 */
+function fitTerrain(
+  path: TrackPath,
+  p: TrackParams,
+  ground: ProcgenGround,
+): { path: TrackPath; terrain: TrackTerrain } {
+  const n = path.count;
+  const [sizeX, sizeZ] = ground.size;
+  const raw = new Float32Array(n);
+  let outside = 0;
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    const lx = path.px[i] - p.terrainX;
+    const lz = path.pz[i] - p.terrainZ;
+    if (Math.abs(lx) > sizeX / 2 || Math.abs(lz) > sizeZ / 2) outside++;
+    raw[i] = ground.height(lx, lz);
+    sum += raw[i];
+  }
+  // 地形往下（或往上）移，讓賽道經過的地面平均起來在 y = 0
+  const oy = Math.round((-sum / n) * 1000) / 1000;
+  let heights = new Float32Array(n);
+  if (p.elevation === 'follow') {
+    heights = raw.map((v) => v + oy);
+    const step = path.length / n;
+    smoothLoop(heights, Math.round(p.smoothing / 2 / step), path.closed);
+    const seg = new Float32Array(n);
+    for (let i = 0; i < n; i++) seg[i] = (i + 1 < n ? path.dist[i + 1] : path.length) - path.dist[i];
+    limitGrade(heights, seg, p.maxGrade / 100, path.closed);
+    heights = heights.map((v) => Math.round(v * 1000) / 1000);
+  }
+  const fitted = path.withHeights(heights);
+  const flat = p.wall + WALL_THICK + FLAT_MARGIN;
+  const falloff = p.falloff;
+  const offset: [number, number, number] = [p.terrainX, oy, p.terrainZ];
+  const at: Partial<TrackPoint> = {};
+  const groundAt = (x: number, z: number): number => {
+    const orig = ground.height(x - offset[0], z - offset[2]) + oy;
+    const q = fitted.project(x, z, -1, at);
+    const w = groundWeight(Math.abs(q.lateral), flat, falloff);
+    return orig + (q.y - orig) * w;
+  };
+  return {
+    path: fitted,
+    terrain: { src: ground.src ?? p.terrain, offset, flat, falloff, size: [sizeX, sizeZ], outside, groundAt },
+  };
+}
 
 /** 兩段賽道太靠近的地方（護欄重疊）：回傳位置 */
 function closeSections(path: TrackPath, wall: number): [number, number][] {
@@ -521,7 +888,7 @@ function closeSections(path: TrackPath, wall: number): [number, number][] {
   for (let i = 0; i < n; i += every)
     for (let j = i + every; j < n; j += every) {
       const along = Math.abs(path.dist[j] - path.dist[i]);
-      if (Math.min(along, path.length - along) < skip) continue;
+      if ((path.closed ? Math.min(along, path.length - along) : along) < skip) continue;
       if ((path.px[i] - path.px[j]) ** 2 + (path.pz[i] - path.pz[j]) ** 2 < minGap) {
         out.push([(path.px[i] + path.px[j]) / 2, (path.pz[i] + path.pz[j]) / 2]);
         i += Math.round(skip / (path.length / n));
@@ -531,33 +898,54 @@ function closeSections(path: TrackPath, wall: number): [number, number][] {
   return out;
 }
 
-/** 亂數控制點：繞一圈，角度與半徑加亂數，再把太急的彎修平 */
+/**
+ * 亂數控制點，再把太急的彎修平。
+ * 封閉的：繞一圈，角度與半徑加亂數；單程的：從左往右蜿蜒前進（頭尾兩段是直的，放發車格、終點）
+ */
 function randomControl(
   rng: Random,
   p: TrackParams,
   widths: TrackWidths,
 ): { control: [number, number][]; path: TrackPath; score: number } {
   const n = p.count;
+  const closed = p.closed;
   const pts: [number, number][] = [];
-  for (let i = 0; i < n; i++) {
-    const ang = ((i + (rng.next() - 0.5) * p.twist * 0.9) / n) * Math.PI * 2;
-    const r = p.radius * (1 - p.irregularity * 0.7 * rng.next() ** 1.5);
-    pts.push([Math.cos(ang) * r * p.aspect, Math.sin(ang) * r]);
+  if (closed)
+    for (let i = 0; i < n; i++) {
+      const ang = ((i + (rng.next() - 0.5) * p.twist * 0.9) / n) * Math.PI * 2;
+      const r = p.radius * (1 - p.irregularity * 0.7 * rng.next() ** 1.5);
+      pts.push([Math.cos(ang) * r * p.aspect, Math.sin(ang) * r]);
+    }
+  else {
+    const span = p.radius * 2 * p.aspect;
+    const gap = span / (n - 1);
+    let z = 0;
+    for (let i = 0; i < n; i++) {
+      // 第 0、1 個與最後兩個在同一條直線上（起點、終點是直路）
+      if (i >= 2 && i < n - 1) z = z * 0.45 + (rng.next() * 2 - 1) * p.radius * p.irregularity;
+      const jitter = i > 1 && i < n - 2 ? (rng.next() - 0.5) * p.twist * gap * 0.8 : 0;
+      pts.push([(i / (n - 1) - 0.5) * span + jitter, z]);
+    }
   }
+  const ends = closed ? undefined : {};
   const limit = Math.max(p.minTurnRadius, p.wall + 1);
-  let path = TrackPath.fromPoints(pts, p.step, widths);
+  let path = TrackPath.fromPoints(pts, p.step, widths, ends);
   for (let iter = 0; iter < 60; iter++) {
     const radii = path.radii();
-    // 找出太急的控制點：最近的樣本半徑太小
+    // 找出太急的控制點：最近的樣本半徑太小（單程的頭尾不動）
     let changed = false;
     const next = pts.map(([x, z], i) => {
+      if (!closed && (i === 0 || i === n - 1)) return [x, z] as [number, number];
       const prev = pts[(i - 1 + n) % n];
       const after = pts[(i + 1) % n];
       const near = path.project(x, z).index;
       let tight = false;
       const reach = Math.round(path.count / n / 2) + 2;
-      for (let k = -reach; k <= reach; k++)
-        if (radii[(near + k + path.count) % path.count] < limit * 1.05) tight = true;
+      for (let k = -reach; k <= reach; k++) {
+        const j = near + k;
+        if (!closed && (j < 0 || j >= path.count)) continue;
+        if (radii[(j + path.count) % path.count] < limit * 1.05) tight = true;
+      }
       if (!tight) return [x, z] as [number, number];
       changed = true;
       return [x * 0.6 + ((prev[0] + after[0]) / 2) * 0.4, z * 0.6 + ((prev[1] + after[1]) / 2) * 0.4] as [
@@ -567,7 +955,7 @@ function randomControl(
     });
     if (!changed) break;
     pts.splice(0, n, ...next);
-    path = TrackPath.fromPoints(pts, p.step, widths);
+    path = TrackPath.fromPoints(pts, p.step, widths, ends);
   }
   const close = closeSections(path, p.wall).length;
   const score = (path.minRadius() < limit ? 10 : 0) + close * 5;
@@ -597,14 +985,20 @@ function straightestIndex(path: TrackPath): number {
   return best;
 }
 
-function trackLayout(rng: Random, values: ParamValues): TrackLayout {
+function trackLayout(
+  rng: Random,
+  values: ParamValues,
+  _pins: Readonly<Record<string, string>>,
+  context: ProcgenContext = {},
+): TrackLayout {
   const p = values as unknown as TrackParams;
   const widths = { road: p.road, curb: p.curb, wall: p.wall };
   let control: [number, number][];
   let path: TrackPath;
+  const open = p.closed === false ? {} : undefined;
   if (p.mode === 'manual' && p.points.length >= 3) {
     control = p.points.map(([x, z]) => [x, z]);
-    path = TrackPath.fromPoints(control, p.step, widths);
+    path = TrackPath.fromPoints(control, p.step, widths, open);
   } else {
     // 試幾次不同的形狀，挑問題最少的（第一個沒問題的就用）
     let best: ReturnType<typeof randomControl> | null = null;
@@ -614,13 +1008,26 @@ function trackLayout(rng: Random, values: ParamValues): TrackLayout {
       if (r.score === 0) break;
     }
     control = best!.control.map(([x, z]) => [Math.round(x * 100) / 100, Math.round(z * 100) / 100]);
-    const full = TrackPath.fromPoints(control, p.step, widths);
-    // 起跑線放在最直的地方：樣本轉一圈，讓它變成第 0 個
-    const start = straightestIndex(full);
-    const px = Array.from({ length: full.count }, (_, i) => full.px[(i + start) % full.count]);
-    const pz = Array.from({ length: full.count }, (_, i) => full.pz[(i + start) % full.count]);
-    path = new TrackPath(px, pz, widths);
+    const full = TrackPath.fromPoints(control, p.step, widths, open);
+    if (open) path = full;
+    else {
+      // 起跑線放在最直的地方：樣本轉一圈，讓它變成第 0 個
+      const start = straightestIndex(full);
+      const px = Array.from({ length: full.count }, (_, i) => full.px[(i + start) % full.count]);
+      const pz = Array.from({ length: full.count }, (_, i) => full.pz[(i + start) % full.count]);
+      path = new TrackPath(px, pz, widths);
+    }
   }
+  // 單程：起跑線後面留發車格的空間，終點線後面留減速的空間
+  if (open) {
+    const start = Math.min(path.length / 3, Math.max(30, 6 + p.gridSlots * 5 + 10));
+    const finish = Math.max(start + 1, path.length - Math.min(path.length / 4, 70));
+    path = new TrackPath(path.px, path.pz, widths, undefined, { start, finish });
+  }
+  // 地形：有 terrain 參數、而且呼叫的人給了地面高度
+  let terrain: TrackTerrain | null = null;
+  if (p.terrain && context.ground) ({ path, terrain } = fitTerrain(path, p, context.ground));
+  const groundY = (x: number, z: number) => (terrain ? Math.round(terrain.groundAt(x, z) * 1000) / 1000 : 0);
   let minX = Infinity;
   let minZ = Infinity;
   let maxX = -Infinity;
@@ -636,8 +1043,8 @@ function trackLayout(rng: Random, values: ParamValues): TrackLayout {
   // 發車格：起跑線後面，左右交錯
   const grid: TrackLayout['grid'] = [];
   for (let k = 0; k < p.gridSlots; k++) {
-    const at = path.pointAt(-(6 + k * 5), (k % 2 === 0 ? -1 : 1) * p.road * 0.4);
-    grid.push({ x: at.x, z: at.z, yaw: Math.atan2(-at.tx, -at.tz) });
+    const at = path.pointAt(path.start - (6 + k * 5), (k % 2 === 0 ? -1 : 1) * p.road * 0.4);
+    grid.push({ x: at.x, y: at.y, z: at.z, yaw: Math.atan2(-at.tx, -at.tz) });
   }
   // 樹：賽道範圍往外 treeMargin，離護欄夠遠
   const trees: TrackLayout['trees'] = [];
@@ -649,14 +1056,11 @@ function trackLayout(rng: Random, values: ParamValues): TrackLayout {
     const size = 0.8 + tr.next() * 0.9;
     const kind = tr.int(0, 3);
     if (Math.abs(path.project(x, z).lateral) < p.wall + p.treeClearance) continue;
-    trees.push({
-      x: Math.round(x * 100) / 100,
-      z: Math.round(z * 100) / 100,
-      size: Math.round(size * 1000) / 1000,
-      kind,
-    });
+    const tx = Math.round(x * 100) / 100;
+    const tz = Math.round(z * 100) / 100;
+    trees.push({ x: tx, y: groundY(tx, tz), z: tz, size: Math.round(size * 1000) / 1000, kind });
   }
-  return { control, path, radii: path.radii(), grid, trees, box };
+  return { control, path, radii: path.radii(), grid, trees, box, terrain };
 }
 
 function trackValidate(layout: TrackLayout, values: ParamValues): ProcgenIssue[] {
@@ -678,10 +1082,24 @@ function trackValidate(layout: TrackLayout, values: ParamValues): ProcgenIssue[]
     out.push({ level: 'warn', message: `彎比最小轉彎半徑急（${minR.toFixed(1)} < ${p.minTurnRadius} 公尺）`, at });
   for (const c of closeSections(path, p.wall)) out.push({ level: 'error', message: '兩段賽道太靠近：護欄重疊', at: c });
   if (path.length < 200) out.push({ level: 'warn', message: `賽道很短（${path.length.toFixed(0)} 公尺）` });
+  // 地形
+  if (p.terrain && !layout.terrain) out.push({ level: 'warn', message: `還沒有載入地形 ${p.terrain}（現在當成平地）` });
+  if (layout.terrain?.outside) {
+    const pct = Math.round((layout.terrain.outside / path.count) * 100);
+    out.push({
+      level: 'warn',
+      message: `賽道有 ${pct || '不到 1'}% 在地形外面（調整地形中心 x、z，或把地形做大）`,
+    });
+  }
+  if (layout.terrain && p.elevation === 'follow') {
+    const g = path.maxGrade() * 100;
+    if (g > p.maxGrade + 0.5)
+      out.push({ level: 'warn', message: `最陡的地方 ${g.toFixed(1)}%，比最大坡度 ${p.maxGrade}% 陡` });
+  }
   // 發車區要夠直
-  const turn = path.turnAhead(-(6 + p.gridSlots * 5), 6 + p.gridSlots * 5 + 20);
-  if (turn > 0.6)
-    out.push({ level: 'warn', message: '起跑線前後不夠直（發車格在彎道上）', at: [path.px[0], path.pz[0]] });
+  const turn = path.turnAhead(path.start - (6 + p.gridSlots * 5), 6 + p.gridSlots * 5 + 20);
+  const st = path.pointAt(path.start);
+  if (turn > 0.6) out.push({ level: 'warn', message: '起跑線前後不夠直（發車格在彎道上）', at: [st.x, st.z] });
   return out;
 }
 
@@ -690,7 +1108,7 @@ const BLACK: RGB = rgb('#111111');
 const TRUNK: RGB = rgb('#6b4a2e');
 const LEAVES: RGB[] = ['#2f7d3a', '#3b8f45', '#2a6b33', '#4a9a4a'].map(rgb);
 
-/** 沿著中心線掃出一條帶子：from、to 是離中心線的距離（左負右正），y 是高度；color(i) 第 i 段的顏色 */
+/** 沿著中心線掃出一條帶子：from、to 是離中心線的距離（左負右正），y 是比路面高多少；color(i) 第 i 段的顏色 */
 function strip(
   m: MeshBuilder,
   path: TrackPath,
@@ -703,14 +1121,16 @@ function strip(
   const lo = Math.min(from, to);
   const hi = Math.max(from, to);
   const n = path.count;
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < path.segments; i++) {
     const j = (i + 1) % n;
     const [ri, rzi] = path.rightOf(i);
     const [rj, rzj] = path.rightOf(j);
-    const a: P3 = [path.px[i] + ri * lo, y, path.pz[i] + rzi * lo];
-    const b: P3 = [path.px[i] + ri * hi, y, path.pz[i] + rzi * hi];
-    const c: P3 = [path.px[j] + rj * lo, y, path.pz[j] + rzj * lo];
-    const d: P3 = [path.px[j] + rj * hi, y, path.pz[j] + rzj * hi];
+    const yi = path.py[i] + y;
+    const yj = path.py[j] + y;
+    const a: P3 = [path.px[i] + ri * lo, yi, path.pz[i] + rzi * lo];
+    const b: P3 = [path.px[i] + ri * hi, yi, path.pz[i] + rzi * hi];
+    const c: P3 = [path.px[j] + rj * lo, yj, path.pz[j] + rzj * lo];
+    const d: P3 = [path.px[j] + rj * hi, yj, path.pz[j] + rzj * hi];
     const v0 = path.dist[i] / uvRepeat;
     const v1 = v0 + Math.hypot(path.px[j] - path.px[i], path.pz[j] - path.pz[i]) / uvRepeat;
     if (color) m.color = color(i);
@@ -728,14 +1148,16 @@ function wallFace(
   towardCenter: boolean,
 ): void {
   const n = path.count;
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < path.segments; i++) {
     const j = (i + 1) % n;
     const [ri, rzi] = path.rightOf(i);
     const [rj, rzj] = path.rightOf(j);
-    const a: P3 = [path.px[i] + ri * lateral, 0, path.pz[i] + rzi * lateral];
-    const b: P3 = [path.px[j] + rj * lateral, 0, path.pz[j] + rzj * lateral];
-    const c: P3 = [a[0], height, a[2]];
-    const d: P3 = [b[0], height, b[2]];
+    // 底部往下多 0.3 公尺：有地形時護欄插進地面，不會露出縫
+    const base = path.hasHeights ? 0.3 : 0;
+    const a: P3 = [path.px[i] + ri * lateral, path.py[i] - base, path.pz[i] + rzi * lateral];
+    const b: P3 = [path.px[j] + rj * lateral, path.py[j] - base, path.pz[j] + rzj * lateral];
+    const c: P3 = [a[0], path.py[i] + height, a[2]];
+    const d: P3 = [b[0], path.py[j] + height, b[2]];
     m.color = color(i);
     if (towardCenter === lateral > 0) m.quad(a, c, d, b);
     else m.quad(a, b, d, c);
@@ -772,6 +1194,7 @@ function meshEntity(
 }
 
 function trackBuild(layout: TrackLayout, values: ParamValues, style: ParamValues) {
+  // 地形不用看 context：配置（layout.terrain）已經算好了
   const p = values as unknown as TrackParams;
   const s = style as Record<string, string>;
   const { path } = layout;
@@ -801,17 +1224,19 @@ function trackBuild(layout: TrackLayout, values: ParamValues, style: ParamValues
   );
   // 中間的白色虛線（每 8 公尺一段，長 4 公尺）
   const dash = new MeshBuilder();
-  for (let i = 0; i < path.count; i++) {
+  for (let i = 0; i < path.segments; i++) {
     if (path.dist[i] % 8 >= 4) continue;
     const j = (i + 1) % path.count;
     const [ri, rzi] = path.rightOf(i);
     const [rj, rzj] = path.rightOf(j);
     const w = 0.15;
+    const yi = path.py[i] + 0.05;
+    const yj = path.py[j] + 0.05;
     dash.quad(
-      [path.px[i] - ri * w, 0.05, path.pz[i] - rzi * w],
-      [path.px[i] + ri * w, 0.05, path.pz[i] + rzi * w],
-      [path.px[j] + rj * w, 0.05, path.pz[j] + rzj * w],
-      [path.px[j] - rj * w, 0.05, path.pz[j] - rzj * w],
+      [path.px[i] - ri * w, yi, path.pz[i] - rzi * w],
+      [path.px[i] + ri * w, yi, path.pz[i] + rzi * w],
+      [path.px[j] + rj * w, yj, path.pz[j] + rzj * w],
+      [path.px[j] - rj * w, yj, path.pz[j] - rzj * w],
     );
   }
   meshes.dash = dash.build();
@@ -826,24 +1251,37 @@ function trackBuild(layout: TrackLayout, values: ParamValues, style: ParamValues
     meshes.curb = curb.build();
     entities.push(meshEntity('curb', '路肩', 'curb', standard({ roughness: 0.65, vertexColors: true })));
   }
-  // 起跑線：黑白棋盤格兩排
-  {
-    const start = new MeshBuilder({ colors: true });
-    const [rx, rz] = path.rightOf(0);
-    const tx = path.tx[0];
-    const tz = path.tz[0];
+  // 起跑線（單程的還有終點線）：黑白棋盤格兩排
+  const checker = (m: MeshBuilder, s0: number) => {
+    const c0 = path.pointAt(s0);
+    const rx = -c0.tz;
+    const rz = c0.tx;
     const cells = 14;
     const size = (p.road * 2) / cells;
-    const at = (l: number, f: number): P3 => [path.px[0] + rx * l + tx * f, 0.06, path.pz[0] + rz * l + tz * f];
+    const at = (l: number, f: number): P3 => [
+      c0.x + rx * l + c0.tx * f,
+      path.heightAt(s0 + f) + 0.06,
+      c0.z + rz * l + c0.tz * f,
+    ];
     for (let row = 0; row < 2; row++)
       for (let c = 0; c < cells; c++) {
         const l0 = -p.road + c * size;
         const f0 = (row - 1) * size;
-        start.color = (row + c) % 2 === 0 ? BLACK : WHITE;
-        start.quad(at(l0, f0), at(l0 + size, f0), at(l0 + size, f0 + size), at(l0, f0 + size));
+        m.color = (row + c) % 2 === 0 ? BLACK : WHITE;
+        m.quad(at(l0, f0), at(l0 + size, f0), at(l0 + size, f0 + size), at(l0, f0 + size));
       }
+  };
+  {
+    const start = new MeshBuilder({ colors: true });
+    checker(start, path.start);
     meshes.start = start.build();
     entities.push(meshEntity('start', '起跑線', 'start', standard({ roughness: 0.7, vertexColors: true })));
+  }
+  if (!path.closed) {
+    const finish = new MeshBuilder({ colors: true });
+    checker(finish, path.finish);
+    meshes.finish = finish.build();
+    entities.push(meshEntity('finish', '終點線', 'finish', standard({ roughness: 0.7, vertexColors: true })));
   }
   // 護欄（內側面、頂面、外側面；每 4 公尺兩色相間）
   {
@@ -851,7 +1289,7 @@ function trackBuild(layout: TrackLayout, values: ParamValues, style: ParamValues
     const c2 = rgb(s.wallColor2);
     const color = (i: number) => (Math.floor(path.dist[i] / 4) % 2 === 0 ? c1 : c2);
     const walls = new MeshBuilder({ colors: true });
-    const thick = 0.8;
+    const thick = WALL_THICK;
     for (const side of [1, -1]) {
       const inner = p.wall * side;
       const outer = (p.wall + thick) * side;
@@ -859,6 +1297,34 @@ function trackBuild(layout: TrackLayout, values: ParamValues, style: ParamValues
       strip(walls, path, inner, outer, p.wallHeight, color);
       wallFace(walls, path, outer, p.wallHeight, color, false);
     }
+    // 單程：頭尾橫著擋一道護欄（從左邊護欄的外側到右邊護欄的外側）
+    if (!path.closed)
+      for (const [i, dir] of [
+        [0, -1],
+        [path.count - 1, 1],
+      ] as const) {
+        const [rx, rz] = path.rightOf(i);
+        const tx = path.tx[i] * dir;
+        const tz = path.tz[i] * dir;
+        const y = path.py[i];
+        const base = path.hasHeights ? 0.3 : 0;
+        const w = p.wall + thick;
+        const h = p.wallHeight;
+        const c: P3 = [path.px[i], y, path.pz[i]];
+        const pt = (l: number, f: number, up: number): P3 => [c[0] + rx * l + tx * f, up, c[2] + rz * l + tz * f];
+        walls.color = rgb(s.wallColor);
+        // 朝賽道的面、頂面、背面
+        const faces: [P3, P3, P3, P3][] = [
+          [pt(-w, 0, y - base), pt(w, 0, y - base), pt(w, 0, y + h), pt(-w, 0, y + h)],
+          [pt(-w, 0, y + h), pt(w, 0, y + h), pt(w, thick, y + h), pt(-w, thick, y + h)],
+          [pt(w, thick, y - base), pt(-w, thick, y - base), pt(-w, thick, y + h), pt(w, thick, y + h)],
+        ];
+        // 兩面都畫（頭尾的方向相反，不用分別算法線朝哪邊）
+        for (const [a, b, c2, d] of faces) {
+          walls.quad(a, b, c2, d);
+          walls.quad(d, c2, b, a);
+        }
+      }
     meshes.walls = walls.build();
     entities.push(
       meshEntity(
@@ -880,7 +1346,7 @@ function trackBuild(layout: TrackLayout, values: ParamValues, style: ParamValues
           id: `tree-${i + 1}`,
           parent: 'trees',
           prefab: s.treePrefab,
-          components: { Transform: { position: [t.x, 0, t.z], scale: [t.size, t.size, t.size] } },
+          components: { Transform: { position: [t.x, t.y, t.z], scale: [t.size, t.size, t.size] } },
         }),
       );
     } else {
@@ -888,10 +1354,11 @@ function trackBuild(layout: TrackLayout, values: ParamValues, style: ParamValues
       for (const t of layout.trees) {
         const k = t.size;
         trees.color = TRUNK;
-        trees.cone(t.x, 0, t.z, 0.3 * k, 2 * k, 7, 0.22 * k);
+        // 樹幹往地下多 0.5 公尺：斜坡上也不會浮起來
+        trees.cone(t.x, t.y - 0.5, t.z, 0.3 * k, 2 * k + 0.5, 7, 0.22 * k);
         trees.color = LEAVES[t.kind % LEAVES.length];
-        trees.cone(t.x, 1.4 * k, t.z, 2 * k, 3.5 * k);
-        trees.cone(t.x, 3.5 * k, t.z, 1.4 * k, 2.6 * k);
+        trees.cone(t.x, t.y + 1.4 * k, t.z, 2 * k, 3.5 * k);
+        trees.cone(t.x, t.y + 3.5 * k, t.z, 1.4 * k, 2.6 * k);
       }
       meshes.trees = trees.build();
       entities.push(
@@ -902,8 +1369,8 @@ function trackBuild(layout: TrackLayout, values: ParamValues, style: ParamValues
       );
     }
   }
-  // 地面：圓形，蓋住整個賽道與樹
-  if (p.ground) {
+  // 地面：圓形，蓋住整個賽道與樹（有地形時用地形，不放）
+  if (p.ground && !layout.terrain) {
     const [x0, z0, x1, z1] = layout.box;
     const cx = (x0 + x1) / 2;
     const cz = (z0 + z1) / 2;
@@ -921,21 +1388,26 @@ function trackBuild(layout: TrackLayout, values: ParamValues, style: ParamValues
       },
     });
   }
-  // 起跑門架
-  if (p.gantry) {
-    const st = path.pointAt(0);
+  // 起跑門架（單程的終點也有一個）
+  const gantries: [string, string, number][] = [['gantry', '起跑門架', path.start]];
+  if (!path.closed) gantries.push(['finish-gantry', '終點門架', path.finish]);
+  for (const [gid, gname, gs] of p.gantry ? gantries : []) {
+    const st = path.pointAt(gs);
     const span = p.wall + 1;
     const yaw = (Math.atan2(-st.tx, -st.tz) * 180) / Math.PI;
+    const sub = gid === 'gantry' ? 'gantry' : 'finish-gantry';
     entities.push({
-      id: 'gantry',
-      name: '起跑門架',
-      components: { Transform: { position: [round2(st.x), 0, round2(st.z)], rotation: [0, round2(yaw), 0] } },
+      id: gid,
+      name: gname,
+      components: {
+        Transform: { position: [round2(st.x), round2(st.y), round2(st.z)], rotation: [0, round2(yaw), 0] },
+      },
     });
     for (const side of [-1, 1])
       entities.push({
-        id: side < 0 ? 'gantry-left' : 'gantry-right',
+        id: side < 0 ? `${sub}-left` : `${sub}-right`,
         name: side < 0 ? '左柱' : '右柱',
-        parent: 'gantry',
+        parent: gid,
         components: {
           Transform: { position: [span * side, 3, 0] },
           MeshRenderer: {
@@ -947,9 +1419,9 @@ function trackBuild(layout: TrackLayout, values: ParamValues, style: ParamValues
         },
       });
     entities.push({
-      id: 'gantry-beam',
+      id: `${sub}-beam`,
       name: '橫樑',
-      parent: 'gantry',
+      parent: gid,
       components: {
         Transform: { position: [0, 6, 0] },
         MeshRenderer: {
@@ -969,12 +1441,30 @@ function trackBuild(layout: TrackLayout, values: ParamValues, style: ParamValues
         name: `發車位置 ${i + 1}`,
         parent: 'grid',
         components: {
-          Transform: { position: [round2(g.x), 0, round2(g.z)], rotation: [0, round2((g.yaw * 180) / Math.PI), 0] },
+          Transform: {
+            position: [round2(g.x), round2(g.y), round2(g.z)],
+            rotation: [0, round2((g.yaw * 180) / Math.PI), 0],
+          },
         },
       }),
     );
   }
-  return { entities, meshes, data: { track: path.toJSON() } };
+  // 地形讓路：沿著中心線整平到路面的高度（護欄外面再漸變回原本的地面），清掉路上的植被
+  const t = layout.terrain;
+  const ground: GroundEdit | undefined = t
+    ? {
+        src: t.src,
+        offset: t.offset,
+        px: Array.from(path.px),
+        pz: Array.from(path.pz),
+        py: Array.from(path.py),
+        closed: path.closed,
+        flat: t.flat,
+        falloff: t.falloff,
+        clear: t.flat + 2,
+      }
+    : undefined;
+  return { entities, meshes, data: { track: path.toJSON() }, ...(ground ? { ground } : {}) };
 }
 
 const round2 = (v: number) => Math.round(v * 100) / 100;
@@ -983,7 +1473,7 @@ function trackDraw(ctx: CanvasRenderingContext2D, layout: TrackLayout, o: Draw2D
   const { path } = layout;
   const line = (lateral: number) => {
     ctx.beginPath();
-    for (let i = 0; i <= path.count; i++) {
+    for (let i = 0; i <= path.segments; i++) {
       const k = i % path.count;
       const [rx, rz] = path.rightOf(k);
       const x = path.px[k] + rx * lateral;
@@ -1018,7 +1508,7 @@ function trackDraw(ctx: CanvasRenderingContext2D, layout: TrackLayout, o: Draw2D
   // 中心線：轉彎半徑的顏色（急的彎紅色）
   const n = path.count;
   ctx.lineWidth = Math.max(o.pixel * 2, 0.5);
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < path.segments; i++) {
     const j = (i + 1) % n;
     const r = layout.radii[i];
     const t = Math.max(0, Math.min(1, (r - path.wall) / (path.wall * 5)));
@@ -1028,14 +1518,22 @@ function trackDraw(ctx: CanvasRenderingContext2D, layout: TrackLayout, o: Draw2D
     ctx.lineTo(path.px[j], path.pz[j]);
     ctx.stroke();
   }
-  // 起跑線、發車格
-  const [rx, rz] = path.rightOf(0);
-  ctx.strokeStyle = '#ffffff';
+  // 起跑線（單程的還有終點線、兩端的護欄）、發車格
   ctx.lineWidth = Math.max(o.pixel * 3, 1);
-  ctx.beginPath();
-  ctx.moveTo(path.px[0] - rx * path.road, path.pz[0] - rz * path.road);
-  ctx.lineTo(path.px[0] + rx * path.road, path.pz[0] + rz * path.road);
-  ctx.stroke();
+  const across = (s0: number, half: number, color: string) => {
+    const c = path.pointAt(s0);
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(c.x + c.tz * half, c.z - c.tx * half);
+    ctx.lineTo(c.x - c.tz * half, c.z + c.tx * half);
+    ctx.stroke();
+  };
+  across(path.start, path.road, '#ffffff');
+  if (!path.closed) {
+    across(path.finish, path.road, '#ff5a5a');
+    across(0, path.wall, '#2f6fd6');
+    across(path.length, path.wall, '#2f6fd6');
+  }
   ctx.fillStyle = '#ffd24a';
   for (const g of layout.grid) {
     ctx.beginPath();
@@ -1043,7 +1541,7 @@ function trackDraw(ctx: CanvasRenderingContext2D, layout: TrackLayout, o: Draw2D
     ctx.fill();
   }
   // 行進方向的箭頭
-  const a = path.pointAt(12);
+  const a = path.pointAt(path.start + 12);
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
   const len = Math.max(4, o.pixel * 14);
@@ -1069,7 +1567,7 @@ export const trackGenerator: GeneratorDef<TrackLayout> = {
   id: 'track',
   version: 1,
   label: '賽道',
-  description: '封閉的賽道：路面、路肩、護欄、起跑線、門架、發車格、樹；控制點可以手動或亂數產生',
+  description: '賽道（封閉的一圈或單程）：路面、路肩、護欄、起跑線、門架、發車格、樹；控制點可以手動或亂數產生',
   params: TRACK_PARAMS,
   style: TRACK_STYLE,
   layout: trackLayout,
@@ -1078,12 +1576,28 @@ export const trackGenerator: GeneratorDef<TrackLayout> = {
   bounds: (l) => l.box,
   draw2d: trackDraw,
   stats(l) {
-    return {
-      長度: `${l.path.length.toFixed(0)} 公尺`,
+    const out: Record<string, string | number> = {
+      長度: l.path.closed
+        ? `${l.path.length.toFixed(0)} 公尺`
+        : `${(l.path.finish - l.path.start).toFixed(0)} 公尺（單程，起跑線到終點線）`,
       最急的彎: `半徑 ${Math.min(...l.radii).toFixed(1)} 公尺`,
       控制點: l.control.length,
       樹: l.trees.length,
     };
+    if (l.terrain) {
+      out.地形高度 = `${l.terrain.offset[1] >= 0 ? '+' : ''}${l.terrain.offset[1].toFixed(1)} 公尺（讓賽道在 0 附近）`;
+      if (l.path.hasHeights) {
+        let lo = Infinity;
+        let hi = -Infinity;
+        for (const v of l.path.py) {
+          lo = Math.min(lo, v);
+          hi = Math.max(hi, v);
+        }
+        out.高低差 = `${(hi - lo).toFixed(1)} 公尺`;
+        out.最陡 = `${(l.path.maxGrade() * 100).toFixed(1)}%`;
+      }
+    }
+    return out;
   },
   pick(l, x, z) {
     // 控制點優先，其次是賽道上的位置
@@ -1096,7 +1610,7 @@ export const trackGenerator: GeneratorDef<TrackLayout> = {
     if (Math.abs(at.lateral) > l.path.wall + 2) return null;
     return {
       id: `s:${Math.round(at.s)}`,
-      text: `沿線 ${at.s.toFixed(0)} 公尺，離中心線 ${at.lateral.toFixed(1)} 公尺，轉彎半徑 ${l.radii[at.index] === Infinity ? '直線' : `${l.radii[at.index].toFixed(1)} 公尺`}`,
+      text: `沿線 ${at.s.toFixed(0)} 公尺，離中心線 ${at.lateral.toFixed(1)} 公尺，轉彎半徑 ${l.radii[at.index] === Infinity ? '直線' : `${l.radii[at.index].toFixed(1)} 公尺`}${l.path.hasHeights ? `，高度 ${at.y.toFixed(1)} 公尺，坡度 ${(at.grade * 100).toFixed(1)}%` : ''}`,
     };
   },
 };

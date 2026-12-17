@@ -1,5 +1,6 @@
 /**
  * 程序生成工具的 3D 預覽：用引擎本身建造（和烘焙、遊戲裡一樣），網格登記在記憶體裡（不寫檔）。
+ * 有地形時，地形也照烘焙的方式讓路（整平、清掉路上的植被），只放在記憶體裡。
  */
 import * as THREE from 'three';
 import { AssetPlugin } from '../../assets';
@@ -7,6 +8,7 @@ import { Engine } from '../../core';
 import { EcsPlugin, type Entity, type World } from '../../ecs';
 import { type ProcgenFile, type ProcgenLevel, createProcgenLevel } from '../../procgen';
 import { Camera, Light, OrbitControl, RenderPlugin } from '../../render';
+import { Terrain, TerrainPlugin } from '../../terrain';
 import {
   type SceneFileData,
   ScenePlugin,
@@ -17,6 +19,7 @@ import {
   spawnSceneFile,
 } from '../../scene';
 import { VIEWPORT_BG } from '../shared/viewport';
+import { type LoadedGround, groundedTerrain } from './ground';
 
 /** 編輯器攝影機的優先度：比生成的攝影機都高 */
 const EDITOR_CAMERA_PRIORITY = 1_000_000;
@@ -36,7 +39,7 @@ export class Preview3D {
   constructor(container: HTMLElement) {
     const ecs = new EcsPlugin();
     this.render = new RenderPlugin({ container, background: VIEWPORT_BG, shadows: true });
-    this.engine.use(ecs).use(new ScenePlugin()).use(this.render).use(new AssetPlugin());
+    this.engine.use(ecs).use(new ScenePlugin()).use(this.render).use(new AssetPlugin()).use(new TerrainPlugin());
     this.world = ecs.world;
     this.camera = this.world.spawn(
       Camera.with({ fov: 50, near: 0.1, far: 6000, priority: EDITOR_CAMERA_PRIORITY }),
@@ -80,13 +83,15 @@ export class Preview3D {
    * 生成並顯示
    * @param file 生成設定（目前的種子、參數）
    * @param bounds 範圍（對準攝影機用）
+   * @param loaded 生成設定用的地形（有 terrain 參數、載入好了的時候）
    * @returns 載入時的警告、花的時間
    */
   async show(
     file: ProcgenFile,
     bounds: [number, number, number, number],
+    loaded: LoadedGround | null = null,
   ): Promise<{ warnings: string[]; ms: number; level: ProcgenLevel }> {
-    const level = createProcgenLevel(file);
+    const level = createProcgenLevel(file, { ground: loaded?.ground });
     const scene: SceneFileData = { ...level.scene, prefabs: {} };
     // 外觀用到的預製物件（樹、磚塊組）：和遊戲一樣下載
     const warnings: string[] = [];
@@ -103,6 +108,12 @@ export class Preview3D {
     const spawned = spawnSceneFile(this.world, scene);
     warnings.push(...spawned.warnings);
     this.entities = [...spawned.entities.values()];
+    // 地形：照烘焙的方式讓路（和烘焙出來的讓路後的地形一樣）
+    if (level.ground && loaded) {
+      const terrain = this.world.spawn(Transform, Terrain.with({ data: groundedTerrain(loaded.data, level.ground) }));
+      this.world.get(terrain, Transform)!.position.set(...level.ground.offset);
+      this.entities.push(terrain);
+    }
     this.level = level;
     const key = bounds.map((v) => Math.round(v)).join(',');
     if (key !== this.lastBounds) {

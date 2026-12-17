@@ -11,6 +11,7 @@
  *   POST   /__procgen/bake                   { name, meshes, files: [{ path, text } | { path, base64 }], scene?: { path, text, create } }
  *                                            寫檔；刪掉 meshes 資料夾裡這次沒有的舊檔 → { written, removed }
  *   GET    /__procgen/prefabs                public 裡的預製物件 [路徑]（外觀選預製物件用）
+ *   GET    /__procgen/terrains               public 裡的地形檔案 [路徑]（terrain 參數用；不含烘焙出來的 procgen/）
  *   GET    /__procgen/exists?path=…           { exists }（場景已經有了就不建立）
  *
  * 設定檔改了會送出 hero:file-changed { path: 'procgen/x.procgen.json' }。
@@ -22,8 +23,8 @@ import { exists, httpError, readBody, sendError, sendJson } from './dev-http';
 
 const VALID_NAME = /^[A-Za-z0-9_-]+$/;
 const FILE = /\.procgen\.json$/;
-/** 烘焙可以寫的檔案種類 */
-const BAKE_EXT = /\.(xml|json|mesh\.bin)$/;
+/** 烘焙可以寫的檔案種類（.png：讓路後的地形的高度圖、貼圖混合、植被密度） */
+const BAKE_EXT = /\.(xml|json|mesh\.bin|png)$/;
 const MAX_SIZE = 2 * 1024 * 1024;
 const MAX_BAKE = 128 * 1024 * 1024;
 
@@ -44,7 +45,7 @@ export function publicPath(publicDir: string, path: string): string {
 
 /** 烘焙要寫的檔案 */
 export interface BakeRequest {
-  /** 網格與資料檔的資料夾（相對於 public，結尾是 /）：這裡面這次沒寫到的 .mesh.bin、.json 會刪掉 */
+  /** 網格與資料檔的資料夾（相對於 public，結尾是 /）：這裡面這次沒寫到的 .mesh.bin、.json、.png 會刪掉 */
   meshes: string;
   /** 檔案 */
   files: { path: string; text?: string; base64?: string }[];
@@ -98,7 +99,7 @@ export async function writeBake(
   const names = await fs.readdir(meshDir).catch(() => [] as string[]);
   for (const name of names) {
     const full = join(meshDir, name);
-    if (!/\.(mesh\.bin|json)$/.test(name) || keep.has(full)) continue;
+    if (!/\.(mesh\.bin|json|png)$/.test(name) || keep.has(full)) continue;
     await fs.unlink(full);
     removed.push(relative(publicDir, full).split(sep).join('/'));
   }
@@ -181,6 +182,12 @@ export function procgenFilesPlugin(): Plugin {
               res,
               200,
               await walk(publicDir, /\.(xml|json)$/).then((all) => all.filter((p) => p.startsWith('prefabs/'))),
+            );
+          if (req.method === 'GET' && path === '/terrains')
+            return sendJson(
+              res,
+              200,
+              await walk(publicDir, /\.terrain\.json$/).then((all) => all.filter((p) => !p.startsWith('procgen/'))),
             );
           if (req.method === 'GET' && path === '/exists') {
             const p = url.searchParams.get('path') ?? '';

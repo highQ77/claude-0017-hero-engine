@@ -1,0 +1,156 @@
+{
+  "format": "hero-terrain",
+  "version": 1,
+  "size": [
+    900,
+    900
+  ],
+  "height": [
+    -2,
+    130
+  ],
+  "layers": [
+    {
+      "name": "草地",
+      "color": "#4d7a26",
+      "tile": 90,
+      "surface": "grass",
+      "surfaceSeed": 31
+    },
+    {
+      "name": "岩石",
+      "color": "#5f5a52",
+      "tile": 45,
+      "surface": "rock"
+    },
+    {
+      "name": "雪",
+      "color": "#e8ecf0",
+      "tile": 60,
+      "surface": "snow"
+    }
+  ],
+  "autoPaint": [
+    {
+      "layer": 1,
+      "slope": [
+        30,
+        90
+      ],
+      "blend": 8
+    },
+    {
+      "layer": 2,
+      "height": [
+        95,
+        140
+      ],
+      "blend": 10
+    }
+  ],
+  "foliage": [
+    {
+      "name": "松樹",
+      "density": 2.6,
+      "scale": [
+        0.9,
+        1.6
+      ],
+      "align": 0,
+      "maxSlope": 32,
+      "seed": 32,
+      "shape": "pine",
+      "height": [
+        -5,
+        85
+      ],
+      "distance": 450,
+      "impostor": 80,
+      "rules": {
+        "avoidPaths": 0
+      }
+    },
+    {
+      "name": "闊葉樹",
+      "density": 2.2,
+      "scale": [
+        0.9,
+        1.4
+      ],
+      "align": 0,
+      "maxSlope": 26,
+      "seed": 33,
+      "shape": "tree",
+      "height": [
+        -5,
+        55
+      ],
+      "distance": 450,
+      "impostor": 80
+    },
+    {
+      "name": "灌木",
+      "density": 2.5,
+      "scale": [
+        0.8,
+        1.4
+      ],
+      "align": 0.5,
+      "maxSlope": 32,
+      "seed": 34,
+      "shape": "bush",
+      "height": [
+        -5,
+        80
+      ],
+      "distance": 160
+    },
+    {
+      "name": "石頭",
+      "density": 0.6,
+      "scale": [
+        0.5,
+        1.5
+      ],
+      "align": 0.8,
+      "maxSlope": 60,
+      "seed": 35,
+      "shape": "rock",
+      "distance": 200
+    },
+    {
+      "name": "草",
+      "density": 25,
+      "scale": [
+        0.8,
+        1.3
+      ],
+      "align": 0.6,
+      "maxSlope": 30,
+      "seed": 36,
+      "shape": "grass",
+      "height": [
+        -5,
+        70
+      ],
+      "distance": 70
+    },
+    {
+      "name": "花叢",
+      "density": 2,
+      "scale": [
+        0.8,
+        1.2
+      ],
+      "align": 0.6,
+      "maxSlope": 25,
+      "seed": 37,
+      "shape": "flower",
+      "height": [
+        -5,
+        40
+      ],
+      "distance": 80
+    }
+  ]
+}

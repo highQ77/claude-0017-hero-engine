@@ -248,6 +248,10 @@ export class TerrainController {
   private readonly results: (() => void)[] = [];
   private readonly offs: (() => void)[] = [];
   private serial = 0;
+  /** 還在 Worker 裡算的植被（整個重建） */
+  private foliageJobs = 0;
+  /** whenIdle 等待中的 */
+  private idleWaiters: (() => void)[] = [];
 
   /**
    * @param world ECS 世界
@@ -537,6 +541,31 @@ export class TerrainController {
     return render?.gpuApi === 'webgpu' ? (render.renderer as unknown as HeightCopier) : null;
   }
 
+  /**
+   * 還在載入或產生：地形檔還在下載、植被還在 Worker 裡算、結果還沒套用（載入畫面用：等到 false 才進遊戲）
+   */
+  get busy(): boolean {
+    if (this.results.length || this.foliageJobs) return true;
+    let busy = false;
+    this.world.query([Terrain]).each((e, t) => {
+      const tr = this.tracked.get(e);
+      if (t.status === 'loading') busy = true;
+      // 還沒開始（下一幀才會開始載入）、或載入好了但還沒建立網格
+      else if ((t.src || t.data) && t.status !== 'error' && (!tr || tr.src !== t.src || !tr.view)) busy = true;
+    });
+    return busy;
+  }
+
+  /**
+   * 等到所有地形都載入好、植被都產生好（busy 變成 false；每幀的 update 檢查，引擎要在執行中）
+   * @example
+   * scenes.load('main');
+   * await terrainPlugin.controller.whenIdle(); // 地形、植被都好了才關掉載入畫面
+   */
+  whenIdle(): Promise<void> {
+    return new Promise((resolve) => this.idleWaiters.push(resolve));
+  }
+
   /** 每幀呼叫：套用載入結果、偵測 src、data、陰影的變更 */
   update(): void {
     for (const apply of this.results.splice(0)) apply();
@@ -569,6 +598,7 @@ export class TerrainController {
       }
     });
     this.updateUnderwater();
+    if (this.idleWaiters.length && !this.busy) for (const resolve of this.idleWaiters.splice(0)) resolve();
   }
 
   /** 攝影機在水面下時改掉的霧與背景（離開水面時換回來） */
@@ -633,6 +663,8 @@ export class TerrainController {
 
   /** 移除所有地形 */
   dispose(): void {
+    // 等待中的 whenIdle 不要永遠卡住
+    for (const resolve of this.idleWaiters.splice(0)) resolve();
     const scene = this.world.getResource(RenderKey)?.scene;
     if (scene && this.underwater) {
       scene.fog = this.underwater.fog;
@@ -1063,6 +1095,10 @@ export class TerrainController {
         .map((type, channel) => ({ type, channel }))
         .filter(({ type }) => (!only || type === only) && type.parts?.length);
       if (!types.length) return;
+      this.foliageJobs++;
+      const settled = () => {
+        this.foliageJobs--;
+      };
       scatterFoliageInWorker(
         view.data.heights,
         density,
@@ -1079,6 +1115,7 @@ export class TerrainController {
       ).then(
         (result) =>
           this.results.push(() => {
+            settled();
             if (this.tracked.get(e) !== tr || tr.view !== view) return;
             // 等的時候又改過（例如畫了植被）：用現在的資料重算一次
             if (tr.foliageVersion !== version) return this.rebuildFoliage(e, tr, undefined, only);
@@ -1087,6 +1124,7 @@ export class TerrainController {
           }),
         () =>
           this.results.push(() => {
+            settled();
             if (this.tracked.get(e) === tr && tr.view === view && tr.foliageVersion === version)
               this.rebuildFoliage(e, tr, undefined, only);
           }),

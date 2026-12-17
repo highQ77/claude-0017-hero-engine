@@ -24,6 +24,7 @@
   <!-- 右下：速度 -->
   <UILayout position="absolute" right="20" bottom="18" align="end" gap="0" pointerEvents="none">
     <UILabel id="surface" fontSize="14" color="#ffd166"> </UILabel>
+    <UILabel id="nitro" fontSize="15" color="#7cc8ff" fontFamily="monospace">氮氣 ▮▮▮▮▮▯▯▯▯▯</UILabel>
     <UILayout dir="h" gap="6" align="end">
       <UILabel id="speed" fontSize="56" fontWeight="bold" color="#ffffff" fontFamily="monospace">0</UILabel>
       <UILabel fontSize="16" color="#c9d4e0" marginBottom="10">km/h</UILabel>
@@ -33,7 +34,8 @@
   <!-- 左下：操作說明 -->
   <UILayout position="absolute" left="16" bottom="16" style="chip" pointerEvents="none">
     <UILabel style="small">W／↑ 油門　S／↓ 煞車・倒車　A D／← → 轉向</UILabel>
-    <UILabel style="small">空白鍵 甩尾　R 重生　C 切換視角　V 電影感　M 靜音</UILabel>
+    <UILabel style="small">空白鍵＋轉向 甩尾（累積氮氣）　Shift／N 氮氣加速</UILabel>
+    <UILabel style="small">R 重生　C 切換視角　V 電影感　M 靜音</UILabel>
   </UILayout>
 
   <!-- 中間上方：倒數、GO!、逆向提示 -->
@@ -47,7 +49,7 @@
     <UILayout width="360" padding="28" gap="10" background="rgba(10,14,20,0.82)" radius="16" align="center">
       <UILabel fontSize="13" color="#9acd32" fontWeight="bold">HERO ENGINE</UILabel>
       <UILabel fontSize="34" fontWeight="bold" color="#ffffff">HERO RACING</UILabel>
-      <UILabel fontSize="14" color="#c9d4e0" textAlign="center" lineHeight="1.6">3 圈・4 輛車　你從第 3 格起跑
+      <UILabel id="intro" fontSize="14" color="#c9d4e0" textAlign="center" lineHeight="1.6">3 圈・4 輛車　你從第 3 格起跑
 追過前面兩輛車，搶下第一名！</UILabel>
       <UILabel id="loading" fontSize="16" color="#c9d4e0" marginTop="8">載入中…</UILabel>
       <UIButton id="goBtn" text="GO" onClick="go" width="200" padding="14 22" fontSize="26" marginTop="8" hidden="true"/>

@@ -715,6 +715,20 @@ render.debug.line([-2, -0.2, 0], [2, -0.2, 0], hidden); // 被方塊擋住
 engine.start();
 ```
 
+## PrecompileOptions
+`render.precompile` 的選項：編譯進度（每一種材質組合編譯好時呼叫）；`everything: true` 改用舊的方式（只編譯看得到的、每個網格都處理）。
+
+```ts
+spawn.camera(world, { position: [0, 2, 5], target: [0, 0, 0] });
+spawn.defaultLights(world);
+spawn.mesh(world, { geometry: { box: 1 }, material: '#4cc9f0' });
+const options: PrecompileOptions = {
+  onProgress: (done, total) => console.log(`編譯著色器 ${done} / ${total}`),
+};
+await render.precompile(options); // 進遊戲前先編譯好，第一次看到時不會卡
+engine.start();
+```
+
 ## DefaultLightsOptions
 `spawn.defaultLights` 的設定：亮度、太陽位置、陰影。
 

@@ -8,6 +8,9 @@
  *   const level = await loadProcgen('procgen/crypt.procgen.json', { seed: Date.now() });
  *   spawnSceneFile(world, level.scene);
  *
+ *   // 賽道配合地形（生成設定的 terrain 參數）：先載入地形，用 ground 傳進去；烘焙時地形另外寫一份讓路後的
+ *   const level = createProcgenLevel(file, { ground: groundFromHeights(terrain.heights, 'terrain/hills.terrain.json') });
+ *
  * 內建的生成器：track（賽道）、dungeon（地城）、city（城市街道）；registerGenerator 可以加自己的。
  */
 import { cityGenerator } from './city';
@@ -19,7 +22,7 @@ registerGenerator(trackGenerator);
 registerGenerator(dungeonGenerator);
 registerGenerator(cityGenerator);
 
-export { registerGenerator, generatorOf, generators, generateLayout, forkRandom } from './generator';
+export { registerGenerator, generatorOf, generators, generateLayout, forkRandom, contextOf } from './generator';
 export type {
   GeneratorDef,
   GenerateInput,
@@ -27,8 +30,18 @@ export type {
   ProcgenBuild,
   ProcgenIssue,
   Draw2DOptions,
+  ProcgenContext,
 } from './generator';
-export { resolveParams, checkParams, changedParams, paramVisible } from './params';
+export {
+  applyGroundEdit,
+  clearGroundEdit,
+  groundEditDistance,
+  groundField,
+  groundFromHeights,
+  groundWeight,
+} from './ground';
+export type { GroundChannels, GroundEdit, GroundGrid, GroundHeights, ProcgenGround } from './ground';
+export { resolveParams, checkParams, changedParams, paramVisible, terrainParam } from './params';
 export type { ParamSpec, ParamKind, ParamValues } from './params';
 export { MeshBuilder, rgb, shade, signedArea } from './meshBuilder';
 export type { MeshBuilderOptions, RGB, P2, P3 } from './meshBuilder';
@@ -41,8 +54,15 @@ export {
   procgenOutput,
 } from './procgenFile';
 export type { ProcgenFile, ProcgenOutput, ProcgenEditorSettings, ProcgenFileIssue } from './procgenFile';
-export { bakeProcgen, procgenStarterScene, createProcgenLevel, loadProcgen } from './bake';
-export type { BakedFile, ProcgenReport, ProcgenBakeResult, ProcgenLevel, ProcgenLevelOptions } from './bake';
+export { PROCGEN_TERRAIN_NAME, bakeProcgen, procgenStarterScene, createProcgenLevel, loadProcgen } from './bake';
+export type {
+  BakedFile,
+  ProcgenBakeOptions,
+  ProcgenReport,
+  ProcgenBakeResult,
+  ProcgenLevel,
+  ProcgenLevelOptions,
+} from './bake';
 export { TrackPath, loadTrack, trackGenerator } from './track';
 export type { TrackPoint, TrackFileData, TrackWidths, TrackLayout } from './track';
 export { DungeonCell, DUNGEON_ROLE_NAMES, dungeonGenerator } from './dungeon';

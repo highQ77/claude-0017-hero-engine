@@ -4,6 +4,9 @@
  *
  * 生成與建造都在瀏覽器裡做（src/procgen，和遊戲執行時一樣）；讀寫檔案透過開發伺服器的 /__procgen
  * （tools/procgen-files-plugin.ts）。
+ *
+ * 地形：生成器有 terrain 參數（賽道）時，載入那個地形給生成器地面的高度（ground.ts），2D 預覽畫在底下；
+ * 烘焙時另外寫一份讓路後的地形（整平、清掉路上的植被），原本的地形檔案不改。
  */
 import {
   type BakedFile,
@@ -27,6 +30,7 @@ import {
   procgenStarterScene,
   resolveParams,
   stringifyProcgenFile,
+  terrainParam,
 } from '../../procgen';
 import { parseSceneFile, stringifySceneFile, stringifySceneXml } from '../../scene';
 import { looksLikeXml, sceneXmlToData } from '../../scene/SceneXml';
@@ -34,6 +38,7 @@ import { dialogOpen, showAlert, showConfirm, showPrompt } from '../shared/dialog
 import { h } from '../shared/dom';
 import { request, requestText } from '../shared/http';
 import { storage } from '../shared/storage';
+import type { LoadedGround } from './ground';
 import type { Preview3D } from './preview3d';
 
 const KEY = 'hero-procgen-editor';
@@ -51,6 +56,16 @@ interface FileInfo {
 
 let files: FileInfo[] = [];
 let prefabs: string[] = [];
+/** public 裡的地形檔案（terrain 參數的選單） */
+let terrains: string[] = [];
+/** 載入好的地形（目前的生成設定用的） */
+let loadedGround: LoadedGround | null = null;
+/** 正在載入的地形 */
+let groundLoading: string | null = null;
+/** 載入失敗的地形（換了檔案才再試） */
+let groundFailed: string | null = null;
+/** 2D 預覽底下的地形圖（載入的地形換了才重畫） */
+let groundImage: { src: string; canvas: HTMLCanvasElement } | null = null;
 let docName: string | null = null;
 let doc: ProcgenFile | null = null;
 let savedText = '';
@@ -166,11 +181,96 @@ function regenerate(): void {
     return;
   }
   try {
-    generated = generateLayout({ generator: doc.generator, seed: doc.seed, params: doc.params, pins: doc.pins });
+    generated = generateLayout({
+      generator: doc.generator,
+      seed: doc.seed,
+      params: doc.params,
+      pins: doc.pins,
+      ground: currentGround(),
+    });
   } catch (error) {
     genError = (error as Error).message;
     console.error(error);
   }
+}
+
+// ───────── 地形 ─────────
+
+/** 去掉開頭的 ./ 和 / */
+const cleanPath = (p: string) => p.replace(/^\.?\/+/, '');
+
+/** 目前的生成設定用的地形檔案（沒有時 null） */
+function terrainSrc(): string | null {
+  const g = gen();
+  if (!doc || !g) return null;
+  const src = terrainParam(g.params, resolveParams(g.params, doc.params));
+  return src ? cleanPath(src) : null;
+}
+
+/** 目前的生成設定用的地形高度：還沒載入時開始載入（載入好了重新生成），先當成平地 */
+function currentGround(): LoadedGround['ground'] | undefined {
+  const src = terrainSrc();
+  if (!src) return undefined;
+  if (loadedGround?.src === src) return loadedGround.ground;
+  if (groundLoading !== src && groundFailed !== src) void ensureGround(src).catch(() => {});
+  return undefined;
+}
+
+/**
+ * 載入地形（載入好了重新生成、更新畫面）
+ * @param src 地形檔案
+ */
+async function ensureGround(src: string): Promise<LoadedGround> {
+  if (loadedGround?.src === src) return loadedGround;
+  groundLoading = src;
+  $('busy').textContent = `載入地形 ${src}…`;
+  try {
+    const { loadGround } = await import('./ground');
+    const loaded = await loadGround(src);
+    if (groundLoading === src) groundLoading = null;
+    groundFailed = null;
+    loadedGround = loaded;
+    $('busy').textContent = '';
+    if (terrainSrc() === src) update(false);
+    return loaded;
+  } catch (error) {
+    if (groundLoading === src) groundLoading = null;
+    groundFailed = src;
+    $('busy').textContent = '';
+    toast(`載入地形 ${src} 失敗：${(error as Error).message}`, true);
+    throw error;
+  }
+}
+
+async function loadTerrains(): Promise<void> {
+  terrains = await request<string[]>('/__procgen/terrains').catch(() => []);
+}
+
+/** 2D 預覽底下的地形圖：高度上色＋光影（從左上方照過來） */
+function terrainCanvas(loaded: LoadedGround): HTMLCanvasElement {
+  if (groundImage?.src === loaded.src) return groundImage.canvas;
+  const hm = loaded.data.heights;
+  const canvas = h('canvas');
+  canvas.width = hm.cols;
+  canvas.height = hm.rows;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(hm.cols, hm.rows);
+  const [lo, hi] = hm.range();
+  const span = Math.max(1e-6, hi - lo);
+  for (let r = 0; r < hm.rows; r++)
+    for (let c = 0; c < hm.cols; c++) {
+      const v = (hm.at(c, r) - lo) / span;
+      const shade = Math.max(-1, Math.min(1, ((hm.at(c - 1, r - 1) - hm.at(c + 1, r + 1)) / (hm.cellX * 2)) * 2));
+      const k = (r * hm.cols + c) * 4;
+      const base = 60 + v * 120 + shade * 40;
+      img.data[k] = base * 0.85;
+      img.data[k + 1] = base;
+      img.data[k + 2] = base * 0.75;
+      img.data[k + 3] = 255;
+    }
+  ctx.putImageData(img, 0, 0);
+  groundImage = { src: loaded.src, canvas };
+  return canvas;
 }
 
 // ───────── 檔案 ─────────
@@ -201,6 +301,8 @@ function setDoc(name: string | null, file: ProcgenFile, saved = true): void {
   undoStack.length = 0;
   redoStack.length = 0;
   lastBake = null;
+  // 檔案選單跟著換（用網址 ?file= 或程式打開時，選單原本還停在別的檔案）
+  $<HTMLSelectElement>('fileSelect').value = name ?? '';
   if (name) {
     storage.set(`${KEY}/last-file`, name);
     const url = new URL(location.href);
@@ -470,6 +572,24 @@ function control(
       box.append(t);
       break;
     }
+    case 'terrain': {
+      const s = h('select');
+      const none = h('option', '', '（不用：平地）');
+      none.value = '';
+      s.append(none);
+      const list = [...terrains];
+      if (value && !list.includes(String(value))) list.unshift(String(value));
+      for (const p of list) {
+        const o = h('option', '', p);
+        o.value = p;
+        s.append(o);
+      }
+      s.value = String(value ?? '');
+      s.title = terrains.length ? '' : '專案裡還沒有地形：先用地形編輯器做一個';
+      s.addEventListener('change', () => onCommit(s.value));
+      box.append(s);
+      break;
+    }
     case 'prefab': {
       const s = h('select');
       const none = h('option', '', '（內建）');
@@ -622,7 +742,7 @@ function randomParams(): void {
   commit((f) => {
     const next: ParamValues = { ...values };
     for (const s of g.params) {
-      if (locked.has(s.key) || !paramVisible(s, values)) continue;
+      if (locked.has(s.key) || s.noRandom || !paramVisible(s, values)) continue;
       const lo = s.min ?? 0;
       const hi = s.max ?? 1;
       // 不要跑到極端：取中間 60% 的範圍
@@ -772,6 +892,19 @@ function draw2d(): void {
   const s = cam.scale * dpr;
   ctx.setTransform(s, 0, 0, s, dpr * (w / 2 - cam.x * cam.scale), dpr * (hh / 2 - cam.z * cam.scale));
   const pixel = 1 / cam.scale;
+  // 地形（有 terrain 參數、載入好了）：畫在最底下
+  const t = (generated.layout as { terrain?: { offset: [number, number, number]; size: [number, number] } | null })
+    .terrain;
+  if (t && loadedGround?.src === terrainSrc()) {
+    const [sx, sz] = t.size;
+    ctx.globalAlpha = 0.85;
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(terrainCanvas(loadedGround), t.offset[0] - sx / 2, t.offset[2] - sz / 2, sx, sz);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+    ctx.lineWidth = pixel;
+    ctx.strokeRect(t.offset[0] - sx / 2, t.offset[2] - sz / 2, sx, sz);
+  }
   try {
     generated.generator.draw2d?.(ctx, generated.layout, {
       pixel,
@@ -915,7 +1048,9 @@ function bindView2d(): void {
     if (pts.length < 3) return;
     let best = 0;
     let bestD = Infinity;
-    for (let i = 0; i < pts.length; i++) {
+    // 單程的賽道：最後一點和第一點之間沒有路，不插在那裡
+    const open = doc.params?.closed === false;
+    for (let i = 0; i < pts.length - (open ? 1 : 0); i++) {
       const a = pts[i];
       const b = pts[(i + 1) % pts.length];
       const d = Math.hypot(a[0] - x, a[1] - z) + Math.hypot(b[0] - x, b[1] - z) - Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -1013,7 +1148,8 @@ async function build3d(): Promise<void> {
     }
     if (token !== build3dToken) return;
     const bounds = generated.generator.bounds(generated.layout);
-    const r = await preview3d.show(doc, bounds);
+    const src = terrainSrc();
+    const r = await preview3d.show(doc, bounds, src && loadedGround?.src === src ? loadedGround : null);
     if (token !== build3dToken) return;
     $('busy').textContent = `建造 ${r.ms.toFixed(0)} 毫秒`;
     if (r.warnings.length) toast(r.warnings.slice(0, 4).join('\n'), true);
@@ -1073,7 +1209,7 @@ async function renderVariants(): Promise<void> {
       strip.append(item);
     }
   }
-  const snapshot = { generator: doc.generator, params: doc.params, pins: doc.pins };
+  const snapshot = { generator: doc.generator, params: doc.params, pins: doc.pins, ground: currentGround() };
   for (let k = 0; k < seeds.length; k++) {
     // 一幀做一個，不卡住畫面
     await new Promise((r) => requestAnimationFrame(r));
@@ -1118,8 +1254,24 @@ async function bake(): Promise<ProcgenBakeResult | null> {
   if (!docName || dirty()) if (!(await save())) return null;
   const name = docName!;
   let result: ProcgenBakeResult;
+  // 地形：先載入好（烘焙要用真的地面高度）
+  const src = terrainSrc();
+  let loaded: LoadedGround | null = null;
+  if (src) {
+    groundFailed = null;
+    try {
+      loaded = await ensureGround(src);
+    } catch {
+      return null;
+    }
+  }
+  let groundExtra: BakedFile[] = [];
   try {
-    result = bakeProcgen(doc, name);
+    result = bakeProcgen(doc, name, { ground: loaded?.ground });
+    if (result.ground && result.groundOut && loaded) {
+      const { groundFiles } = await import('./ground');
+      groundExtra = await groundFiles(loaded.data, result.ground, result.groundOut);
+    }
   } catch (error) {
     toast(`烘焙失敗：${(error as Error).message}`, true);
     return null;
@@ -1139,10 +1291,16 @@ async function bake(): Promise<ProcgenBakeResult | null> {
     scene?: { path: string; text: string; create?: boolean };
   } = {
     meshes: out.meshes,
-    files: result.files.map((f: BakedFile) =>
+    files: [...result.files, ...groundExtra].map((f: BakedFile) =>
       typeof f.data === 'string' ? { path: f.path, text: f.data } : { path: f.path, base64: toBase64(f.data) },
     ),
   };
+  if (groundExtra.length) {
+    result.report.bytes += groundExtra.reduce(
+      (sum, f) => sum + (typeof f.data === 'string' ? new TextEncoder().encode(f.data).length : f.data.length),
+      0,
+    );
+  }
   // 場景：沒有時建立（引用預製物件）；已經有時只更新場景設定（例如 navGrid）
   let sceneNote = '';
   if (out.scene) {
@@ -1175,7 +1333,8 @@ async function bake(): Promise<ProcgenBakeResult | null> {
     const prev = storage.getJson<ProcgenReport | null>(`${KEY}/report/${name}`, null);
     storage.setJson(`${KEY}/report/${name}`, result.report);
     lastBake = result;
-    renderReport(result.report, prev, r, sceneNote);
+    const terrainNote = result.groundOut ? `地形讓路：${result.groundOut}（原本的 ${src} 沒有改）` : '';
+    renderReport(result.report, prev, r, [sceneNote, terrainNote].filter(Boolean).join('\n'));
     toast(
       `已烘焙：${out.prefab}（${r.written.length} 個檔案${r.removed.length ? `，刪掉舊的 ${r.removed.length} 個` : ''}）`,
     );
@@ -1213,13 +1372,33 @@ function renderReport(
   line('檔案', `${r.written.length} 個，共 ${kb(rep.bytes)}${diff('bytes', kb)}`);
   if (r.removed.length) line('刪掉舊檔', `${r.removed.length} 個`);
   line('時間', `${rep.ms.toFixed(0)} 毫秒`);
-  if (note) box.append(h('div', 'hint', note));
+  for (const n of note.split('\n')) if (n) box.append(h('div', 'hint', n));
 }
 
 async function play(): Promise<void> {
   if (!doc) return;
-  if (!(await bake())) return;
-  window.open(`/?procgen=${encodeURIComponent(docName!)}&seed=${encodeURIComponent(String(doc.seed))}`, 'hero-game');
+  // 點擊的當下就開視窗：烘焙完（await 之後）才開會被瀏覽器當成彈出視窗擋掉。先顯示「烘焙中…」，烘焙好再換成遊戲
+  const win = window.open('', 'hero-game');
+  if (win) {
+    try {
+      win.document.title = '烘焙中…';
+      win.document.body.style.cssText =
+        'margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0f16;color:#c9d4e0;font:16px system-ui,sans-serif';
+      win.document.body.textContent = `烘焙「${docName}」中…`;
+    } catch {
+      // 已經開著遊戲（別的網址）時改不了內容，沒關係：烘焙好會換網址
+    }
+  }
+  if (!(await bake())) {
+    win?.close();
+    return;
+  }
+  const url = `/?procgen=${encodeURIComponent(docName!)}&seed=${encodeURIComponent(String(doc.seed))}`;
+  if (win && !win.closed) {
+    win.location.href = url;
+    win.focus();
+  } else if (!window.open(url, 'hero-game'))
+    toast('瀏覽器擋住了遊戲視窗：請允許這個網站開彈出視窗，再按一次「在遊戲裡試玩」', true);
 }
 
 // ───────── 工具列 ─────────
@@ -1358,6 +1537,23 @@ setView(view);
 
 if (import.meta.hot)
   import.meta.hot.on('hero:file-changed', async (data: { path: string }) => {
+    // 地形改了（地形編輯器存檔）：重新載入、重新生成
+    if (/\.terrain\.json$|\.(height|splat|splat2|foliage|foliage2|holes)\.png$/.test(data.path)) {
+      if (data.path.startsWith('procgen/')) return;
+      const { forgetGround } = await import('./ground');
+      const src = terrainSrc();
+      if (
+        forgetGround(data.path) &&
+        loadedGround &&
+        cleanPath(data.path).startsWith(loadedGround.src.replace(/\.terrain\.json$/, ''))
+      ) {
+        loadedGround = null;
+        groundImage = null;
+        if (src) await ensureGround(src).catch(() => {});
+      }
+      if (data.path.endsWith('.terrain.json')) await loadTerrains();
+      return;
+    }
     if (!data.path.endsWith('.procgen.json')) return;
     await loadFiles();
     const name = data.path.replace(/^procgen\//, '').replace(/\.procgen\.json$/, '');
@@ -1377,7 +1573,7 @@ if (import.meta.hot)
   });
 
 try {
-  await Promise.all([loadFiles(), loadPrefabs()]);
+  await Promise.all([loadFiles(), loadPrefabs(), loadTerrains()]);
 } catch (error) {
   await showAlert(`讀不到生成設定：${(error as Error).message}`);
 }

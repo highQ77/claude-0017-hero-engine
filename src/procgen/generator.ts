@@ -9,6 +9,7 @@
 import { Random } from '../math/Random';
 import type { MeshData } from '../render/meshFile';
 import type { SceneFileEntity } from '../scene/SceneFile';
+import type { GroundEdit, ProcgenGround } from './ground';
 import { type ParamSpec, type ParamValues, resolveParams } from './params';
 
 /** 生成的問題（驗證結果） */
@@ -34,6 +35,17 @@ export interface ProcgenBuild {
   data?: Record<string, unknown>;
   /** 場景設定（例如地城的 navGrid）：第一次烘焙建立場景時寫進去，之後重新烘焙時更新 */
   settings?: Record<string, unknown>;
+  /**
+   * 地形要讓路（沿著賽道整平、清掉植被）：烘焙時另外寫一份讓路後的地形，預製物件裡放一個 Terrain 實體引用它；
+   * 執行時生成的用 applyGroundEdit 自己套用
+   */
+  ground?: GroundEdit;
+}
+
+/** 生成時的環境（呼叫的人準備好的資料） */
+export interface ProcgenContext {
+  /** 地形的高度（參數裡有 terrain 參數、而且載入了地形時才有） */
+  ground?: ProcgenGround;
 }
 
 /** 2D 預覽的畫法設定 */
@@ -67,8 +79,9 @@ export interface GeneratorDef<L = unknown> {
    * @param rng 種子決定的亂數（不要用 Math.random）
    * @param params 參數（已經補上預設值）
    * @param pins 固定的東西（例如 { 'room:3': 'shop' }）
+   * @param context 地形的高度（有的話；舊的呼叫方式沒給時當成 {}）
    */
-  layout(rng: Random, params: ParamValues, pins: Readonly<Record<string, string>>): L;
+  layout(rng: Random, params: ParamValues, pins: Readonly<Record<string, string>>, context?: ProcgenContext): L;
   /**
    * 檢查配置（自己交叉、走不到…）
    * @param layout 配置
@@ -80,8 +93,9 @@ export interface GeneratorDef<L = unknown> {
    * @param layout 配置
    * @param params 參數
    * @param style 外觀
+   * @param context 地形的高度（有的話；沒給時當成 {}）
    */
-  build(layout: L, params: ParamValues, style: ParamValues): ProcgenBuild;
+  build(layout: L, params: ParamValues, style: ParamValues, context?: ProcgenContext): ProcgenBuild;
   /**
    * 範圍 [minX, minZ, maxX, maxZ]（2D 預覽用來縮放）
    * @param layout 配置
@@ -153,6 +167,8 @@ export interface GenerateInput {
   params?: Readonly<ParamValues>;
   /** 固定的東西 */
   pins?: Readonly<Record<string, string>>;
+  /** 地形的高度（參數有 terrain 時，先載入地形再給；沒給時當成平地） */
+  ground?: ProcgenGround;
 }
 
 /** generateLayout 的結果 */
@@ -180,7 +196,15 @@ export function generateLayout(input: GenerateInput): GeneratedLayout {
   if (!gen) throw new Error(`沒有生成器「${input.generator}」（可用：${[...registry.keys()].join('、')}）`);
   const t0 = now();
   const params = resolveParams(gen.params, input.params);
-  const layout = gen.layout(new Random(input.seed), params, input.pins ?? {});
+  const layout = gen.layout(new Random(input.seed), params, input.pins ?? {}, contextOf(input));
   const issues = gen.validate?.(layout, params) ?? [];
   return { generator: gen, layout, params, issues, ms: now() - t0 };
+}
+
+/**
+ * 生成時的環境
+ * @param input 有沒有 ground
+ */
+export function contextOf(input: Pick<GenerateInput, 'ground'>): ProcgenContext {
+  return input.ground ? { ground: input.ground } : {};
 }

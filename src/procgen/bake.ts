@@ -4,12 +4,17 @@
  *   烘焙：bakeProcgen(設定檔, 名稱) → 預製物件（生成的實體）＋ .mesh.bin ＋ 資料檔（track.json、roads.json…）；
  *         編輯器把這些檔案交給開發伺服器寫進 public。遊戲載入預製物件就好，不用生成的程式。
  *   執行時：loadProcgen(網址, { seed }) → 在遊戲裡直接生成（例如地城每次不一樣），網格登記在記憶體裡。
+ *
+ *   地形：生成器有 terrain 參數時，呼叫的人先載入地形、用 ground 傳進來（見 ground.ts）。生成器要地形讓路時，
+ *         烘焙結果有 ground（整平的要求）：編輯器另外寫一份讓路後的地形（<網格資料夾>/terrain.terrain.json），
+ *         預製物件裡的 Terrain 實體引用它；原本的地形檔案不會改。
  */
 import { encodeMeshFile, forgetMeshFile, registerMeshData } from '../render/meshFile';
 import type { MeshData } from '../render/meshFile';
 import type { SceneFileData, SceneFileEntity } from '../scene/SceneFile';
 import { stringifySceneXml } from '../scene/SceneXml';
-import { type GeneratedLayout, type ProcgenBuild, type ProcgenIssue, generateLayout } from './generator';
+import { type GeneratedLayout, type ProcgenBuild, type ProcgenIssue, contextOf, generateLayout } from './generator';
+import type { GroundEdit, ProcgenGround } from './ground';
 import { resolveParams } from './params';
 import { type ProcgenFile, parseProcgenFile, procgenOutput } from './procgenFile';
 
@@ -57,6 +62,10 @@ export interface ProcgenBakeResult {
   report: ProcgenReport;
   /** 配置（編輯器用） */
   generated: GeneratedLayout;
+  /** 地形要讓路：整平的要求（編輯器依它寫出 groundOut 的地形；沒有時 undefined） */
+  ground?: GroundEdit;
+  /** 讓路後的地形要寫到哪裡（預製物件的 Terrain 實體引用它） */
+  groundOut?: string;
 }
 
 /** FNV-1a（檔名用的短雜湊） */
@@ -75,6 +84,7 @@ const now = () => (typeof performance !== 'undefined' ? performance.now() : Date
 function run(
   file: ProcgenFile,
   seed?: number | string,
+  ground?: ProcgenGround,
 ): { generated: GeneratedLayout; build: ProcgenBuild; ms: number } {
   const t0 = now();
   const generated = generateLayout({
@@ -82,9 +92,10 @@ function run(
     seed: seed ?? file.seed,
     params: file.params,
     pins: file.pins,
+    ground,
   });
   const style = resolveParams(generated.generator.style, file.style);
-  const build = generated.generator.build(generated.layout, generated.params, style);
+  const build = generated.generator.build(generated.layout, generated.params, style, contextOf({ ground }));
   return { generated, build, ms: now() - t0 };
 }
 
@@ -132,15 +143,26 @@ function count(
 /** 加在預製物件檔開頭的說明 */
 const NOTICE = '由程序生成工具烘焙（public/procgen/%s.procgen.json），重新烘焙會覆蓋：要改請改生成設定，或在場景裡覆寫';
 
+/** bakeProcgen 的設定 */
+export interface ProcgenBakeOptions {
+  /** 地形的高度（生成設定有 terrain 參數時，先載入地形再給） */
+  ground?: ProcgenGround;
+}
+
+/** 讓路後的地形寫在網格資料夾的這個名稱 */
+export const PROCGEN_TERRAIN_NAME = 'terrain.terrain.json';
+
 /**
- * 烘焙：產生要寫的檔案（不寫檔；編輯器交給開發伺服器寫）
+ * 烘焙：產生要寫的檔案（不寫檔；編輯器交給開發伺服器寫）。
+ * 結果有 ground 時，讓路後的地形（groundOut 與旁邊的圖）要另外寫（地形的讀寫在 terrain 模組，見編輯器）
  * @param input 生成設定檔
  * @param name 檔名（不含 .procgen.json）：決定預設的輸出位置
+ * @param options 地形的高度
  */
-export function bakeProcgen(input: ProcgenFile, name: string): ProcgenBakeResult {
+export function bakeProcgen(input: ProcgenFile, name: string, options: ProcgenBakeOptions = {}): ProcgenBakeResult {
   const file = parseProcgenFile(input);
   const out = procgenOutput(file, name);
-  const { generated, build, ms } = run(file);
+  const { generated, build, ms } = run(file, undefined, options.ground);
   const files: BakedFile[] = [];
   const urls = new Map<string, string>();
   for (const [key, mesh] of Object.entries(build.meshes)) {
@@ -153,6 +175,8 @@ export function bakeProcgen(input: ProcgenFile, name: string): ProcgenBakeResult
   for (const [key, value] of Object.entries(build.data ?? {}))
     files.push({ path: `${out.meshes}${key}.json`, data: `${JSON.stringify(value)}\n` });
   const entities = finishEntities(build, file.name ?? name, (key) => urls.get(key)!);
+  const groundOut = build.ground ? `${out.meshes}${PROCGEN_TERRAIN_NAME}` : undefined;
+  if (build.ground && groundOut) entities.splice(1, 0, terrainEntity(build.ground, groundOut));
   const prefab: SceneFileData = { format: 'hero-scene', version: 1, entities };
   const text = out.prefab.endsWith('.json')
     ? `${JSON.stringify(prefab, null, 2)}\n`
@@ -169,6 +193,21 @@ export function bakeProcgen(input: ProcgenFile, name: string): ProcgenBakeResult
     issues: generated.issues,
     report: { ...count(entities, build.meshes), bytes, ms },
     generated,
+    ...(build.ground ? { ground: build.ground, groundOut } : {}),
+  };
+}
+
+/** 讓路後的地形的實體（放在生成的內容底下，位置是整平要求的 offset） */
+function terrainEntity(edit: GroundEdit, src: string): SceneFileEntity {
+  const r = (v: number) => Math.round(v * 1000) / 1000;
+  return {
+    id: 'terrain',
+    name: '地形（讓路後）',
+    parent: 'procgen',
+    components: {
+      Transform: { position: edit.offset.map(r) },
+      Terrain: { src },
+    },
   };
 }
 
@@ -239,6 +278,8 @@ export interface ProcgenLevel {
   data: Record<string, unknown>;
   /** 場景設定（例如 navGrid：navGridFromFile(level.settings.navGrid)） */
   settings: Record<string, unknown>;
+  /** 地形要讓路：整平的要求（用 applyGroundEdit 套到地形的高度圖；地形實體放在 ground.offset） */
+  ground?: GroundEdit;
   /** 生成＋建造花了多久（毫秒） */
   ms: number;
   /** 不用了：從記憶體移除網格（實體要自己先銷毀） */
@@ -251,6 +292,8 @@ export interface ProcgenLevelOptions {
   seed?: number | string;
   /** 覆蓋一部分參數 */
   params?: Record<string, unknown>;
+  /** 地形的高度（生成設定有 terrain 參數時，先載入地形再給；見 groundFromHeights） */
+  ground?: ProcgenGround;
 }
 
 let levelCount = 0;
@@ -264,7 +307,7 @@ export function createProcgenLevel(input: ProcgenFile, options: ProcgenLevelOpti
   const file = parseProcgenFile(input);
   if (options.params) file.params = { ...file.params, ...options.params };
   const seed = options.seed ?? file.seed;
-  const { generated, build, ms } = run(file, seed);
+  const { generated, build, ms } = run(file, seed, options.ground);
   const prefix = `procgen:${file.generator}#${++levelCount}/`;
   for (const [key, mesh] of Object.entries(build.meshes)) registerMeshData(prefix + key, mesh);
   const entities = finishEntities(build, file.name ?? file.generator, (key) => prefix + key);
@@ -276,6 +319,7 @@ export function createProcgenLevel(input: ProcgenFile, options: ProcgenLevelOpti
     scene: { format: 'hero-scene', version: 1, entities },
     data: build.data ?? {},
     settings: build.settings ?? {},
+    ...(build.ground ? { ground: build.ground } : {}),
     ms,
     dispose: () => forgetMeshFile(prefix),
   };

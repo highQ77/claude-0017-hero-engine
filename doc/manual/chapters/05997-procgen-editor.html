@@ -32,11 +32,47 @@
 <h2>生成器</h2>
 <table>
   <tr><th>生成器</th><th>產生的東西</th><th>一起輸出</th></tr>
-  <tr><td><code>track</code> 賽道</td><td>隨機或手動控制點的封閉賽道：路面、路肩、草地、護欄（可加碰撞體）、起跑線、門架、發車位置、樹。賽道是平的。</td><td><code>track.json</code>：中心線與寬度（<code>loadTrack</code>、<code>TrackPath</code>）</td></tr>
+  <tr><td><code>track</code> 賽道</td><td>隨機或手動控制點的封閉賽道：路面、路肩、草地、護欄（可加碰撞體）、起跑線、門架、發車位置、樹。可以配合地形：平的（地形讓路）或跟著地形起伏（見下面的「配合地形」）。</td><td><code>track.json</code>：中心線與寬度（<code>loadTrack</code>、<code>TrackPath</code>）</td></tr>
   <tr><td><code>dungeon</code> 地城</td><td>房間（隨機散佈或 BSP 切割）、走廊、繞圈的路、洞穴、門、上鎖的頭目房與鑰匙、寶箱、怪物、燈；牆的碰撞體。外觀用內建的方塊，也可以換成自己的預製物件（地板、牆、門、燈、怪物、寶箱、鑰匙）。</td><td>場景設定 <code>navGrid</code>：找路網格</td></tr>
   <tr><td><code>city</code> 城市街道</td><td>歪斜的棋盤主幹道與小路、人行道、斑馬線、地塊、建築（越靠近市中心越高，有窗戶）、公園與樹、廣場、路燈。網格依區塊分開（看不到的區塊不畫）。</td><td><code>roads.json</code>：道路圖（<code>loadRoadGraph</code>、<code>RoadGraph</code>）</td></tr>
 </table>
 <p>生成器的版本寫在設定檔裡（<code>generatorVersion</code>）：引擎更新改了生成的方法時，打開舊的設定檔會提醒「同一個種子的結果可能不一樣」，烘焙過的檔案不受影響。</p>
+
+<h2>單程的賽道</h2>
+<p>賽道的「封閉（繞圈）」參數預設是開的：賽道是一圈，比賽跑幾圈。關掉就是<b>單程</b>的賽道：從起點開到終點，兩端用護欄封住，起跑線後面留發車格的空間，終點線前面有終點門架，後面留一段減速的路。亂數產生時賽道從左往右蜿蜒前進，「大小」是起點到終點直線距離的一半。</p>
+<p>遊戲用 <code>track.closed</code> 判斷是哪一種；單程的賽道 <code>track.start</code> 是起跑線、<code>track.finish</code> 是終點線的沿線距離，沿線距離不會繞回起點。</p>
+
+<h2>配合地形（賽道）</h2>
+<p>賽道的參數有「地形」一組：選一個用<a href="#/terrain-editor">地形編輯器</a>做的地形（<code>.terrain.json</code>），2D 預覽會把地形畫在賽道底下，3D 預覽顯示讓路後的樣子。</p>
+<table>
+  <tr><th>參數</th><th>說明</th></tr>
+  <tr><td>地形</td><td>用哪個地形。不選時和以前一樣，是一片平的圓形地面。</td></tr>
+  <tr><td>賽道高度</td><td><b>平的（地形讓路）</b>：賽道在 y = 0，地形整個往下（或往上）移，讓賽道經過的地面平均在 0，再沿著賽道整平。遊戲的程式不用改。<br><b>跟著地形起伏</b>：路面跟著地面上坡下坡；遊戲要用中心線的高度與坡度（<code>track.project</code> 回傳 <code>y</code>、<code>grade</code>）。</td></tr>
+  <tr><td>地形中心 x、z</td><td>地形放在賽道座標的哪裡（2D 預覽上看得到地形的框）。賽道跑出地形外面時會提醒。</td></tr>
+  <tr><td>漸變寬度</td><td>護欄外面多寬的範圍慢慢接回原本的地面；越寬坡越緩。護欄外 1.5 公尺內完全整平。</td></tr>
+  <tr><td>起伏的平滑</td><td>（跟著地形起伏）沿著賽道多長的範圍平均地面的高度，越大起伏越緩。</td></tr>
+  <tr><td>最大坡度（%）</td><td>（跟著地形起伏）超過的地方削掉山頂、填平山谷，挖和填的量差不多。</td></tr>
+</table>
+<p>烘焙時<b>原本的地形檔案不會改</b>：另外寫一份讓路後的地形到 <code>public/procgen/名稱/terrain.terrain.json</code>（高度圖整平、路上的植被清掉，一棵一棵擺的植被、道具在路上的拿掉），預製物件裡多一個 <code>Terrain</code> 實體引用它。之後在地形編輯器改原本的地形，回到程序生成工具重新烘焙就好。遊戲要安裝 <code>TerrainPlugin</code>。</p>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="跟著地形起伏的賽道：車子的高度與坡度">
+const at = track.project(car.x, car.z, at.index, at);  // at.y：路面高度，at.grade：往行進方向的坡度（上坡是正的）
+car.y = at.y;
+car.pitch = Math.atan(at.grade * Math.cos(car.heading - Math.atan2(-at.tx, -at.tz)));
+speed -= 9.8 * at.grade * dt;                          // 上坡變慢、下坡變快（hero-racing 的 car.ts）
+camera.y = track.heightAt(at.s - 8) + 3.6;             // 攝影機在車子後面 8 公尺的路面上方
+</script>
+<p>執行時生成也可以配合地形：先載入地形，用 <code>groundFromHeights</code> 傳進去，再把結果的 <code>ground</code>（整平的要求）套到地形上。</p>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="執行時生成的賽道配合地形">
+import { applyGroundEdit, createProcgenLevel, groundFromHeights } from '@engine/procgen';
+import { Terrain, loadTerrain } from '@engine/terrain';
+
+const data = await loadTerrain('terrain/hills.terrain.json');
+const level = createProcgenLevel(file, { seed: Date.now(), ground: groundFromHeights(data.heights, 'terrain/hills.terrain.json') });
+if (level.ground) applyGroundEdit(data.heights, level.ground);     // 沿著賽道整平
+const t = world.spawn(Transform, Terrain.with({ data }));
+world.get(t, Transform)!.position.set(...level.ground!.offset);   // 地形放在生成器決定的位置
+spawnSceneFile(world, level.scene);
+</script>
 
 <h2>烘焙</h2>
 <p>按「烘焙」先存檔，再把結果寫進專案：</p>

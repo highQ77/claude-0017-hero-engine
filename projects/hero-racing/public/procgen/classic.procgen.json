@@ -7,10 +7,32 @@
   "seed": 42,
   "params": {
     "mode": "manual",
-    "points": [[-40, 0], [20, 0], [70, -5], [108, 15], [118, 52], [96, 84], [58, 88], [38, 66], [18, 46], [-8, 52], [-28, 82], [-62, 94], [-98, 74], [-108, 36], [-82, 8]],
+    "points": [
+      [-38.6, 16.4],
+      [20, 0],
+      [70, -5],
+      [108, 15],
+      [122.6, 45.7],
+      [96, 84],
+      [58, 88],
+      [38, 66],
+      [18, 46],
+      [-8, 52],
+      [-28, 82],
+      [-62, 94],
+      [-98, 74],
+      [-108, 36],
+      [-90.5, 1.9]
+    ],
     "minTurnRadius": 16,
     "gridSlots": 4,
-    "colliders": false
+    "colliders": false,
+    "trees": 0,
+    "terrain": "terrain/classic.terrain.json",
+    "elevation": "flat",
+    "terrainX": 7,
+    "terrainZ": 44,
+    "falloff": 25
   },
   "style": {
     "roadTexture": "textures/asphalt.png",

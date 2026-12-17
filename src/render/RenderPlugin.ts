@@ -1078,16 +1078,52 @@ export class RenderPlugin implements Plugin {
   /**
    * 預先編譯場景裡所有材質的著色器與繪製管線（WebGPU 第一次畫到某個材質時要編譯，畫面會卡一下）。
    * 在載入畫面的最後呼叫（場景、模型都載入之後），進遊戲後就不會在第一次看到某個東西時卡頓。
+   *
+   * 同一種組合（材質、頂點屬性、實例化、陰影）的網格共用同一個繪製管線，所以每一種只編譯一個代表：
+   * 植被、樹林這種成千上萬個網格的場景也很快，而且看不到的（隱藏的、在攝影機後面的）也一起編譯好。
    * 繪製器還沒初始化完時先等它；沒有攝影機時用一台暫時的攝影機
+   * @param options onProgress：每編譯好一批時呼叫（已完成、總共幾種）；everything：整個場景照原本的方式編譯
+   *   （只編譯看得到的，每個網格都處理，比較慢）
+   * @example
+   * await render.precompile({ onProgress: (done, total) => bar.set(done / total) });
    */
-  async precompile(): Promise<void> {
+  async precompile(options: PrecompileOptions = {}): Promise<void> {
     await this.ready;
-    const r = this._renderer as { compileAsync?: (s: THREE.Object3D, c: THREE.Camera) => Promise<unknown> } | null;
+    const r = this._renderer as {
+      compileAsync?: (s: THREE.Object3D, c: THREE.Camera, target?: THREE.Scene) => Promise<unknown>;
+    } | null;
     if (!r?.compileAsync) return;
     // 實體的網格、Transform 還沒同步到 three.js 的物件（還沒畫過第一幀）：先同步一次
     if (this.world) this.sync();
     const camera = this.activeCameraObject ?? new THREE.PerspectiveCamera();
-    await r.compileAsync(this.scene, camera);
+    if (options.everything) {
+      await r.compileAsync(this.scene, camera);
+      options.onProgress?.(1, 1);
+      return;
+    }
+    this.scene.updateMatrixWorld(true);
+    const reps = precompileRepresentatives(this.scene);
+    const cam = camera.clone();
+    cam.layers.enableAll();
+    const total = reps.length;
+    let done = 0;
+    options.onProgress?.(0, total);
+    // 全部一起開始（WebGPU 的管線在背景平行編譯，大的著色器不會擋住小的），好一個算一個
+    await Promise.all(
+      reps.map(async (o) => {
+        // 暫時看得到、不做視錐剔除（隱藏的植被區塊、攝影機後面的也編譯），編譯完還原
+        const { visible, frustumCulled } = o;
+        o.visible = true;
+        o.frustumCulled = false;
+        try {
+          await r.compileAsync!(o, cam, this.scene);
+        } finally {
+          o.visible = visible;
+          o.frustumCulled = frustumCulled;
+          options.onProgress?.(++done, total);
+        }
+      }),
+    );
   }
 
   /**
@@ -1908,4 +1944,60 @@ export class RenderPlugin implements Plugin {
       this.cleanupResize = () => observer.disconnect();
     }
   }
+}
+
+/** render.precompile 的選項 */
+export interface PrecompileOptions {
+  /**
+   * 每編譯好一批時呼叫（載入畫面的進度）
+   * @param done 已經編譯好的種類
+   * @param total 總共幾種
+   */
+  onProgress?: (done: number, total: number) => void;
+  /** 整個場景照 three.js 的方式編譯（只有看得到的、每個網格都處理；比較慢） */
+  everything?: boolean;
+}
+
+/**
+ * 場景裡每一種「材質＋頂點屬性＋實例化＋陰影」組合的一個代表（共用同一個繪製管線的只留一個）
+ * @param scene 場景
+ */
+export function precompileRepresentatives(scene: THREE.Object3D): THREE.Object3D[] {
+  const reps = new Map<string, THREE.Object3D>();
+  // 上層被隱藏的（整組不畫的輔助物件）不編譯；自己被隱藏的（例如還沒進入顯示距離的植被區塊）要編譯
+  const hiddenParent = (o: THREE.Object3D) => {
+    for (let p = o.parent; p; p = p.parent) if (!p.visible) return true;
+    return false;
+  };
+  scene.traverse((o) => {
+    const m = o as THREE.Mesh & {
+      isPoints?: boolean;
+      isLine?: boolean;
+      isSprite?: boolean;
+      isInstancedMesh?: boolean;
+      isBatchedMesh?: boolean;
+      isSkinnedMesh?: boolean;
+    };
+    if (!(m.isMesh || m.isPoints || m.isLine || m.isSprite)) return;
+    const mats = (Array.isArray(m.material) ? m.material : [m.material]).filter(Boolean);
+    if (!mats.length) return;
+    const g = m.geometry as THREE.BufferGeometry | undefined;
+    // 沒有頂點的（還沒建立好的幾何、只是當容器的網格）平常不會畫，不用編譯
+    if (!m.isSprite && (!g?.attributes.position?.count || g.drawRange.count === 0)) return;
+    if (hiddenParent(o)) return;
+    const key = [
+      o.type,
+      mats.map((x) => x.uuid).join('+'),
+      g ? Object.keys(g.attributes).sort().join(',') : '',
+      g?.index ? 'i' : '',
+      g ? Object.keys(g.morphAttributes).length : 0,
+      m.isInstancedMesh ? `inst${(m as unknown as THREE.InstancedMesh).instanceColor ? 'c' : ''}` : '',
+      m.isSkinnedMesh ? 'skin' : '',
+      m.isBatchedMesh ? 'batch' : '',
+      m.castShadow ? 'cs' : '',
+      m.receiveShadow ? 'rs' : '',
+    ].join('|');
+    if (!reps.has(key)) reps.set(key, o);
+  });
+  return [...reps.values()];
 }

@@ -174,10 +174,10 @@ console.log(resolveParams([spec], { height: 80 }));
 ```
 
 ## ParamKind
-參數的種類：number、int、range、bool、choice、color、text、prefab、points。
+參數的種類：number、int、range、bool、choice、color、text、prefab、points、terrain（地形檔案）。
 
 ```ts
-const kinds: ParamKind[] = ['number', 'int', 'range', 'bool', 'choice', 'color', 'text', 'prefab', 'points'];
+const kinds: ParamKind[] = ['number', 'int', 'range', 'bool', 'choice', 'color', 'text', 'prefab', 'points', 'terrain'];
 console.log(kinds.join('、'));
 ```
 
@@ -687,4 +687,145 @@ console.log(new RoadGraph(data).route(0, 0, 50, 50));
 ```ts
 const block: P2[] = [[0, 0], [40, 0], [40, 30], [0, 30]];
 console.log(insetPolygon(block, 3), insetPolygon(block, [3, 0, 3, 0]), insetPolygon(block, 20));
+```
+
+## terrainParam
+生成設定指定的地形檔案（第一個 `terrain` 參數的值；沒有時 null）。呼叫的人要先載入這個地形，用 `ground` 傳給生成器。
+
+```ts
+const specs = generatorOf('track')!.params;
+console.log(terrainParam(specs, resolveParams(specs, { terrain: 'terrain/hills.terrain.json' })));
+console.log(terrainParam(specs, resolveParams(specs, {})));
+```
+
+## ProcgenGround
+地面的高度（地形座標：地形的中心是 0）。遊戲、編輯器通常用 `groundFromHeights(地形.heights, 路徑)` 做出來；這裡用一個函式當作起伏的地形。
+
+```ts
+const ground: ProcgenGround = { height: (x, z) => 10 + 6 * Math.sin(x / 40) + 4 * Math.cos(z / 30), size: [600, 600], src: 'terrain/hills.terrain.json' };
+const g = generateLayout({ generator: 'track', seed: 1, params: { terrain: 'terrain/hills.terrain.json', elevation: 'follow' }, ground });
+console.log(g.generator.stats?.(g.layout));
+```
+
+## groundFromHeights
+從高度圖（地形的 `Heightmap`，有 `sample`、`sizeX`、`sizeZ`）做出 `ProcgenGround`。
+
+```ts
+// 和 Heightmap 一樣形狀的物件（遊戲裡是 (await loadTerrain('terrain/hills.terrain.json')).heights）
+const heights = { sizeX: 400, sizeZ: 400, sample: (x: number, z: number) => 5 + x * 0.02 };
+const ground = groundFromHeights(heights, 'terrain/hills.terrain.json');
+console.log(ground.size, ground.src, ground.height(100, 0));
+```
+
+## ProcgenContext
+生成時的環境：呼叫的人準備好的資料（目前是地面的高度）。自訂的生成器在 `layout`、`build` 的最後一個參數拿到它。
+
+```ts
+const context: ProcgenContext = { ground: { height: () => 3, size: [100, 100] } };
+console.log('有地形', !!context.ground, '高度', context.ground?.height(0, 0));
+```
+
+## contextOf
+從 `generateLayout` 的輸入做出 `ProcgenContext`（有 `ground` 才放進去）。
+
+```ts
+console.log(contextOf({}), contextOf({ ground: { height: () => 0, size: [10, 10] } }).ground?.size);
+```
+
+## GroundEdit
+生成器要求的整平：沿著一條線（賽道的中心線）把地面壓到目標高度 `py`，`flat` 公尺內完全壓平，再往外 `falloff` 公尺漸變回原本的地面；`offset` 是地形實體的位置。
+
+```ts
+const edit: GroundEdit = {
+  src: 'terrain/hills.terrain.json', offset: [0, -12, 0],
+  px: [-50, 50], pz: [0, 0], py: [0, 0], closed: false,
+  flat: 12, falloff: 30, clear: 14,
+};
+console.log('離線 20 公尺的權重', groundWeight(20, edit.flat, edit.falloff).toFixed(2));
+```
+
+## GroundGrid
+高度圖的形狀（地形的 `Heightmap`）：第 c 行在 x = -sizeX/2 + c × sizeX/(cols-1)。
+
+```ts
+const grid: GroundGrid = { cols: 3, rows: 3, sizeX: 20, sizeZ: 20, data: new Float32Array(9).fill(5) };
+console.log(grid.data.length, '個格點，間距', grid.sizeX / (grid.cols - 1), '公尺');
+```
+
+## GroundHeights
+查得到高度的高度圖（地形的 `Heightmap`）：`groundFromHeights` 的輸入。
+
+```ts
+const heights: GroundHeights = { sizeX: 100, sizeZ: 100, sample: (x, z) => Math.hypot(x, z) * 0.1 };
+console.log(groundFromHeights(heights).height(30, 40));
+```
+
+## GroundChannels
+通道圖的形狀（地形的 `ChannelMap`，例如植被密度）：每個像素 RGBA 四個 0～255 的值。
+
+```ts
+const map: GroundChannels = { width: 2, height: 2, sizeX: 10, sizeZ: 10, data: new Uint8Array(16).fill(255) };
+console.log(map.data.length / 4, '個像素');
+```
+
+## groundWeight
+整平的權重：離線 d 公尺的地方壓平多少（1 完全壓平，0 原本的地面），漸變用 smoothstep。
+
+```ts
+for (const d of [0, 10, 15, 20, 25, 30]) console.log(d, '公尺', groundWeight(d, 10, 20).toFixed(2));
+```
+
+## groundField
+每個格點離線最近的距離與那裡的目標高度（只算線附近的格點，很快）。`applyGroundEdit`、`clearGroundEdit` 用它。
+
+```ts
+const edit: GroundEdit = { src: '', offset: [0, 0, 0], px: [-10, 10], pz: [0, 0], py: [2, 4], closed: false, flat: 2, falloff: 4, clear: 3 };
+const { dist, y } = groundField(5, 5, 20, 20, edit, 8);
+console.log('中間那一列的距離', Array.from(dist.slice(10, 15)), '目標高度', Array.from(y.slice(10, 15)));
+```
+
+## applyGroundEdit
+套用整平：直接改高度圖（地形自己的高度）。執行時生成的賽道配合地形時，用它讓地形讓路。
+
+```ts
+const grid = { cols: 41, rows: 41, sizeX: 40, sizeZ: 40, data: new Float32Array(41 * 41).fill(8) };
+const edit: GroundEdit = { src: '', offset: [0, 0, 0], px: [-15, 15], pz: [0, 0], py: [1, 1], closed: false, flat: 3, falloff: 6, clear: 4 };
+console.log('改了', applyGroundEdit(grid, edit), '個格點');
+const at = (x: number, z: number) => grid.data[(z + 20) * 41 + (x + 20)].toFixed(2);
+console.log('線上', at(0, 0), '漸變中間', at(0, 6), '遠處', at(0, 15));
+```
+
+## clearGroundEdit
+清掉線附近的植被：植被密度圖在 `clear` 公尺內的像素四個通道都變成 0。
+
+```ts
+const map = { width: 21, height: 21, sizeX: 40, sizeZ: 40, data: new Uint8Array(21 * 21 * 4).fill(200) };
+const edit: GroundEdit = { src: '', offset: [0, 0, 0], px: [-15, 15], pz: [0, 0], py: [0, 0], closed: false, flat: 3, falloff: 6, clear: 4 };
+console.log('清掉', clearGroundEdit(map, edit), '個像素');
+```
+
+## groundEditDistance
+某一點（生成器的座標）離整平的線多遠：一棵一棵擺的植被、道具要不要拿掉。
+
+```ts
+const edit: GroundEdit = { src: '', offset: [0, 0, 0], px: [0, 100], pz: [0, 0], py: [0, 0], closed: false, flat: 12, falloff: 30, clear: 14 };
+console.log(groundEditDistance(edit, 50, 8), groundEditDistance(edit, 120, 0));
+```
+
+## ProcgenBakeOptions
+`bakeProcgen` 的設定：生成設定有 `terrain` 參數時，給載入好的地面高度。
+
+```ts
+const ground: ProcgenGround = { height: (x) => 4 + x * 0.01, size: [800, 800], src: 'terrain/hills.terrain.json' };
+const options: ProcgenBakeOptions = { ground };
+const file = parseProcgenFile({ format: 'hero-procgen', version: 1, generator: 'track', seed: 1, params: { terrain: 'terrain/hills.terrain.json' } });
+const result = bakeProcgen(file, 'hills', options);
+console.log('讓路後的地形寫到', result.groundOut, '地形的位置', result.ground?.offset);
+```
+
+## PROCGEN_TERRAIN_NAME
+讓路後的地形寫在網格資料夾的這個檔名（`procgen/<名稱>/terrain.terrain.json`，旁邊是它的圖）。
+
+```ts
+console.log(`procgen/hills/${PROCGEN_TERRAIN_NAME}`);
 ```

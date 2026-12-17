@@ -22,7 +22,14 @@ export {
 } from './RenderPlugin';
 export { OrbitControl, OrbitController } from './OrbitControls';
 export type { OrbitControlData } from './OrbitControls';
-export type { RenderOptions, RaycastHit, DrawHandler, EngineRenderer, OverlayCompositor } from './RenderPlugin';
+export type {
+  RenderOptions,
+  RaycastHit,
+  DrawHandler,
+  EngineRenderer,
+  OverlayCompositor,
+  PrecompileOptions,
+} from './RenderPlugin';
 export { Binding, IGNORE_TRANSFORM } from './Binding';
 export { RenderResources, registerMaterialType } from './descriptors';
 export {

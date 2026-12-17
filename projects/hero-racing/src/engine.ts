@@ -20,6 +20,8 @@ import { AIPlugin } from '@engine/ai';
 import { UIPlugin } from '@engine/ui2d';
 import { InputPlugin } from '@engine/input';
 import { PostProcessingPlugin } from '@engine/postfx';
+import { TerrainPlugin } from '@engine/terrain';
+import { step as loadingStep } from './loading';
 // 預設關閉的外掛：取消註解時連同下面安裝的那一行
 // import { ShaderPlugin } from '@engine/shaders';
 // import { Text3DPlugin } from '@engine/text3d';
@@ -70,6 +72,8 @@ export const postfx = use(
 export const assetPlugin = use(new AssetPlugin());
 /** 資源管理：assets.load('models/tree.glb')、assets.get(…) */
 export const assets = assetPlugin.assets;
+/** 地形（Terrain 元件）：丘陵賽道烘焙出來的讓路後的地形 */
+export const terrainPlugin = use(new TerrainPlugin());
 /** 3D 文字（Text3D 元件） */
 // export const text3dPlugin = use(new Text3DPlugin());
 /** 動畫：補間、模型動畫、狀態機 */
@@ -96,7 +100,7 @@ export const ai = use(new AIPlugin());
 /** 3D 空間裡的網頁（WebPanel3D 元件：iframe 或 HTML；網頁層在畫布下面，畫布挖洞露出網頁） */
 // export const web3d = use(new Web3DPlugin());
 /** 2D 介面（public/ui 的介面檔） */
-export const uiPlugin = use(await UIPlugin.create({ scene: 'ui/scene.xml' }));
+export const uiPlugin = use(await loadingStep('engine', UIPlugin.create({ scene: 'ui/scene.xml' })));
 /** 介面：ui.setHandlers({ … })、ui.get<UILabel>('id')、ui.toast(…) */
 export const ui = uiPlugin.ui;
 /** 鍵盤、滑鼠、手把、觸控（放在最後：指標座標以畫布為準，點到介面的不會傳給遊戲） */

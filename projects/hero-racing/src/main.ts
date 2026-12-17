@@ -5,38 +5,53 @@
  * - 車子（car.ts）：街機風操控、甩尾、草地減速、軟牆（擦牆會順著滑過去）、塵土／輪胎煙／火花
  * - AI（ai.ts）：沿著賽道往前看、依彎道急緩調整速度
  * - 音效（sound.ts）：引擎（換檔）、輪胎尖叫、草地、風切、擦牆、撞牆、倒數、圈數、完賽、按鈕
- * - 這裡：比賽流程（按 GO → 倒數 → 3 圈 → 名次、圈速、完賽）、追車攝影機、HUD、重生
+ * - 載入畫面（loading.ts、index.html 的 #loading）：賽道、天空、音效、地形與植被、貼圖、著色器都好了才淡出、出現 GO
+ * - 這裡：比賽流程（按 GO → 倒數 → 3 圈；單程的賽道是起點到終點 → 名次、圈速、完賽）、追車攝影機、HUD、重生
  *
  * 操作：W／↑ 油門、S／↓ 煞車（停下後倒車）、A D／← → 轉向、空白鍵 手煞車（甩尾）、R 重生、C 切換視角、V 電影感、M 靜音、
  *       Enter 開始／再跑一次、T 換賽道（開始畫面）
  */
 import type { Entity } from '@engine/ecs';
 import { Vector3 } from '@engine/math';
-import { create, spawn } from '@engine/render';
 import { Transform, create as sceneCreate, load, math, previewScene, spawnSceneFile } from '@engine/scene';
 import type { UILabel } from '@engine/ui2d';
 import { AI_PROFILES, AIDriver, CATCH_UP, CATCH_UP_GAP } from './ai';
 import { CAR_RADIUS, Car, type CarControls, DEFAULT_SPEC } from './car';
-import { engine, input, scenes, ui, world } from './engine';
+import { engine, input, render, scenes, terrainPlugin, ui, world } from './engine';
+import * as loading from './loading';
 import { cinematicOn, setCinematic } from './cinematic';
-import { mountainMesh } from './scenery';
 import { AIEngineAudio, PlayerAudio, playMusic, preloadSounds, sfx, toggleMute } from './sound';
 import { TRACKS, loadRaceTrack, trackFromUrl } from './track';
 
-/** 圈數 */
-const LAPS = 3;
 /** 倒數秒數 */
 const COUNTDOWN = 3;
 
 /** 這次跑的賽道（?track=名稱） */
 const trackName = trackFromUrl();
-const { track, scene: trackScene } = await loadRaceTrack(trackName);
+loading.setTrack(`賽道：${TRACKS.find(([n]) => n === trackName)![1]}`);
+// 賽道、場景（含天空的全景圖）、音效同時下載（Promise.all）；音效不影響建立場景，最後才等
+const soundsReady = loading.step('sounds', preloadSounds());
+const [{ track, scene: trackScene }, mainScene] = await Promise.all([
+  loading.step('track', loadRaceTrack(trackName)),
+  loading.step('scene', load.sceneFile('scenes/main.xml')),
+]);
+/** 單程的賽道（起點到終點，不繞圈） */
+const OPEN = !track.closed;
+/** 圈數（單程的賽道是 1 趟） */
+const LAPS = OPEN ? 1 : 3;
+/** 一圈（單程：起跑線到終點線）的距離 */
+const LAP_LENGTH = OPEN ? track.finish - track.start : track.length;
+loading.setTrack(
+  `賽道：${TRACKS.find(([n]) => n === trackName)![1]}（${OPEN ? `單程 ${(LAP_LENGTH / 1000).toFixed(1)} 公里` : `一圈 ${(LAP_LENGTH / 1000).toFixed(2)} 公里・${LAPS} 圈`}）`,
+);
+/** 所有東西都載入、產生好了（載入畫面關掉）：之前不能按 GO */
+let loaded = false;
 
 interface Racer {
   name: string;
   car: Car;
   ai: AIDriver | null;
-  /** 跑了多遠（公尺，起跑線是 0；起跑格在線後面所以一開始是負的） */
+  /** 跑了多遠（公尺，起跑線是 0；起跑格在線後面所以一開始是負的；單程的賽道到 LAP_LENGTH 是終點） */
   progress: number;
   lastS: number;
   /** 每一圈的時間（秒） */
@@ -69,23 +84,8 @@ let lastBeep = 0;
 // ───────── 場景：賽道與車子 ─────────
 
 function buildTrack(): void {
-  // 程序生成工具烘焙的賽道：地面、路面、路肩、草地、護欄、起跑線、門架、樹（public/prefabs/procgen/<名稱>.xml）
+  // 程序生成工具烘焙的賽道：地形（含植被、四周的山丘）、路面、路肩、草地、護欄、起跑線、門架（public/prefabs/procgen/<名稱>.xml）
   spawnSceneFile(world, trackScene);
-  // 遠山（不投射陰影，霧會把它淡化）：圍著賽道的中心
-  let x0 = Infinity;
-  let z0 = Infinity;
-  let x1 = -Infinity;
-  let z1 = -Infinity;
-  for (let i = 0; i < track.count; i++) {
-    x0 = Math.min(x0, track.px[i]);
-    x1 = Math.max(x1, track.px[i]);
-    z0 = Math.min(z0, track.pz[i]);
-    z1 = Math.max(z1, track.pz[i]);
-  }
-  spawn.mesh(world, {
-    geometry: create.geometry(mountainMesh((x0 + x1) / 2, (z0 + z1) / 2)),
-    material: { standard: { color: '#ffffff', roughness: 1, metalness: 0, vertexColors: true } },
-  });
 }
 
 /** 換下一條賽道（重新載入頁面，網址加上 ?track=名稱） */
@@ -140,12 +140,13 @@ function resetRace(countdown = false): void {
   ];
   racers.forEach((r, i) => {
     const [back, lateral] = grid[i];
-    r.car.place(track.length + back, lateral);
+    r.car.place((OPEN ? track.start : track.length) + back, lateral);
     r.progress = back;
     r.lastS = r.car.at.s;
     r.laps = [];
     r.lapStart = 0;
     r.finish = null;
+    r.car.nitro = 0.5;
     r.checkProgress = r.progress;
     r.checkTime = 0;
   });
@@ -161,8 +162,8 @@ function updateOverlays(): void {
   const results = ui.get('results');
   if (start && start.visible !== (state === 'ready')) start.visible = state === 'ready';
   if (results && results.visible !== (state === 'finished')) results.visible = state === 'finished';
-  // 載入完成（賽道、車子都建好了）：「載入中…」換成 GO
-  const ready = racers.length > 0;
+  // 載入完成（載入畫面的每個步驟都好了）：「載入中…」換成 GO
+  const ready = loaded && racers.length > 0;
   for (const [id, show] of [
     ['loading', !ready],
     ['goBtn', ready],
@@ -172,6 +173,9 @@ function updateOverlays(): void {
     if (el && el.visible !== show) el.visible = show;
   }
   // 開始畫面顯示這次的賽道（介面檔重新載入時也補上）
+  const intro = ui.get<UILabel>('intro');
+  const introText = `${OPEN ? `單程 ${(LAP_LENGTH / 1000).toFixed(1)} 公里` : `${LAPS} 圈`}・4 輛車　你從第 3 格起跑\n追過前面兩輛車，${OPEN ? '第一個衝過終點' : '搶下第一名'}！`;
+  if (intro && intro.text !== introText) intro.setText(introText);
   const trackBtn = ui.get<UILabel>('trackBtn');
   const label = `賽道：${TRACKS.find(([n]) => n === trackName)![1]}（T 換）`;
   if (trackBtn && trackBtn.text !== label) trackBtn.setText(label);
@@ -179,7 +183,7 @@ function updateOverlays(): void {
 
 /** 按 GO：開始倒數，開始播放引擎聲 */
 function startRace(): void {
-  if (state !== 'ready' || !racers.length) return;
+  if (state !== 'ready' || !racers.length || !loaded) return;
   sfx('click');
   state = 'countdown';
   clock = -COUNTDOWN;
@@ -207,7 +211,7 @@ function playerControls(): CarControls {
   const key = (...ids: string[]) => ids.some((id) => input.isDown(id));
   const throttle = (key('KeyW', 'ArrowUp') ? 1 : 0) - (key('KeyS', 'ArrowDown') ? 1 : 0);
   const steer = (key('KeyD', 'ArrowRight') ? 1 : 0) - (key('KeyA', 'ArrowLeft') ? 1 : 0);
-  return { throttle, steer, handbrake: key('Space') };
+  return { throttle, steer, handbrake: key('Space'), nitro: key('ShiftLeft', 'ShiftRight', 'KeyN') };
 }
 
 /** 放回賽道中央（目前的位置往前一點），車頭朝行進方向 */
@@ -221,12 +225,16 @@ function respawn(r: Racer): void {
 
 function step(dt: number): void {
   const racing = state === 'racing' || state === 'finished';
+  const wasBoosting = racers[0]?.car.boosting;
   for (const r of racers) {
-    // 倒數時不能動；AI 完賽後繼續開，玩家完賽後放開油門慢慢停下
+    // 倒數時不能動；AI 完賽後繼續開，玩家完賽後放開油門慢慢停下；單程的賽道過了終點都煞車停下（前面是護欄）
     let controls = NO_INPUT;
     if (racing) controls = r.ai ? r.ai.drive(dt) : r.finish === null ? playerControls() : NO_INPUT;
+    if (OPEN && r.finish !== null)
+      controls = { throttle: r.car.speed > 0.5 ? -1 : 0, steer: r.ai ? controls.steer : 0, handbrake: false };
     r.car.update(controls, dt);
   }
+  if (racers[0] && !wasBoosting && racers[0].car.boosting) sfx('whoosh', 0.8, 0.8);
   collideCars();
 }
 
@@ -264,13 +272,13 @@ function updateRace(dt: number): void {
   for (const r of racers) {
     const s = r.car.at.s;
     let delta = s - r.lastS;
-    if (delta > track.length / 2) delta -= track.length;
-    if (delta < -track.length / 2) delta += track.length;
+    if (!OPEN && delta > track.length / 2) delta -= track.length;
+    if (!OPEN && delta < -track.length / 2) delta += track.length;
     r.lastS = s;
     if (state === 'ready' || state === 'countdown' || r.finish !== null) continue;
-    const lapBefore = Math.floor(r.progress / track.length);
+    const lapBefore = Math.floor(r.progress / LAP_LENGTH);
     r.progress += delta;
-    const lapNow = Math.floor(r.progress / track.length);
+    const lapNow = Math.floor(r.progress / LAP_LENGTH);
     if (lapNow > lapBefore && lapNow >= 1 && lapNow > r.laps.length) {
       r.laps.push(clock - r.lapStart);
       r.lapStart = clock;
@@ -319,7 +327,9 @@ function finishRace(): void {
   const best = Math.min(...player.laps);
   ui.require<UILabel>('resultTitle').setText(place === 1 ? '🏆 第 1 名！' : `第 ${place} 名`);
   ui.require<UILabel>('resultText').setText(
-    `總時間 ${fmt(player.finish ?? 0)}\n最佳單圈 ${fmt(best)}\n\n${player.laps.map((t, i) => `第 ${i + 1} 圈  ${fmt(t)}`).join('\n')}`,
+    OPEN
+      ? `總時間 ${fmt(player.finish ?? 0)}\n單程 ${LAP_LENGTH.toFixed(0)} 公尺`
+      : `總時間 ${fmt(player.finish ?? 0)}\n最佳單圈 ${fmt(best)}\n\n${player.laps.map((t, i) => `第 ${i + 1} 圈  ${fmt(t)}`).join('\n')}`,
   );
 }
 
@@ -330,16 +340,25 @@ const camLook = new Vector3();
 const _want = new Vector3();
 const _look = new Vector3();
 
+/** 氮氣時攝影機往後拉的程度（0 ~ 1，平滑過） */
+let boostPull = 0;
+
 function cameraTarget(): void {
   const car = racers[0].car;
   const fx = -Math.sin(car.heading);
   const fz = -Math.cos(car.heading);
+  // 高度：車子後面、前面的路面高度（坡道上攝影機跟著上下，不會鑽進地面）
+  const behind = (d: number) => track.heightAt(car.at.s - d);
+  const ahead = (d: number) => track.heightAt(car.at.s + d);
   if (viewMode === 'chase') {
-    _want.set(car.x - fx * 8.5, 3.6, car.z - fz * 8.5);
-    _look.set(car.x + fx * 6, 1, car.z + fz * 6);
+    // 氮氣：攝影機往後拉一點（速度感）
+    boostPull += ((car.boosting ? 1 : 0) - boostPull) * 0.05;
+    const back = 8.5 + boostPull * 2.5;
+    _want.set(car.x - fx * back, Math.max(car.y, behind(back)) + 3.6 - boostPull * 0.6, car.z - fz * back);
+    _look.set(car.x + fx * 6, ahead(6) + 1, car.z + fz * 6);
   } else {
-    _want.set(car.x - fx * 18, 16, car.z - fz * 18);
-    _look.set(car.x + fx * 8, 0, car.z + fz * 8);
+    _want.set(car.x - fx * 18, Math.max(car.y, behind(18)) + 16, car.z - fz * 18);
+    _look.set(car.x + fx * 8, ahead(8), car.z + fz * 8);
   }
 }
 
@@ -355,8 +374,8 @@ function snapCamera(): void {
 function orbitTarget(time: number): void {
   const car = racers[0].car;
   const a = time * 0.25 + Math.PI * 0.75;
-  _want.set(car.x + Math.sin(a) * 8.5, 2.6, car.z + Math.cos(a) * 8.5);
-  _look.set(car.x, 0.8, car.z);
+  _want.set(car.x + Math.sin(a) * 8.5, car.y + 2.6, car.z + Math.cos(a) * 8.5);
+  _look.set(car.x, car.y + 0.8, car.z);
 }
 
 function updateCamera(dt: number, time: number): void {
@@ -399,13 +418,30 @@ function updateHud(dt: number): void {
   hudTimer = 0;
   const player = racers[0];
   const lap = Math.min(LAPS, Math.max(1, player.laps.length + 1));
-  ui.require<UILabel>('lap').setText(`第 ${lap} / ${LAPS} 圈`);
+  const left = Math.max(0, Math.round(LAP_LENGTH - Math.max(0, player.progress)));
+  ui.require<UILabel>('lap').setText(OPEN ? `終點 ${left} 公尺` : `第 ${lap} / ${LAPS} 圈`);
   ui.require<UILabel>('pos').setText(`名次 ${standings().indexOf(player) + 1} / ${racers.length}`);
   const time = player.finish ?? Math.max(0, clock);
   ui.require<UILabel>('time').setText(fmt(time));
-  ui.require<UILabel>('best').setText(player.laps.length ? `最佳 ${fmt(Math.min(...player.laps))}` : '最佳 --:--.--');
+  ui.require<UILabel>('best').setText(
+    OPEN
+      ? `單程 ${(LAP_LENGTH / 1000).toFixed(1)} 公里`
+      : player.laps.length
+        ? `最佳 ${fmt(Math.min(...player.laps))}`
+        : '最佳 --:--.--',
+  );
   ui.require<UILabel>('speed').setText(String(Math.round(Math.abs(player.car.speed) * 3.6)));
-  ui.require<UILabel>('surface').setText(player.car.onGrass ? '草地：減速' : '');
+  ui.require<UILabel>('surface').setText(
+    player.car.onGrass
+      ? '草地：減速'
+      : player.car.drifting
+        ? '甩尾！累積氮氣'
+        : player.car.boosting
+          ? '氮氣加速！'
+          : '',
+  );
+  const bars = Math.round(player.car.nitro * 10);
+  ui.get<UILabel>('nitro')?.setText(`氮氣 ${'▮'.repeat(bars)}${'▯'.repeat(10 - bars)}`);
 }
 
 // ───────── 主迴圈 ─────────
@@ -468,7 +504,7 @@ function restart(): void {
 ui.setHandlers({ go: () => startRace(), restart, track: nextTrack });
 
 scenes.register(
-  sceneCreate.sceneFromFile('main', await load.sceneFile('scenes/main.xml'), {
+  sceneCreate.sceneFromFile('main', mainScene, {
     setup(_w, spawned) {
       camera = spawned.entities.get('camera');
       buildTrack();
@@ -484,8 +520,32 @@ scenes.register(
     },
   }),
 );
-// 音效先下載（按 GO 後馬上能播）；天空的 HDR 全景圖由場景檔的 environment 載入（載入場景前先下載）
-await preloadSounds();
+// 天空的 HDR 全景圖由場景檔的 environment 載入（load.sceneFile 時先下載）
 scenes.load(previewScene() ?? 'main');
 
+// 引擎開始跑（地形在每一幀的系統裡載入、產生植被），畫面還被載入畫面蓋著
 engine.start();
+await loading.step(
+  'build',
+  loading.until(() => racers.length > 0),
+);
+// 地形：下載高度圖、貼圖，植被在 Worker 裡算好
+await loading.step('terrain', terrainPlugin.controller.whenIdle());
+// 路面、草地的貼圖
+await loading.step('textures', () =>
+  loading.texturesLoaded(render.scene, (n, all) =>
+    loading.progress('textures', all ? n / all : 1, `載入貼圖（${n} / ${all}）…`),
+  ),
+);
+// 先編譯所有材質（進遊戲後第一次看到某個東西時不會卡一下），再實際畫幾幀
+await loading.step('shaders', () =>
+  render.precompile({
+    onProgress: (done, total) =>
+      loading.progress('shaders', total ? done / total : 1, `編譯著色器（${done} / ${total}）…`),
+  }),
+);
+// 音效（一開始就在下載，按 GO 後馬上能播）
+await soundsReady;
+await loading.step('warmup', loading.frames(6));
+loaded = true;
+void loading.finish();

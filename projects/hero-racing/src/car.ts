@@ -2,8 +2,11 @@
  * 車子：街機風的操控（不用物理引擎），外觀用方塊、圓柱拼出來。
  *
  * 操控：油門／煞車（倒車）、轉向（速度越快轉得越少）、側向抓地力（放開時甩尾：手煞車）。
+ * 甩尾：高速時拉手煞車再轉向 → 車尾滑出去、轉得更急，速度只掉一點；甩尾時累積氮氣。
+ * 氮氣：按住時用掉氮氣量，極速、加速度變大，排氣管噴火（AI 不用）。
  * 地面：用賽道的 project 算離中心線多遠 → 路面、路肩、草地（減速、抓地力變差、揚起塵土）。
  * 撞牆（軟牆）：推回賽道、去掉撞向牆的速度、保留沿著牆的速度，車頭稍微轉向牆的方向，噴火花。
+ * 坡道（丘陵賽道）：車子的高度是路面的高度（賽道的 project 回傳 y），車頭跟著坡度抬起、壓低，上坡慢、下坡快。
  */
 import type { Entity, World } from '@engine/ecs';
 import { Euler, Vector3 } from '@engine/math';
@@ -35,13 +38,36 @@ export interface CarControls {
   throttle: number;
   /** -1 ~ 1：負的左轉、正的右轉 */
   steer: number;
-  /** 手煞車（甩尾） */
+  /** 手煞車（甩尾：高速時配合轉向） */
   handbrake: boolean;
+  /** 氮氣加速（按住；氮氣量用完就沒有） */
+  nitro?: boolean;
 }
+
+/** 氮氣：極速是平常的幾倍 */
+export const NITRO_SPEED = 1.3;
+/** 氮氣：加速度是平常的幾倍 */
+const NITRO_ACCEL = 2.2;
+/** 氮氣：每秒用掉多少（滿的可以用約 3 秒） */
+const NITRO_USE = 0.33;
+/** 氮氣：甩尾時每秒累積多少（側滑越大越多） */
+const DRIFT_GAIN = 0.3;
+/** 氮氣：不甩尾時每秒自己恢復多少 */
+const NITRO_REGEN = 0.015;
+/** 甩尾的最低速度（公尺／秒） */
+const DRIFT_SPEED = 12;
+/** 甩尾：速度方向每秒轉向車頭多少（越大越快抓回來） */
+const DRIFT_GRIP = 2.4;
+/** 甩尾：車頭和速度方向最多差幾度（弧度；超過就不再側滑更多，不會打轉） */
+const DRIFT_MAX_SLIP = 0.6;
+/** 甩尾：每秒損失多少比例的速度 */
+const DRIFT_LOSS = 0.1;
 
 /** 車子的碰撞半徑（車寬 1.8、車長 4 的近似圓） */
 export const CAR_RADIUS = 1.2;
 const REVERSE_MAX = 9;
+/** 重力加速度（坡道上沿著車頭方向的分量讓車子上坡變慢、下坡變快） */
+const GRAVITY = 9.8;
 const UP = new Vector3(0, 1, 0);
 const _euler = new Euler();
 
@@ -49,6 +75,10 @@ export class Car {
   /** 位置（XZ）、速度、車頭方向（弧度，0 是 -Z 方向） */
   x = 0;
   z = 0;
+  /** 高度（路面的高度；平的賽道一直是 0） */
+  y = 0;
+  /** 車頭往上抬的角度（弧度；上坡是正的，外觀用、平滑過） */
+  pitch = 0;
   vx = 0;
   vz = 0;
   heading = 0;
@@ -69,6 +99,12 @@ export class Car {
   braking = false;
   /** 這一幀的油門（-1 ~ 1；引擎聲的負載） */
   throttle = 0;
+  /** 氮氣量（0 ~ 1） */
+  nitro = 0.5;
+  /** 正在用氮氣加速 */
+  boosting = false;
+  /** 正在甩尾（高速拉手煞車＋轉向） */
+  drifting = false;
 
   readonly root: Entity;
   private readonly body: Entity;
@@ -76,6 +112,7 @@ export class Car {
   private readonly dust: Entity;
   private readonly smoke: Entity;
   private readonly sparks: Entity;
+  private readonly flame: Entity;
   private readonly hierarchy: Hierarchy;
 
   constructor(
@@ -218,6 +255,22 @@ export class Car {
       colorEnd: '#ff7a1a',
       intensity: 4,
     });
+    // 氮氣：排氣管往後噴的藍白色火焰
+    this.flame = this.emitter([0, 0.32, 2.45], {
+      rate: 0,
+      lifetime: [0.08, 0.18],
+      speed: [6, 10],
+      direction: { x: 0, y: 0, z: 1 },
+      spread: 0.12,
+      shape: 'box',
+      halfExtents: { x: 0.42, y: 0.02, z: 0.02 },
+      size: [0.22, 0.32],
+      sizeEnd: 0.05,
+      stretch: 0.04,
+      color: '#c8e8ff',
+      colorEnd: '#3a6cff',
+      intensity: 6,
+    });
   }
 
   /** 新的子實體（只有 Transform） */
@@ -253,7 +306,16 @@ export class Car {
     this.vx = this.vz = 0;
     this.heading = Math.atan2(-p.tx, -p.tz);
     this.track.project(this.x, this.z, -1, this.at);
+    this.y = this.at.y;
+    this.pitch = Math.atan(this.slope());
     this.sync();
+  }
+
+  /** 沿著車頭方向的坡度（上坡是正的）：賽道的坡度 × 車頭和行進方向的夾角 */
+  slope(): number {
+    const fx = -Math.sin(this.heading);
+    const fz = -Math.cos(this.heading);
+    return this.at.grade * (fx * this.at.tx + fz * this.at.tz);
   }
 
   /**
@@ -266,7 +328,10 @@ export class Car {
     // 1. 轉向：低速時轉不太動，高速時轉得少一點；倒車時方向相反
     const speed = this.speed;
     const steerFactor = Math.min(1, Math.abs(speed) / 6) * (1 - 0.35 * Math.min(1, Math.abs(speed) / spec.maxSpeed));
-    this.heading -= c.steer * spec.steer * steerFactor * Math.sign(speed || 1) * dt;
+    // 甩尾：高速拉手煞車再轉向（不在草地上）：車頭多轉一點
+    this.drifting = c.handbrake && Math.abs(c.steer) > 0.2 && speed > DRIFT_SPEED && !grass;
+    const steerRate = spec.steer * (this.drifting ? 1.35 : 1);
+    this.heading -= c.steer * steerRate * steerFactor * Math.sign(speed || 1) * dt;
     // 2. 速度拆成「車頭方向」與「側向」
     const fx = -Math.sin(this.heading);
     const fz = -Math.cos(this.heading);
@@ -274,25 +339,46 @@ export class Car {
     const rz = fx;
     let vf = this.vx * fx + this.vz * fz;
     let vr = this.vx * rx + this.vz * rz;
-    // 3. 油門、煞車、倒車
-    const maxSpeed = spec.maxSpeed * (grass ? 0.55 : 1);
+    // 3. 油門、煞車、倒車；氮氣：按住、有氮氣、踩油門時，極速與加速度變大
+    this.boosting = !!c.nitro && this.nitro > 0 && c.throttle > 0;
+    if (this.boosting) this.nitro = Math.max(0, this.nitro - NITRO_USE * dt);
+    const boost = this.boosting ? NITRO_SPEED : 1;
+    const maxSpeed = spec.maxSpeed * (grass ? 0.55 : 1) * boost;
     if (c.throttle > 0) {
       // 越接近最高速度加速越慢（平方：中低速加速有力）
-      vf += spec.accel * c.throttle * Math.max(0, 1 - (vf / maxSpeed) ** 2) * dt;
+      const accel = spec.accel * (this.boosting ? NITRO_ACCEL : 1);
+      vf += accel * c.throttle * Math.max(0, 1 - (vf / maxSpeed) ** 2) * dt;
     } else if (c.throttle < 0) {
       if (vf > 0.5) vf = Math.max(0, vf - spec.brake * -c.throttle * dt);
       else vf = Math.max(-REVERSE_MAX, vf - spec.accel * 0.6 * -c.throttle * dt);
     }
+    // 坡道：重力沿著車頭方向的分量（上坡減速、下坡加速）
+    const slope = this.slope();
+    vf -= GRAVITY * (slope / Math.sqrt(1 + slope * slope)) * dt;
     // 空氣阻力與滾動阻力；草地阻力大；超過草地的最高速度時慢慢降下來
     const drag = grass ? 1.2 : 0.05;
     vf -= vf * drag * dt;
     if (c.throttle === 0) vf -= Math.sign(vf) * Math.min(Math.abs(vf), 2 * dt);
     if (vf > maxSpeed) vf = Math.max(maxSpeed, vf - 20 * dt);
-    // 4. 側向抓地力：手煞車、草地時變差（甩尾）
-    const grip = spec.grip * (c.handbrake ? 0.18 : 1) * (grass ? 0.5 : 1);
-    vr *= Math.exp(-grip * dt);
-    if (c.handbrake) vf -= vf * 0.6 * dt;
+    // 4. 側向抓地力：手煞車、草地時變差
+    if (this.drifting) {
+      // 甩尾：速度方向慢慢轉向車頭，速度大小大致保留；側滑角有上限（不會打轉）
+      const v = Math.hypot(vf, vr) * (1 - DRIFT_LOSS * dt);
+      vr *= Math.exp(-DRIFT_GRIP * dt);
+      const maxSide = Math.tan(DRIFT_MAX_SLIP) * Math.max(0, vf);
+      if (Math.abs(vr) > maxSide) vr = Math.sign(vr) * maxSide;
+      const m = Math.hypot(vf, vr) || 1;
+      vf *= v / m;
+      vr *= v / m;
+    } else {
+      const grip = spec.grip * (c.handbrake ? 0.18 : 1) * (grass ? 0.5 : 1);
+      vr *= Math.exp(-grip * dt);
+      if (c.handbrake) vf -= vf * 0.6 * dt;
+    }
     this.slide = Math.abs(vr);
+    // 氮氣：甩尾時累積（側滑越大越多），平常慢慢恢復
+    if (this.drifting) this.nitro = Math.min(1, this.nitro + DRIFT_GAIN * Math.min(1, this.slide / 4) * dt);
+    else if (!this.boosting) this.nitro = Math.min(1, this.nitro + NITRO_REGEN * dt);
     this.braking = (c.throttle < 0 && vf > 6) || (c.handbrake && Math.abs(vf) > 8);
     this.throttle = c.throttle;
     this.vx = fx * vf + rx * vr;
@@ -301,6 +387,9 @@ export class Car {
     this.x += this.vx * dt;
     this.z += this.vz * dt;
     this.collideWalls();
+    // 高度跟著路面；車頭的仰角平滑一點（坡度在樣本之間是一段一段的）
+    this.y = this.at.y;
+    this.pitch += (Math.atan(this.slope()) - this.pitch) * Math.min(1, dt * 12);
     this.onGrass = Math.abs(this.at.lateral) > this.track.road + this.track.curb;
     // 外觀用的轉向、車輪轉動
     this.steerVis += (c.steer - this.steerVis) * Math.min(1, dt * 10);
@@ -314,6 +403,7 @@ export class Car {
     const limit = this.track.wall - CAR_RADIUS;
     this.impact = 0;
     this.touchingWall = false;
+    this.collideEnds();
     if (Math.abs(at.lateral) <= limit) return;
     this.touchingWall = true;
     const side = Math.sign(at.lateral); // 1：撞右邊的牆
@@ -344,6 +434,31 @@ export class Car {
     if (Math.abs(diff) < Math.PI / 2) this.heading += diff * 0.15;
   }
 
+  /** 單程的賽道：頭尾橫著的護欄，車子不能開出去 */
+  private collideEnds(): void {
+    const track = this.track;
+    const at = this.at;
+    if (track.closed || (at.s > CAR_RADIUS + 1 && at.s < track.length - CAR_RADIUS - 1)) return;
+    // 沿著行進方向超出頭尾多少（投影到頭尾的樣本時，沿線距離停在 0 或 length）
+    const f = (this.x - at.x) * at.tx + (this.z - at.z) * at.tz;
+    const s = at.s + f;
+    const lo = CAR_RADIUS;
+    const hi = track.length - CAR_RADIUS;
+    if (s >= lo && s <= hi) return;
+    const dir = s < lo ? 1 : -1; // 推回的方向：1 往前、-1 往後
+    const over = s < lo ? lo - s : s - hi;
+    this.x += at.tx * dir * over;
+    this.z += at.tz * dir * over;
+    const into = -(this.vx * at.tx + this.vz * at.tz) * dir;
+    if (into > 0) {
+      this.vx += at.tx * dir * into * 1.25;
+      this.vz += at.tz * dir * into * 1.25;
+      this.impact = into;
+    }
+    this.touchingWall = true;
+    track.project(this.x, this.z, at.index, at);
+  }
+
   /** 塵土、輪胎煙、火花 */
   private effects(slide: number, handbrake: boolean): void {
     const speed = Math.abs(this.speed);
@@ -352,13 +467,16 @@ export class Car {
     const smoke = this.world.get(this.smoke, ParticleEmitter)!;
     smoke.rate = !this.onGrass && speed > 8 && (slide > 3 || (handbrake && speed > 12)) ? 35 : 0;
     if (this.impact > 1.5) play.burst(this.world.get(this.sparks, ParticleEmitter)!, Math.min(40, 8 + this.impact * 3));
+    this.world.get(this.flame, ParticleEmitter)!.rate = this.boosting ? 220 : 0;
   }
 
   /** 把位置、方向寫到實體上（每幀繪製前） */
   sync(): void {
     const t = this.world.get(this.root, Transform)!;
-    t.position.set(this.x, 0, this.z);
-    t.rotation.setFromAxisAngle(UP, this.heading);
+    t.position.set(this.x, this.y, this.z);
+    // 車頭方向（繞 Y 轉）再加上坡度（繞車子自己的 X 轉：正的是車頭往上）
+    if (this.pitch === 0) t.rotation.setFromAxisAngle(UP, this.heading);
+    else t.rotation.setFromEuler(_euler.set(this.pitch, this.heading, 0, 'YXZ'));
     // 車身側傾：轉彎時往外傾（只是外觀）
     const b = this.world.get(this.body, Transform)!;
     const lean = -this.steerVis * Math.min(1, Math.abs(this.speed) / 30) * 0.06;

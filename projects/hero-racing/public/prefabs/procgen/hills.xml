@@ -1,0 +1,109 @@
+<Scene format="hero-scene" version="1">
+  <!-- 由程序生成工具烘焙（public/procgen/hills.procgen.json），重新烘焙會覆蓋：要改請改生成設定，或在場景裡覆寫 -->
+  <Entity id="procgen" name="丘陵賽道（跟著地形起伏）">
+    <Transform/>
+    <Entity id="terrain" name="地形（讓路後）">
+      <Transform position="0 -25.062 0"/>
+      <Terrain src="procgen/hills/terrain.terrain.json"/>
+    </Entity>
+    <Entity id="shoulder" name="路邊草地">
+      <Transform/>
+      <MeshRenderer receiveShadow="true">
+        <geometry mesh="procgen/hills/shoulder.3ea5278a.mesh.bin"/>
+        <material>
+          <standard color="#8db06a" roughness="1" map="textures/grass.png" repeat="0.25 0.65"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="road" name="路面">
+      <Transform/>
+      <MeshRenderer receiveShadow="true">
+        <geometry mesh="procgen/hills/road.a57896fc.mesh.bin"/>
+        <material>
+          <standard color="#8d9096" roughness="0.9" map="textures/asphalt.png" repeat="2 1"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="dash" name="虛線">
+      <Transform/>
+      <MeshRenderer receiveShadow="true">
+        <geometry mesh="procgen/hills/dash.c02fd279.mesh.bin"/>
+        <material>
+          <standard color="#e8e8e8" roughness="0.7"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="curb" name="路肩">
+      <Transform/>
+      <MeshRenderer receiveShadow="true">
+        <geometry mesh="procgen/hills/curb.92546768.mesh.bin"/>
+        <material>
+          <standard roughness="0.65" vertexColors="true"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="start" name="起跑線">
+      <Transform/>
+      <MeshRenderer receiveShadow="true">
+        <geometry mesh="procgen/hills/start.0c583c5b.mesh.bin"/>
+        <material>
+          <standard roughness="0.7" vertexColors="true"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="walls" name="護欄">
+      <Transform/>
+      <MeshRenderer castShadow="true" receiveShadow="true">
+        <geometry mesh="procgen/hills/walls.aee3116a.mesh.bin"/>
+        <material>
+          <standard roughness="0.45" metalness="0.05" vertexColors="true"/>
+        </material>
+      </MeshRenderer>
+    </Entity>
+    <Entity id="gantry" name="起跑門架">
+      <Transform position="-3.61 -4.81 -98.09" rotation="0 -92.25 0"/>
+      <Entity id="gantry-left" name="左柱">
+        <Transform position="-11.5 3 0"/>
+        <MeshRenderer castShadow="true" receiveShadow="true">
+          <geometry box="0.5 6 0.5"/>
+          <material>
+            <standard color="#30343a" roughness="0.4" metalness="0.7"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="gantry-right" name="右柱">
+        <Transform position="11.5 3 0"/>
+        <MeshRenderer castShadow="true" receiveShadow="true">
+          <geometry box="0.5 6 0.5"/>
+          <material>
+            <standard color="#30343a" roughness="0.4" metalness="0.7"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+      <Entity id="gantry-beam" name="橫樑">
+        <Transform position="0 6 0"/>
+        <MeshRenderer castShadow="true">
+          <geometry box="23.5 1.2 0.6"/>
+          <material>
+            <standard color="#ff9f43" emissive="#ff9f43" emissiveIntensity="0.2" roughness="0.5"/>
+          </material>
+        </MeshRenderer>
+      </Entity>
+    </Entity>
+    <Entity id="grid" name="發車格">
+      <Transform/>
+      <Entity id="grid-1" name="發車位置 1">
+        <Transform position="-10.89 -4.77 -101.31" rotation="0 -94.13 0"/>
+      </Entity>
+      <Entity id="grid-2" name="發車位置 2">
+        <Transform position="-15.81 -4.52 -96.08" rotation="0 -94.8 0"/>
+      </Entity>
+      <Entity id="grid-3" name="發車位置 3">
+        <Transform position="-19.8 -4.2 -102.05" rotation="0 -95.13 0"/>
+      </Entity>
+      <Entity id="grid-4" name="發車位置 4">
+        <Transform position="-26.27 -3.82 -97.01" rotation="0 -95.03 0"/>
+      </Entity>
+    </Entity>
+  </Entity>
+</Scene>

@@ -25,9 +25,11 @@ export const render = use(new RenderPlugin({
 </ul>
 
 <p>預先編譯著色器：WebGPU 第一次畫到某個材質時要編譯著色器與繪製管線，畫面會卡一下（例如第一次放某個特效、第一次轉頭看到某個模型）。在載入畫面的最後（場景、模型都載入之後）呼叫 <code>await render.precompile()</code>，把場景裡所有材質先編譯好，進遊戲後就不會卡。</p>
+<p>同一種組合（材質、頂點屬性、實例化、陰影）的網格共用同一個繪製管線，所以每一種只編譯一個代表，而且全部同時編譯：植被、樹林這種成千上萬個網格的場景也很快（hero-racing 的山谷賽道從約 4 秒變成不到 0.2 秒），看不到的（還沒進入顯示距離的植被、攝影機後面的東西）也一起編譯好。<code>onProgress</code> 可以顯示進度；<code>everything: true</code> 是舊的方式（只編譯看得到的，每個網格都處理）。</p>
 <script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="載入畫面最後預先編譯">
 await scenes.load('scenes/level1.xml');
-await render.precompile(); // 場景裡所有材質先編譯好
+// 場景裡所有材質先編譯好（每一種組合一個），進度顯示在載入畫面上
+await render.precompile({ onProgress: (done, total) => loadingScreen.setProgress(done / total) });
 loadingScreen.hide();
 </script>
 

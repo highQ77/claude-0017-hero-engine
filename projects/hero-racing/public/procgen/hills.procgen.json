@@ -1,0 +1,29 @@
+{
+  "format": "hero-procgen",
+  "version": 1,
+  "name": "丘陵賽道（跟著地形起伏）",
+  "generator": "track",
+  "generatorVersion": 1,
+  "seed": 3,
+  "params": {
+    "count": 12,
+    "radius": 120,
+    "irregularity": 0.55,
+    "minTurnRadius": 22,
+    "trees": 0,
+    "gridSlots": 4,
+    "colliders": false,
+    "terrain": "terrain/hills.terrain.json",
+    "elevation": "follow",
+    "falloff": 40,
+    "smoothing": 70,
+    "maxGrade": 9
+  },
+  "style": {
+    "roadTexture": "textures/asphalt.png",
+    "grassTexture": "textures/grass.png",
+    "wallColor": "#e0e4ea",
+    "wallColor2": "#2f9e5a",
+    "gantryColor": "#ff9f43"
+  }
+}

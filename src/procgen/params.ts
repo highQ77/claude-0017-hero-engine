@@ -3,7 +3,17 @@
  */
 
 /** 參數的種類 */
-export type ParamKind = 'number' | 'int' | 'range' | 'bool' | 'choice' | 'color' | 'text' | 'prefab' | 'points';
+export type ParamKind =
+  | 'number'
+  | 'int'
+  | 'range'
+  | 'bool'
+  | 'choice'
+  | 'color'
+  | 'text'
+  | 'prefab'
+  | 'points'
+  | 'terrain';
 
 /** 一個參數 */
 export interface ParamSpec {
@@ -11,7 +21,10 @@ export interface ParamSpec {
   key: string;
   /** 面板上的名稱 */
   label: string;
-  /** 種類：number 數字、int 整數、range [最小, 最大]、bool 開關、choice 選項、color 顏色、text 文字、prefab 預製物件、points 控制點 */
+  /**
+   * 種類：number 數字、int 整數、range [最小, 最大]、bool 開關、choice 選項、color 顏色、text 文字、prefab 預製物件、
+   * points 控制點、terrain 地形檔案（public 裡的 .terrain.json；呼叫的人載入後用 ground 傳給生成器）
+   */
   kind: ParamKind;
   /** 預設值 */
   default: unknown;
@@ -29,6 +42,8 @@ export interface ParamSpec {
   hint?: string;
   /** 只在其他參數是某個值時才用到（面板隱藏），例如 { mode: 'random' } */
   when?: Readonly<Record<string, unknown>>;
+  /** 編輯器的「隨機參數」不改它（位置、對齊之類的設定） */
+  noRandom?: boolean;
 }
 
 /** 參數值（鍵 → 值） */
@@ -63,6 +78,7 @@ function coerce(spec: ParamSpec, value: unknown): unknown {
       return typeof value === 'string' && HEX.test(value) ? value.toLowerCase() : spec.default;
     case 'text':
     case 'prefab':
+    case 'terrain':
       return typeof value === 'string' ? value : spec.default;
     case 'points':
       return Array.isArray(value) &&
@@ -133,4 +149,18 @@ export function changedParams(specs: readonly ParamSpec[], values: Readonly<Para
 export function paramVisible(spec: ParamSpec, values: Readonly<ParamValues>): boolean {
   if (!spec.when) return true;
   return Object.entries(spec.when).every(([k, v]) => values[k] === v);
+}
+
+/**
+ * 參數裡指定的地形檔案（第一個 terrain 參數的值；沒有或空的時候 null）：呼叫的人要先載入它，用 ground 傳給生成器
+ * @param specs 參數描述
+ * @param values 參數（已經補上預設值或檔案裡的）
+ */
+export function terrainParam(specs: readonly ParamSpec[], values: Readonly<ParamValues> = {}): string | null {
+  for (const spec of specs) {
+    if (spec.kind !== 'terrain') continue;
+    const v = values[spec.key];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+  }
+  return null;
 }
