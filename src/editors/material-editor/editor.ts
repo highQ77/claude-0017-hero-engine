@@ -6,6 +6,8 @@
  * - 中：用引擎本身畫的預覽（球、方塊…或專案的模型；攝影棚、真實光影、全景圖、外觀預設檔；棋盤格背景看透明）
  * - 右：參數（依 MATERIAL_PARAMS 分組；physical 才有的清漆、透射、光澤…在 type 是 physical 時出現）
  * 網址參數：?file=brick（或 brick.material.json）打開這個檔案（3D 場景編輯器的「編輯 ↗」用）。
+ * ?embed=1：嵌在 3D 場景編輯器的浮動面板（iframe）裡，只顯示參數；也可以直接編輯物件自己的材質（shared/materialLive.ts）。
+ * 每次修改都用 BroadcastChannel 送出編輯中的內容：開著的 3D 場景編輯器還沒存檔就看得到。
  */
 import { parsePostFxFile } from '../../postfx/postfxFile';
 import type { EnvironmentSettings } from '../../render/environmentSettings';
@@ -20,8 +22,17 @@ import {
   type MaterialParamInfo,
   checkMaterialFile,
   cleanMaterialParams,
+  materialFileFromDesc,
+  materialFileToDesc,
   stringifyMaterialFile,
 } from '../../render/materialFile';
+import {
+  type EmbedEnvelope,
+  type EmbedReply,
+  type EmbedRequest,
+  MATERIAL_LIVE_CHANNEL,
+  type MaterialLiveMessage,
+} from '../shared/materialLive';
 import { checkRow, colorRow, selectRow, sliderRow } from '../postfx-editor/controls';
 import { showAlert, showConfirm, showPrompt } from '../shared/dialog';
 import { h } from '../shared/dom';
@@ -110,9 +121,9 @@ function toFile(withEditor = true): MaterialFile {
 }
 /** 存檔的文字（不含編輯器資料：比較有沒有改過用） */
 const contentText = () => stringifyMaterialFile(toFile(false));
-const isDirty = () => fileName === null || contentText() !== savedText;
-/** 有會弄丟的修改（還沒存檔的新材質只在改過之後才算） */
-const hasChanges = () => (fileName === null ? undoStack.length > 0 : contentText() !== savedText);
+const isDirty = () => inline === null && (fileName === null || contentText() !== savedText);
+/** 有會弄丟的修改（還沒存檔的新材質只在改過之後才算；物件自己的材質直接寫回場景，不算） */
+const hasChanges = () => inline === null && (fileName === null ? undoStack.length > 0 : contentText() !== savedText);
 
 /**
  * 修改。done 為 false 代表還在拖曳（只更新預覽，放開時才記錄復原）。
@@ -122,10 +133,12 @@ function change(fn: () => void, done = true, rebuild = false): void {
   if (pending === null) pending = snapshot();
   fn();
   pushPreview();
+  if (inline) postInline(done);
   if (done) {
     const before = pending;
     pending = null;
-    if (before !== snapshot()) {
+    // 物件自己的材質：復原交給場景，這裡不記
+    if (before !== snapshot() && !inline) {
       undoStack.push(before);
       if (undoStack.length > 200) undoStack.shift();
       redoStack.length = 0;
@@ -157,9 +170,213 @@ const valueOf = (info: MaterialParamInfo): unknown => (info.key in doc.params ? 
 function pushPreview(): void {
   if (comparing && savedFile) preview.setMaterial(savedFile);
   else preview.setMaterial({ params: cleanMaterialParams(doc.type, doc.params) });
+  sendLive();
 }
 
+// ───────── 即時預覽、嵌入 ─────────
+
+/** 嵌在 3D 場景編輯器的浮動面板裡 */
+const embedded = params.get('embed') === '1' && window.parent !== window;
+const live = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(MATERIAL_LIVE_CHANNEL);
+/** 送過編輯中內容（和磁碟上的不同）的材質檔網址：換檔案、放棄修改、關掉時要送 revert */
+let liveUrl: string | null = null;
+let liveFrame = 0;
+/** 直接編輯物件自己的材質（嵌入時）；null 代表編輯材質檔 */
+let inline: { key: string; label: string } | null = null;
+/** 從哪個物件打開這個材質檔（嵌入時；「複製一份給這個物件」用） */
+let embedTarget: string | null = null;
+/** 用到這個材質檔的物件（嵌入時） */
+let embedUsers: string[] = [];
+let inlineFrame = 0;
+
+const postLive = (msg: MaterialLiveMessage) => live?.postMessage(msg);
+function postParent(msg: EmbedReply): void {
+  if (embedded) window.parent.postMessage({ heroMaterial: msg } satisfies EmbedEnvelope<EmbedReply>, location.origin);
+}
+
+/** 材質檔編輯中的內容送給其他分頁（每幀最多一次；和磁碟上一樣、也沒送過時不送） */
+function sendLive(): void {
+  if (!live || inline || fileName === null || liveFrame) return;
+  liveFrame = requestAnimationFrame(() => {
+    liveFrame = 0;
+    if (inline || fileName === null) return;
+    const url = materialUrlOf(fileName);
+    const same = !comparing && contentText() === savedText;
+    if (same && liveUrl !== url) return;
+    postLive({ type: 'preview', url, file: comparing && savedFile ? savedFile : toFile(false) });
+    liveUrl = same ? null : url;
+  });
+}
+
+/** 編輯中的內容作廢（換檔案、放棄修改、關掉）：其他分頁回到磁碟上的版本 */
+function revertLive(): void {
+  cancelAnimationFrame(liveFrame);
+  liveFrame = 0;
+  if (liveUrl) postLive({ type: 'revert', url: liveUrl });
+  liveUrl = null;
+}
+
+/** 物件自己的材質：目前的內容 → 材質描述（只有顏色時寫成 '#rrggbb'，和 3D 場景編輯器一樣） */
+function inlineDesc(): unknown {
+  const p = cleanMaterialParams(doc.type, doc.params);
+  const keys = Object.keys(p);
+  if (doc.type === 'standard' && keys.length === 0) return '#ffffff';
+  if (doc.type === 'standard' && keys.length === 1 && typeof p.color === 'string') return p.color;
+  return materialFileToDesc({ format: MATERIAL_FORMAT, version: MATERIAL_VERSION, type: doc.type, params: p });
+}
+
+/** 物件自己的材質改了：送回場景（拖曳中每幀最多一次；放開時馬上送，記一步復原） */
+function postInline(done: boolean): void {
+  if (!inline) return;
+  const key = inline.key;
+  cancelAnimationFrame(inlineFrame);
+  inlineFrame = 0;
+  if (done) postParent({ type: 'inline-change', key, desc: inlineDesc(), done: true });
+  else
+    inlineFrame = requestAnimationFrame(() => {
+      inlineFrame = 0;
+      if (inline?.key === key) postParent({ type: 'inline-change', key, desc: inlineDesc(), done: false });
+    });
+}
+
+/** 嵌入時的工具列 */
+function refreshEmbedBar(): void {
+  if (!embedded) return;
+  const dirty = isDirty();
+  $('embedName').textContent = inline
+    ? `${inline.label}（這個物件自己的材質）`
+    : `${fileName ? materialUrlOf(fileName) : '（沒有材質檔）'}${dirty ? ' ●' : ''}`;
+  $('embedName').title = inline
+    ? '修改直接寫回這個物件（場景的復原可以還原）；按「存成材質檔…」變成可以共用的材質檔'
+    : '材質檔：所有用到它的物件一起改；存檔後才會寫進檔案';
+  const users = $('embedUsers');
+  users.hidden = inline !== null || embedUsers.length === 0;
+  users.textContent = `${embedUsers.length} 個物件用到`;
+  users.title = `這個場景裡用到它的物件（改了都會跟著變）：\n${embedUsers.join('\n')}`;
+  $('embedSaveAsBtn').hidden = inline === null;
+  $('embedCopyBtn').hidden = inline !== null || embedTarget === null || fileName === null;
+  $('embedDiscardBtn').hidden = inline !== null;
+  $<HTMLButtonElement>('embedDiscardBtn').disabled = !dirty || fileName === null;
+  $('embedSaveBtn').hidden = inline !== null;
+  $<HTMLButtonElement>('embedSaveBtn').disabled = !dirty;
+  $('embedOpenBtn').hidden = inline !== null || fileName === null;
+  $<HTMLButtonElement>('embedUndoBtn').disabled = inline === null && undoStack.length === 0;
+  $<HTMLButtonElement>('embedRedoBtn').disabled = inline === null && redoStack.length === 0;
+  postParent({ type: 'state', title: $('embedName').textContent ?? '', dirty });
+}
+
+/** 放棄材質檔沒存的修改：回到磁碟上的版本 */
+function discardChanges(): void {
+  if (fileName && savedFile) load(savedFile, fileName);
+  storage.remove(`${KEY}/backup`);
+}
+
+/** 物件自己的材質存成材質檔，物件改用它 */
+async function inlineSaveAs(): Promise<void> {
+  if (!inline) return;
+  const key = inline.key;
+  const input = await showPrompt('存成材質檔：名稱（英數字、-、_；可以有一層資料夾）', suggestName(), {
+    ok: '儲存',
+    validate: validateName(),
+  });
+  if (input === null) return;
+  const name = fileNameOf(input)!;
+  inline = null;
+  if (!(await saveAs(name))) return;
+  embedTarget = key;
+  postParent({ type: 'assign', key, url: materialUrlOf(name) });
+  refreshEmbedBar();
+}
+
+/** 材質檔複製一份給打開它的物件（不影響其他用到原本材質檔的物件） */
+async function copyForTarget(): Promise<void> {
+  const key = embedTarget;
+  if (!key || fileName === null) return;
+  const input = await showPrompt(
+    '複製一份給這個物件（其他用到原本材質檔的物件不受影響）：新材質檔的名稱',
+    `${shortNameOf(fileName)}-copy`,
+    { ok: '複製', validate: validateName() },
+  );
+  if (input === null) return;
+  const name = fileNameOf(input)!;
+  if (!(await saveAs(name))) return;
+  embedUsers = [];
+  postParent({ type: 'assign', key, url: materialUrlOf(name) });
+  refreshEmbedBar();
+}
+
+/** 3D 場景編輯器的要求 */
+async function onEmbedRequest(req: EmbedRequest): Promise<void> {
+  if (req.type === 'users') {
+    embedUsers = req.users;
+    refreshEmbedBar();
+  } else if (req.type === 'open-file') {
+    embedTarget = req.target;
+    embedUsers = req.users;
+    const wasInline = inline !== null;
+    inline = null;
+    if (wasInline || req.name !== fileName) {
+      if (wasInline) {
+        fileName = null; // openFile 遇到同名時不會重新讀
+        undoStack.length = redoStack.length = 0;
+      }
+      await openFile(req.name);
+    }
+    refreshEmbedBar();
+  } else if (req.type === 'open-inline') {
+    if (inline?.key === req.key) return;
+    if (
+      hasChanges() &&
+      !(await showConfirm('目前的材質檔有還沒存檔的修改，要放棄嗎？', { ok: '放棄修改', danger: true }))
+    )
+      return;
+    const file = materialFileFromDesc(req.desc);
+    if (!file) return void toast('這個材質的寫法不能在材質編輯器裡編輯', true);
+    if (hasChanges()) discardChanges();
+    inline = { key: req.key, label: req.label };
+    embedTarget = req.key;
+    load(file, null);
+  } else if (req.type === 'inline-update') {
+    if (inline?.key !== req.key || JSON.stringify(req.desc) === JSON.stringify(inlineDesc())) return;
+    const file = materialFileFromDesc(req.desc);
+    if (!file) return;
+    doc = { type: file.type, params: { ...file.params } };
+    preview.setMaterial({ params: cleanMaterialParams(doc.type, doc.params) });
+    renderParams();
+    updateNotes();
+  } else if (req.type === 'close') {
+    if (hasChanges()) {
+      const ok = await showConfirm(
+        `${fileName ? materialUrlOf(fileName) : '這個材質'} 有還沒存檔的修改，關掉會放棄。`,
+        {
+          ok: '放棄修改',
+          cancel: '繼續編輯',
+          danger: true,
+        },
+      );
+      if (!ok) return;
+      discardChanges();
+    }
+    revertLive();
+    inline = null;
+    embedTarget = null;
+    postParent({ type: 'closed' });
+  }
+}
+
+if (embedded) {
+  document.body.classList.add('embed');
+  addEventListener('message', (e: MessageEvent) => {
+    if (e.origin !== location.origin || e.source !== window.parent) return;
+    const req = (e.data as Partial<EmbedEnvelope<EmbedRequest>> | null)?.heroMaterial;
+    if (req && typeof req === 'object' && typeof req.type === 'string') void onEmbedRequest(req);
+  });
+}
+// 分頁關掉：其他分頁回到磁碟上的版本
+addEventListener('pagehide', () => revertLive());
+
 function undo(): void {
+  if (inline) return void postParent({ type: 'undo' });
   const prev = undoStack.pop();
   if (!prev) return;
   redoStack.push(snapshot());
@@ -167,6 +384,7 @@ function undo(): void {
   afterHistory();
 }
 function redo(): void {
+  if (inline) return void postParent({ type: 'redo' });
   const next = redoStack.pop();
   if (!next) return;
   undoStack.push(snapshot());
@@ -183,6 +401,7 @@ function afterHistory(): void {
 /** 自動備份（瀏覽器關掉、當掉時還找得回來） */
 let backupTimer = 0;
 function backup(): void {
+  if (inline) return;
   clearTimeout(backupTimer);
   backupTimer = window.setTimeout(() => {
     if (isDirty()) storage.setJson(`${KEY}/backup`, { fileName, text: contentText(), time: Date.now() });
@@ -212,6 +431,7 @@ function refreshHeader(): void {
   $<HTMLButtonElement>('deleteBtn').disabled = fileName === null;
   $<HTMLButtonElement>('compareBtn').disabled = savedFile === null;
   document.title = `${fileName ? shortNameOf(fileName) : '新材質'}${dirty ? ' ●' : ''} - 材質編輯器`;
+  refreshEmbedBar();
 }
 
 // ───────── 檔案 ─────────
@@ -273,6 +493,7 @@ function renderList(): void {
 
 /** 換成這個材質檔的內容 */
 function load(file: MaterialFile, name: string | null): void {
+  revertLive();
   fileName = name;
   doc = { type: file.type, params: { ...file.params } };
   editorMeta = { ...(file.editor ?? {}) };
@@ -344,13 +565,19 @@ async function save(): Promise<void> {
   await saveAs(name);
 }
 
-async function saveAs(name: string): Promise<void> {
+async function saveAs(name: string): Promise<boolean> {
   const errors = checkMaterialFile(toFile());
-  if (errors.length) return void showAlert(`不能存檔：\n${errors.join('\n')}`);
+  if (errors.length) {
+    await showAlert(`不能存檔：\n${errors.join('\n')}`);
+    return false;
+  }
   editorMeta = { ...editorMeta, ...previewMeta() };
   try {
     const file = toFile();
     await writeMaterialFile(name, file);
+    // 存到別的名稱（複製、另存）：原本的檔案沒存的預覽作廢；存回同一個：磁碟上已經是這個內容
+    if (liveUrl !== materialUrlOf(name)) revertLive();
+    liveUrl = null;
     fileName = name;
     savedText = contentText();
     savedFile = toFile(false);
@@ -360,8 +587,10 @@ async function saveAs(name: string): Promise<void> {
     await refreshFiles();
     refreshHeader();
     void captureThumb(name);
+    return true;
   } catch (error) {
     toast(`存檔失敗：${(error as Error).message}`, true);
+    return false;
   }
 }
 
@@ -615,6 +844,17 @@ async function remove(): Promise<void> {
 // ───────── 縮圖 ─────────
 
 async function captureThumb(name: string): Promise<void> {
+  // 嵌入時預覽關著（暫停）：畫縮圖時暫時恢復
+  const paused = preview.paused;
+  if (paused) preview.setPaused(false);
+  try {
+    await drawThumb(name);
+  } finally {
+    if (paused && embedded && !embedPreview) preview.setPaused(true);
+  }
+}
+
+async function drawThumb(name: string): Promise<void> {
   // 等兩幀：參數剛換過，第一幀可能還在建立管線、載入貼圖
   await preview.texturesLoaded();
   await preview.capture(4);
@@ -1214,6 +1454,31 @@ $('fileSelect').addEventListener('change', () => {
 });
 $('newBtn').addEventListener('click', () => void newFile());
 $('fromModelBtn').addEventListener('click', () => void importFromModel());
+// 嵌入時的工具列
+let embedPreview = storage.get(`${KEY}/embed-preview`) === '1';
+function setEmbedPreview(on: boolean): void {
+  embedPreview = on;
+  storage.set(`${KEY}/embed-preview`, on ? '1' : '0');
+  $<HTMLInputElement>('embedPreviewCheck').checked = on;
+  document.body.classList.toggle('embed-preview', on);
+  preview.setPaused(!on);
+}
+if (embedded) setEmbedPreview(embedPreview);
+$('embedPreviewCheck').addEventListener('change', () =>
+  setEmbedPreview($<HTMLInputElement>('embedPreviewCheck').checked),
+);
+$('embedUndoBtn').addEventListener('click', undo);
+$('embedRedoBtn').addEventListener('click', redo);
+$('embedSaveBtn').addEventListener('click', () => void save());
+$('embedSaveAsBtn').addEventListener('click', () => void inlineSaveAs());
+$('embedCopyBtn').addEventListener('click', () => void copyForTarget());
+$('embedDiscardBtn').addEventListener('click', async () => {
+  if (await showConfirm('放棄還沒存檔的修改，回到磁碟上的版本？', { ok: '放棄修改', danger: true })) discardChanges();
+});
+$('embedOpenBtn').addEventListener('click', () => {
+  if (fileName)
+    window.open(`/material-editor.html?file=${encodeURIComponent(shortNameOf(fileName))}`, 'hero-material-editor');
+});
 $('dupBtn').addEventListener('click', () => void duplicate());
 $('renameBtn').addEventListener('click', () => void rename());
 $('deleteBtn').addEventListener('click', () => void remove());
@@ -1258,7 +1523,7 @@ addEventListener('keydown', (e) => {
   const mod = e.metaKey || e.ctrlKey;
   if (mod && e.key.toLowerCase() === 's') {
     e.preventDefault();
-    void save();
+    void (inline ? inlineSaveAs() : save());
     return;
   }
   if (typing(e.target) || document.querySelector('.dlg-backdrop')) return;
@@ -1330,6 +1595,12 @@ async function start(): Promise<void> {
   if (!envOptions().some(([v]) => v === view.environment)) view.environment = 'studio';
   if (view.shape === 'model' && !models.some((m) => m.path === view.model)) view = { ...view, shape: 'sphere' };
   setView(view);
+  if (embedded) {
+    // 嵌入時等 3D 場景編輯器說要開哪個
+    load({ format: MATERIAL_FORMAT, version: MATERIAL_VERSION, type: 'standard', params: {} }, null);
+    postParent({ type: 'ready' });
+    return;
+  }
   const asked = params.get('file');
   const want = asked ? fileNameOf(asked) : storage.get(`${KEY}/last-file`);
   if (want && files.some((f) => f.name === want)) await openFile(want);

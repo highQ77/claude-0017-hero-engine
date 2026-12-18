@@ -24,6 +24,7 @@ import {
   vec3Field,
   type Field,
 } from './fields';
+import type { MaterialTarget } from './materialPanel';
 import { meshFields } from './mesh';
 import {
   NEW_COMPONENT,
@@ -80,6 +81,12 @@ export interface InspectorHooks {
   saveMaterialAs(material: unknown): Promise<string | null>;
   /** 模型裡的材質名稱（畫面上的物件；模型還沒載入時是空陣列） */
   modelMaterials(id: string): readonly string[];
+  /** 在浮動的材質面板編輯材質檔（target：從哪個物件的哪個材質打開） */
+  editMaterialFile(url: string, target: MaterialTarget): void;
+  /** 在浮動的材質面板編輯物件自己的材質 */
+  editInlineMaterial(target: MaterialTarget): void;
+  /** 這個材質描述能不能在材質面板編輯（standard、physical、顏色） */
+  canEditInline(material: unknown): boolean;
   /** 讀行為樹檔案（AI 大腦的黑板欄位用；讀不到時是 null） */
   behaviorFile(src: string): Promise<BTFile | null>;
   /** 用行為樹編輯器打開行為樹檔案 */
@@ -364,6 +371,9 @@ export class Inspector {
         materialFiles: () => this.hooks.materialFiles(),
         openMaterial: (url) => this.hooks.openMaterial(url),
         saveMaterialAs: (m) => this.hooks.saveMaterialAs(m),
+        editMaterialFile: (url) => this.hooks.editMaterialFile(url, { id, component: 'MeshRenderer' }),
+        editInlineMaterial: () => this.hooks.editInlineMaterial({ id, component: 'MeshRenderer' }),
+        canEditInline: (m) => this.hooks.canEditInline(m),
       });
       if (mesh) {
         body.append(mesh.el);
@@ -665,7 +675,8 @@ export class Inspector {
         opt(ORIGINAL, name === '*' ? '（不換）' : '（原本的）');
         for (const u of new Set([...(file ? [file] : []), ...files]))
           opt(u, u.replace(/^\.?\/?materials\//, '').replace(/\.material\.json$/, ''));
-        if (value === OTHER) opt(OTHER, '其他寫法（用 JSON 編輯）');
+        const own = value === OTHER && this.hooks.canEditInline(desc);
+        if (value === OTHER) opt(OTHER, own ? '這個物件自己的材質' : '其他寫法（用 JSON 編輯）');
         sel.value = value;
         sel.addEventListener('change', () => {
           if (sel.value === OTHER) return;
@@ -676,10 +687,18 @@ export class Inspector {
           if (!Object.keys(next).length) delete out.materials;
           change(out, true, `materials.${name}`);
         });
-        const edit = h('button', 'btn', '↗');
-        edit.title = '在材質編輯器打開這個材質檔';
-        edit.disabled = !file;
-        edit.addEventListener('click', () => file && this.hooks.openMaterial(file));
+        const edit = h('button', 'btn', '編輯') as HTMLButtonElement;
+        const target = { id, component: 'Model' as const, name };
+        edit.title = file
+          ? '在畫面上的浮動面板編輯這個材質檔（拖滑桿時畫面立刻跟著變）'
+          : own
+            ? '在畫面上的浮動面板編輯這個物件自己的材質'
+            : '先選一個材質檔';
+        edit.disabled = !file && !own;
+        edit.addEventListener('click', () => {
+          if (file) this.hooks.editMaterialFile(file, target);
+          else if (own) this.hooks.editInlineMaterial(target);
+        });
         const label = h('span', 'model-mat-name', name === '*' ? '其他全部（*）' : name || '（沒有名稱）');
         label.title =
           name === '*'

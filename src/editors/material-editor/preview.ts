@@ -216,6 +216,20 @@ export class MaterialPreview {
     };
   }
 
+  /**
+   * 暫停／恢復畫面（嵌入時預覽關著就暫停，省顯示卡）
+   * @param paused 暫停
+   */
+  setPaused(paused: boolean): void {
+    if (paused) this.engine.pause();
+    else this.engine.resume();
+  }
+
+  /** 暫停中 */
+  get paused(): boolean {
+    return this.engine.state === 'paused';
+  }
+
   resetView(): void {
     const t = this.world.get(this.camera, Transform)!;
     t.position.set(2.6, 1.5, 3.6);

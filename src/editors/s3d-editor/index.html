@@ -146,6 +146,15 @@
       /* 畫面 */
       #viewport { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
       #viewport canvas { display: block; }
+      /* 材質面板：畫面上浮動的材質編輯器（materialPanel.ts） */
+      .mat-panel { position: absolute; top: 12px; right: 12px; width: 400px; height: min(620px, calc(100% - 24px)); min-width: 300px; min-height: 220px;
+        max-width: calc(100% - 8px); max-height: calc(100% - 8px); z-index: 15; display: flex; flex-direction: column; resize: both; overflow: hidden;
+        background: var(--panel); border: 1px solid var(--line-hi); border-radius: var(--radius); box-shadow: var(--shadow-md); }
+      .mat-panel[hidden] { display: none; }
+      .mat-panel-head { display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 12px; cursor: move; user-select: none; border-bottom: 1px solid var(--line); }
+      .mat-panel-title { flex: 1; min-width: 0; font-size: 12px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .mat-panel-frame { flex: 1; min-height: 0; width: 100%; border: 0; background: var(--bg); }
+      .mat-panel.dragging .mat-panel-frame { pointer-events: none; }
       #status { position: absolute; left: 12px; bottom: 10px; padding: 4px 10px; border-radius: 999px; font-size: 12px;
         background: var(--overlay-bg); border: 1px solid var(--line); color: var(--text2); pointer-events: none; }
       #status:empty { display: none; }

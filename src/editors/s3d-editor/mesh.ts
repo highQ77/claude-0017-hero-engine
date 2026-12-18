@@ -152,23 +152,28 @@ export function writeGeometry(shape: string, values: number[], extra: Json): Jso
 }
 
 /** 材質 → 簡單編輯用的欄位；不是顏色或 standard 時回傳 null（改用 JSON） */
-export function readMaterial(
-  m: unknown,
-): { color: string; roughness: number; metalness: number; emissive: string; extra: Json } | null {
+export function readMaterial(m: unknown): {
+  color: string;
+  roughness: number;
+  metalness: number;
+  emissive: string;
+  extra: Json;
+  /** physical（材質面板設定了清漆、透射…）；沒寫是 standard */
+  type?: 'physical';
+} | null {
   if (typeof m === 'string' && /^#[0-9a-f]{6}$/i.test(m))
     return { color: m.toLowerCase(), roughness: 1, metalness: 0, emissive: '#000000', extra: {} };
-  if (!m || typeof m !== 'object' || Array.isArray(m) || Object.keys(m).length !== 1 || !('standard' in m)) return null;
-  const {
-    color = '#ffffff',
-    roughness = 1,
-    metalness = 0,
-    emissive = '#000000',
-    ...extra
-  } = (m as { standard: Json }).standard;
+  if (!m || typeof m !== 'object' || Array.isArray(m) || Object.keys(m).length !== 1) return null;
+  const type = 'standard' in m ? 'standard' : 'physical' in m ? 'physical' : null;
+  if (!type) return null;
+  const params = (m as Record<string, unknown>)[type];
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return null;
+  const { color = '#ffffff', roughness = 1, metalness = 0, emissive = '#000000', ...extra } = params as Json;
   if (typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) return null;
   if (typeof emissive !== 'string' || !/^#[0-9a-f]{6}$/i.test(emissive)) return null;
   if (typeof roughness !== 'number' || typeof metalness !== 'number') return null;
-  return { color: color.toLowerCase(), roughness, metalness, emissive: emissive.toLowerCase(), extra };
+  const out = { color: color.toLowerCase(), roughness, metalness, emissive: emissive.toLowerCase(), extra };
+  return type === 'physical' ? { ...out, type } : out;
 }
 
 /** 簡單欄位 → 材質描述：只有顏色時寫成 '#rrggbb' */
@@ -178,6 +183,7 @@ export function writeMaterial(v: NonNullable<ReturnType<typeof readMaterial>>): 
   if (v.metalness !== 0) params.metalness = v.metalness;
   if (v.emissive !== '#000000') params.emissive = v.emissive;
   Object.assign(params, v.extra);
+  if (v.type === 'physical') return { physical: params };
   return Object.keys(params).length === 1 ? v.color : { standard: params };
 }
 
@@ -207,6 +213,12 @@ export interface MeshFieldHooks {
   openMaterial?(url: string): void;
   /** 一般材質存成材質檔，回傳檔案網址（取消時 null） */
   saveMaterialAs?(material: unknown): Promise<string | null>;
+  /** 在浮動的材質面板編輯材質檔（3D 場景編輯器的畫面上） */
+  editMaterialFile?(url: string): void;
+  /** 在浮動的材質面板編輯這個網格自己的材質（全部參數：貼圖、透明、玻璃…） */
+  editInlineMaterial?(): void;
+  /** 這個材質描述能不能在材質面板編輯 */
+  canEditInline?(material: unknown): boolean;
 }
 
 type MaterialKind = 'standard' | 'file' | 'graph';
@@ -308,8 +320,11 @@ export function meshFields(
     );
   }
   let fileSel: Field<string> | null = null;
+  /** 選單裡有的材質檔（換成選單裡沒有的，例如剛存的新檔：重建） */
+  let fileOptions = new Set<string>();
   if (file !== null) {
     const list = [...new Set([file, ...(hooks?.materialFiles?.() ?? [])])];
+    fileOptions = new Set(list);
     fileSel = selectField(
       file,
       list.map((u) => [u, u.replace(/^\.?\/?materials\//, '').replace(/\.material\.json$/, '')] as const),
@@ -318,6 +333,12 @@ export function meshFields(
     pickRow('材質檔', fileSel, '在材質編輯器打開這個材質檔（另一個分頁）；存檔後這裡會自動更新', () =>
       hooks?.openMaterial?.(materialFileOf(current.material) ?? ''),
     );
+    if (hooks?.editMaterialFile) {
+      const panel = h('button', 'btn', '編輯材質…');
+      panel.title = '在畫面上的浮動面板編輯這個材質檔：拖滑桿時畫面立刻跟著變（存檔才寫進檔案）';
+      panel.addEventListener('click', () => hooks.editMaterialFile?.(materialFileOf(current.material) ?? ''));
+      el.append(row('', panel));
+    }
   }
 
   // 材質
@@ -337,6 +358,21 @@ export function meshFields(
   const emissive = colorField(m.emissive, (v, done) => setMat({ emissive: v }, done, 'emissive'));
   if (kind === 'standard') {
     el.append(row('顏色', color.el), row('粗糙度', rough.el), row('金屬感', metal.el), row('發光', emissive.el));
+    const actions = h('div', 'f-inline');
+    actions.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap';
+    if (hooks?.editInlineMaterial) {
+      const more = h('button', 'btn', '更多參數…') as HTMLButtonElement;
+      const can = () => hooks.canEditInline?.(current.material) !== false;
+      more.title = '在畫面上的浮動面板編輯這個網格的材質：貼圖、透明、清漆、玻璃…（改的是這個物件自己的，可以復原）';
+      more.addEventListener('click', () => {
+        if (can()) hooks.editInlineMaterial?.();
+      });
+      more.disabled = !can();
+      updaters.push(() => {
+        more.disabled = !can();
+      });
+      actions.append(more);
+    }
     if (hooks?.saveMaterialAs) {
       const saveAs = h('button', 'btn', '存成材質檔…');
       saveAs.title = '把這個材質存到 public/materials/，這個網格改用那個材質檔（其他物件也可以用、在材質編輯器調整）';
@@ -344,8 +380,9 @@ export function meshFields(
         const url = await hooks.saveMaterialAs?.(current.material);
         if (url) change({ ...current, material: { material: url } }, true, 'material.saveAs');
       });
-      el.append(row('', saveAs));
+      actions.append(saveAs);
     }
+    if (actions.childElementCount) el.append(row('', actions));
   }
 
   // 其他
@@ -372,6 +409,7 @@ export function meshFields(
       const nm = nkind !== 'standard' ? m : readMaterial(d.material);
       // 形狀、材質種類換了，或改成看不懂的寫法：重建
       if (!ng || !nm || ng.shape !== g.shape || nkind !== kind) return false;
+      if (materialFileOf(d.material) !== null && !fileOptions.has(materialFileOf(d.material)!)) return false;
       const ngraph = graphOf(d.material);
       const nfile = materialFileOf(d.material);
       if (ngraph !== null) graphSel?.set(ngraph);

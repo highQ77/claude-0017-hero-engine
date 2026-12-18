@@ -2,7 +2,8 @@
 /**
  * 材質編輯器的 UI 檢查：用無畫面的 Chrome 打開材質編輯器，從內建起點新增、拉滑桿、切換類型、每種形狀與環境、
  * 棋盤格背景、模型預覽、貼圖、按住比較，再存成暫時的材質檔（檢查檔案、縮圖、改名、刪除，最後刪掉），
- * 收集錯誤、量畫面速度。開發伺服器要先開著（node hero dev）。
+ * 收集錯誤、量畫面速度。最後打開 3D 場景編輯器，檢查浮動的材質面板（直接編輯物件的材質、場景復原，
+ * 材質檔的即時預覽與放棄修改；不存場景）。開發伺服器要先開著（node hero dev）。
  *
  *   node tools/check-material-editor.mjs                      檢查 http://localhost:5173/material-editor.html
  *   --url=…                                                    換網址（例如 ?file=night.postfx.json）
@@ -375,6 +376,78 @@ async function main() {
     await sleep(500);
     const list = await api('/__material/files');
     if (list.some((f) => f.name.startsWith(NAME))) throw new Error('檔案還在');
+  });
+
+  // ───────── 3D 場景編輯器的材質面板 ─────────
+  const S3D = new URL('/s3d-editor.html', URL_).href;
+  await send('Page.navigate', { url: S3D }, s);
+  const frameJs = "document.querySelector('.mat-panel-frame')?.contentWindow";
+  await step('材質面板：打開場景', async () => {
+    await waitFor('!!window.s3dEditor?.current', '場景', 80);
+    await sleep(1500);
+  });
+  /** 場景裡第一個網格材質是 kind 的物件（'inline'：顏色／standard；'file'：材質檔） */
+  const findMesh = (kind) =>
+    evaluate(`(()=>{const ed=window.s3dEditor;for(const e of (${JSON.stringify(kind)}==='file'?ed.expanded:ed.doc).entities){const m=e.components?.MeshRenderer?.material;if(m===undefined)continue;
+      const file=m&&typeof m==='object'&&typeof m.material==='string';const inl=typeof m==='string'||(m&&typeof m==='object'&&('standard' in m||'physical' in m));
+      if(${JSON.stringify(kind)}==='file'?file:inl)return e.id}return null})()`);
+  await step('材質面板：直接編輯物件的材質、場景復原', async () => {
+    const id = await findMesh('inline');
+    if (!id) return console.log('    （場景裡沒有一般材質的網格，略過）');
+    await evaluate(`window.s3dEditor.select(${JSON.stringify(id)})`);
+    await sleep(500);
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='更多參數…').click()");
+    await waitFor(
+      `!!${frameJs}?.materialEditor?.doc?.params && !${frameJs}.document.getElementById('embedSaveAsBtn').hidden`,
+      '材質面板',
+      80,
+    );
+    const before = await evaluate(
+      `JSON.stringify(window.s3dEditor.doc.get(${JSON.stringify(id)}).components.MeshRenderer.material)`,
+    );
+    await evaluate(`${frameJs}.materialEditor.setParam('roughness', 0.123, true)`);
+    await sleep(400);
+    const after = await evaluate(
+      `JSON.stringify(window.s3dEditor.doc.get(${JSON.stringify(id)}).components.MeshRenderer.material)`,
+    );
+    if (!after.includes('0.123')) throw new Error(`沒有寫回物件：${after}`);
+    await evaluate('window.s3dEditor.doc.undo()');
+    await sleep(400);
+    const undone = await evaluate(
+      `JSON.stringify(window.s3dEditor.doc.get(${JSON.stringify(id)}).components.MeshRenderer.material)`,
+    );
+    if (undone !== before) throw new Error(`復原後是 ${undone}`);
+    const panel = await evaluate(`${frameJs}.materialEditor.doc.params.roughness ?? null`);
+    if (panel === 0.123) throw new Error('面板沒有跟著復原');
+  });
+  await step('材質面板：材質檔即時預覽、放棄修改', async () => {
+    const id = await findMesh('file');
+    if (!id) return console.log('    （場景裡沒有用材質檔的網格，略過）');
+    await evaluate(`window.s3dEditor.select(${JSON.stringify(id)})`);
+    await sleep(500);
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='編輯材質…').click()");
+    const url = await evaluate(
+      `window.s3dEditor.expanded.entities.find((e)=>e.id===${JSON.stringify(id)}).components.MeshRenderer.material.material`,
+    );
+    await waitFor(
+      `${frameJs}?.materialEditor?.fileName === ${JSON.stringify(url.replace(/^materials\//, ''))}`,
+      '材質檔',
+      80,
+    );
+    const color = `(()=>{const ed=window.s3dEditor;return ed.viewport.render.getObject(ed.viewport.sync.entityOf(${JSON.stringify(id)})).material.color.getHexString()})()`;
+    const before = await evaluate(color);
+    const test = before === 'ff00ff' ? '#00ff00' : '#ff00ff';
+    await evaluate(`${frameJs}.materialEditor.setParam('color', ${JSON.stringify(test)}, true)`);
+    await sleep(500);
+    if ((await evaluate(color)) !== test.slice(1)) throw new Error('畫面沒有即時更新');
+    await evaluate("document.querySelector('.mat-panel-head .icon-btn').click()");
+    await waitFor(`!!${frameJs}.document.querySelector('.dlg-backdrop')`, '關閉前的確認');
+    await evaluate(
+      `${frameJs}.document.querySelector('.dlg-backdrop .dlg-actions button.danger-fill, .dlg-backdrop .dlg-actions button.primary').click()`,
+    );
+    await waitFor("document.querySelector('.mat-panel').hidden", '面板關掉');
+    await sleep(800);
+    if ((await evaluate(color)) !== before) throw new Error('放棄修改後沒有恢復');
   });
 
   console.log(failed ? '\n✗ 有問題' : '\n✓ 全部通過');

@@ -67,6 +67,13 @@ describe('3D 場景編輯器：網格欄位', () => {
     );
     expect(readMaterial({ basic: { color: '#fff' } })).toBeNull();
     expect(readMaterial('red')).toBeNull();
+    // physical（材質面板設定了清漆、玻璃…）：一樣用四個欄位改，寫回時保持 physical
+    const p = readMaterial({ physical: { color: '#ffffff', clearcoat: 1 } })!;
+    expect(p.type).toBe('physical');
+    expect(writeMaterial({ ...p, roughness: 0.2 })).toEqual({
+      physical: { color: '#ffffff', roughness: 0.2, clearcoat: 1 },
+    });
+    expect(writeMaterial({ ...p, extra: {} })).toEqual({ physical: { color: '#ffffff' } });
   });
 });
 

@@ -35,6 +35,7 @@ import {
 import { type BTFile, type NavGridFile, btNodeDef, parseBTFile, registerBTNode } from '../../ai';
 import { fitCollider } from './colliders';
 import { ASSET_MIME, AssetPanel, type AssetRef } from './assets';
+import { MaterialPanel, type MaterialTarget } from './materialPanel';
 import { materialFileFromDesc } from '../../render/materialFile';
 import { fileNameOf as materialFileNameOf, writeMaterialFile as writeMaterialFileApi } from '../material-editor/files';
 import { AssetPreview } from './assetPreview';
@@ -67,7 +68,7 @@ import {
 } from './files';
 import { HierarchyPanel } from './hierarchy';
 import { Inspector } from './inspector';
-import { readMaterial, writeMaterial } from './mesh';
+import { materialFileOf, readMaterial, writeMaterial } from './mesh';
 import { PrefabCache, makePrefab, prefabPath, unpackPrefab, writeComponent } from './prefabs';
 import { paintCells } from './navgrid';
 import { SettingsPanel } from './settings';
@@ -422,6 +423,9 @@ const inspector = new Inspector($('props'), doc, {
   },
   saveMaterialAs: (m) => saveMaterialAs(m),
   modelMaterials: (id) => viewport.modelMaterialNames(id),
+  editMaterialFile: (url, target) => materialPanel.openFile(url, target),
+  editInlineMaterial: (target) => materialPanel.openInline(target),
+  canEditInline: (m) => materialFileFromDesc(m) !== null,
   behaviorFile: (src) => behaviorFile(src),
   openBehavior: (src) => openBehavior(src),
   openAnim: (src, id) => openAnimEditor(src, id),
@@ -611,6 +615,7 @@ function refreshView(): void {
 
 doc.onChange((kind) => {
   refreshView();
+  materialPanel.refresh();
   if (lightBtn.classList.contains('on')) lightingPanel.render();
   if (kind === 'load') select(null);
   else if (selection.some((id) => !entityView(id))) select(selection);
@@ -955,6 +960,57 @@ function applyMaterialFile(path: string, at: { id: string | null; material?: str
   } else return showStatus('這個物件沒有網格或模型，不能套用材質', 'warn');
   select(hit);
 }
+
+// ───────── 材質面板（畫面上浮動的材質編輯器） ─────────
+
+/** 物件的材質描述（網格的，或模型裡某個 glTF 材質的） */
+function readTargetMaterial(t: MaterialTarget): unknown {
+  const comps = entityView(t.id)?.components;
+  if (!comps) return undefined;
+  if (t.component === 'MeshRenderer') return (comps.MeshRenderer as { material?: unknown } | undefined)?.material;
+  return (comps.Model as { materials?: Record<string, unknown> } | undefined)?.materials?.[t.name];
+}
+
+const materialPanel = new MaterialPanel(viewportEl, {
+  read: readTargetMaterial,
+  write(t, desc, done) {
+    const comps = entityView(t.id)?.components;
+    if (!comps) return;
+    doc.commit(
+      '修改材質',
+      (d) => {
+        if (t.component === 'MeshRenderer')
+          writeComponent(d, t.id, 'MeshRenderer', { ...(comps.MeshRenderer as object), material: desc });
+        else {
+          const model = (comps.Model ?? {}) as { materials?: Record<string, unknown> };
+          writeComponent(d, t.id, 'Model', { ...model, materials: { ...(model.materials ?? {}), [t.name]: desc } });
+        }
+      },
+      { merge: `${t.id}.material-panel` },
+    );
+    if (done) doc.seal();
+    // 改用新的材質檔（存成材質檔、複製一份）：素材面板也要列出它
+    if (materialFileOf(desc) && !assets.paths('material').includes(materialFileOf(desc)!)) void assets.refresh();
+  },
+  undo: () => doc.undo(),
+  redo: () => doc.redo(),
+  usersOf(url) {
+    const names: string[] = [];
+    const uses = (d: unknown) => !!d && typeof d === 'object' && (d as { material?: unknown }).material === url;
+    for (const e of expanded.entities) {
+      const c = e.components ?? {};
+      const mats = (c.Model as { materials?: Record<string, unknown> } | undefined)?.materials ?? {};
+      if (uses((c.MeshRenderer as { material?: unknown } | undefined)?.material) || Object.values(mats).some(uses))
+        names.push(e.name ?? e.id);
+    }
+    return names;
+  },
+  labelOf(t) {
+    const e = entityView(t.id);
+    const name = e?.name ?? t.id;
+    return t.component === 'Model' ? `${name}「${t.name === '*' ? '其他全部' : t.name}」` : name;
+  },
+});
 
 /**
  * 一般材質（顏色、standard、physical）存成 public/materials/ 裡的材質檔

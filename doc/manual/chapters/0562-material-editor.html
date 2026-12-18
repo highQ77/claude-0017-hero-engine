@@ -76,6 +76,7 @@
 <h2>在遊戲裡使用</h2>
 <ul>
   <li><b>3D 場景編輯器</b>：選一個網格，「材質」選「材質檔（材質編輯器）」，再選哪一個材質檔；「編輯 ↗」在另一個分頁用材質編輯器打開它。專案裡還沒有材質檔時，選「材質檔」會直接打開材質編輯器。</li>
+  <li><b>3D 場景編輯器的材質面板</b>：在場景編輯器裡直接打開這個編輯器（浮動面板），拖滑桿時場景畫面立刻跟著變，還沒存檔也看得到；一般材質（直接寫在物件上的）也能用全部的參數編輯，修改寫進場景、可以復原。詳見<a href="#/scene-editor">3D 場景編輯器</a>的「材質檔」。另外開在新分頁的材質編輯器也一樣即時同步：開著的 3D 場景編輯器馬上看到修改，沒存檔就關掉時回到檔案的樣子。</li>
   <li><b>3D 場景編輯器的素材面板</b>：「材質」裡的材質檔拖到網格上，網格換成它；拖到模型上，換掉點到的那個部分的材質。一般材質可以按「存成材質檔…」變成材質檔。</li>
   <li><b>模型</b>：<code>Model</code> 的 <code>materials</code> 依 glTF 的材質名稱換，<code>'*'</code> 是其他全部：<code>&lt;Model url="models/car.glb"&gt;&lt;materials&gt;&lt;Body material="materials/red-paint.material.json"/&gt;&lt;/materials&gt;&lt;/Model&gt;</code>。</li>
   <li><b>場景檔</b>：<code>&lt;material material="materials/crate.material.json"/&gt;</code>。載入場景時會先下載場景（含預製物件）用到的材質檔，物件一出現就是對的材質。</li>
