@@ -16,8 +16,8 @@ import { Vector3 } from '@engine/math';
 import { Transform, create as sceneCreate, load, math, previewScene, spawnSceneFile } from '@engine/scene';
 import type { UILabel } from '@engine/ui2d';
 import { AI_PROFILES, AIDriver, CATCH_UP, CATCH_UP_GAP } from './ai';
-import { CAR_RADIUS, Car, type CarControls, DEFAULT_SPEC } from './car';
-import { engine, input, render, scenes, terrainPlugin, ui, world } from './engine';
+import { CAR_MODEL_URL, CAR_RADIUS, Car, type CarControls, DEFAULT_SPEC, carUsesModel } from './car';
+import { assets, engine, input, render, scenes, terrainPlugin, ui, world } from './engine';
 import * as loading from './loading';
 import { cinematicOn, setCinematic } from './cinematic';
 import { AIEngineAudio, PlayerAudio, playMusic, preloadSounds, sfx, toggleMute } from './sound';
@@ -31,9 +31,11 @@ const trackName = trackFromUrl();
 loading.setTrack(`賽道：${TRACKS.find(([n]) => n === trackName)![1]}`);
 // 賽道、場景（含天空的全景圖）、音效同時下載（Promise.all）；音效不影響建立場景，最後才等
 const soundsReady = loading.step('sounds', preloadSounds());
+// 車子的模型（約 8 MB）也同時下載：之後每台車的 Model 直接用快取
 const [{ track, scene: trackScene }, mainScene] = await Promise.all([
   loading.step('track', loadRaceTrack(trackName)),
   loading.step('scene', load.sceneFile('scenes/main.xml')),
+  loading.step('car', carUsesModel ? assets.load(CAR_MODEL_URL, 'gltf').then(() => {}) : Promise.resolve()),
 ]);
 /** 單程的賽道（起點到終點，不繞圈） */
 const OPEN = !track.closed;
@@ -527,7 +529,7 @@ scenes.load(previewScene() ?? 'main');
 engine.start();
 await loading.step(
   'build',
-  loading.until(() => racers.length > 0),
+  loading.until(() => racers.length > 0 && racers.every((r) => r.car.ready)),
 );
 // 地形：下載高度圖、貼圖，植被在 Worker 裡算好
 await loading.step('terrain', terrainPlugin.controller.whenIdle());

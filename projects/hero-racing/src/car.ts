@@ -1,5 +1,8 @@
 /**
- * 車子：街機風的操控（不用物理引擎），外觀用方塊、圓柱拼出來。
+ * 車子：街機風的操控（不用物理引擎）。
+ * 外觀：GT-R 的模型（public/models/gtr-r35-race.glb，從 gtr-r35.glb 減面而來：tools/decimate-car.py）；
+ * 車漆依每台車的顏色換掉（Model.materials），車輪、煞車卡鉗是模型裡的節點，每幀轉動、轉向。
+ * 網址加 ?car=classic 改用原本方塊、圓柱拼出來的車（carModel.ts）。
  *
  * 操控：油門／煞車（倒車）、轉向（速度越快轉得越少）、側向抓地力（放開時甩尾：手煞車）。
  * 甩尾：高速時拉手煞車再轉向 → 車尾滑出去、轉得更急，速度只掉一點；甩尾時累積氮氣。
@@ -9,12 +12,38 @@
  * 坡道（丘陵賽道）：車子的高度是路面的高度（賽道的 project 回傳 y），車頭跟著坡度抬起、壓低，上坡慢、下坡快。
  */
 import type { Entity, World } from '@engine/ecs';
-import { Euler, Vector3 } from '@engine/math';
+import { Euler, type Quaternion, Vector3 } from '@engine/math';
 import { ParticleEmitter, type ParticleEmitterData, play } from '@engine/particles';
-import { type SpawnMeshOptions, spawn } from '@engine/render';
+import { Model } from '@engine/assets';
+import { type Object3D, SceneObject, type SpawnMeshOptions, spawn } from '@engine/render';
 import { type Hierarchy, HierarchyKey, Transform } from '@engine/scene';
 import { bodyGeometry, glassGeometry, roofGeometry } from './carModel';
 import type { Track, TrackPoint } from './track';
+
+/** 車子的模型（減面後的 GT-R；原始檔 gtr-r35.glb 太大，不直接用） */
+export const CAR_MODEL_URL = 'models/gtr-r35-race.glb';
+/** 用原本拼出來的車（網址 ?car=classic） */
+const CLASSIC = typeof location !== 'undefined' && new URLSearchParams(location.search).get('car') === 'classic';
+/** 車子用模型（不是 ?car=classic） */
+export const carUsesModel = !CLASSIC;
+
+/** 模型的玻璃換成一般的半透明材質：擋風玻璃（深色，看得到車內）、車燈罩、尾燈罩 */
+const GLASS = {
+  PlasticGlassWhitewindshield: {
+    physical: { color: '#10161d', roughness: 0.02, metalness: 0.2, clearcoat: 1, transparent: true, opacity: 0.6 },
+  },
+  PlasticGlassWhite: { physical: { color: '#ffffff', roughness: 0, clearcoat: 1, transparent: true, opacity: 0.18 } },
+  PlasticGlassRed: { physical: { color: '#b0101a', roughness: 0.05, clearcoat: 1, transparent: true, opacity: 0.55 } },
+} as const;
+
+/** 模型裡會動的節點：車輪（轉動＋前輪轉向）、煞車卡鉗（只有前面的跟著轉向） */
+interface ModelWheel {
+  node: Object3D;
+  /** 原本的旋轉（模型裡的） */
+  base: Quaternion;
+  front: boolean;
+  spins: boolean;
+}
 
 /** 車子的性能（AI 可以給不同的數值） */
 export interface CarSpec {
@@ -109,6 +138,10 @@ export class Car {
   readonly root: Entity;
   private readonly body: Entity;
   private readonly wheels: Entity[] = [];
+  /** 模型的實體（?car=classic 時沒有） */
+  private model: Entity | null = null;
+  /** 模型裡的車輪（模型載入後才有） */
+  private modelWheels: ModelWheel[] | null = null;
   private readonly dust: Entity;
   private readonly smoke: Entity;
   private readonly sparks: Entity;
@@ -126,85 +159,8 @@ export class Car {
     this.root = world.spawn(Transform);
     // 車身（轉彎側傾時轉這個）；車輪、粒子也掛在它下面
     this.body = this.child(this.root);
-    const part = (
-      geometry: SpawnMeshOptions['geometry'],
-      material: SpawnMeshOptions['material'],
-      extra: Partial<SpawnMeshOptions> = {},
-    ) => spawn.mesh(world, { parent: this.body, geometry, material, castShadow: true, receiveShadow: true, ...extra });
-    // 車漆：金屬漆＋亮光漆（clearcoat），反射天空與太陽
-    const paint = { physical: { color, metalness: 0.55, roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.03 } };
-    const black = { standard: { color: '#0e0f11', roughness: 0.55, metalness: 0.2 } };
-    const chrome = { standard: { color: '#c9ced6', roughness: 0.18, metalness: 1 } };
-    part(bodyGeometry(), paint);
-    part(roofGeometry(), paint);
-    // 深色玻璃：很光滑，主要看到反射
-    part(glassGeometry(), {
-      physical: { color: '#0b1016', roughness: 0.04, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0 },
-    });
-    // 底盤（車底的黑色，從側面看得到一點）
-    part({ box: [1.7, 0.16, 4.1] }, black, { position: [0, 0.22, 0] });
-    // 前面的進氣口、後面的擾流板
-    part({ box: [1.1, 0.12, 0.05] }, black, { position: [0, 0.34, -2.24] });
-    part({ box: [1.8, 0.05, 0.42] }, paint, { position: [0, 1.02, 1.98] });
-    for (const sx of [-0.55, 0.55]) part({ box: [0.06, 0.2, 0.22] }, black, { position: [sx, 0.9, 1.98] });
-    // 後照鏡
-    for (const sx of [-0.98, 0.98]) part({ box: [0.14, 0.1, 0.2] }, paint, { position: [sx, 0.92, -0.62] });
-    // 排氣管
-    for (const sx of [-0.42, 0.42])
-      part({ cylinder: [0.06, 0.18, 12] }, chrome, { position: [sx, 0.32, 2.3], rotation: [Math.PI / 2, 0, 0] });
-    // 車燈：前白後紅（自己發光，開了光暈會亮）
-    for (const sx of [-0.55, 0.55])
-      part(
-        { box: [0.42, 0.08, 0.08] },
-        { standard: { color: '#ffffff', emissive: '#fff4d6', emissiveIntensity: 4 } },
-        { position: [sx, 0.5, -2.16], castShadow: false },
-      );
-    part(
-      { box: [1.5, 0.07, 0.06] },
-      { standard: { color: '#ff2020', emissive: '#ff1010', emissiveIntensity: 3 } },
-      { position: [0, 0.7, 2.26], castShadow: false },
-    );
-    // 車輪：輪胎（橡膠）＋輪框（金屬）＋煞車卡鉗；前兩個會轉向（0、1）
-    for (const [wx, wz] of [
-      [-0.86, -1.38],
-      [0.86, -1.38],
-      [-0.86, 1.38],
-      [0.86, 1.38],
-    ]) {
-      const hub = this.child(this.body);
-      world.get(hub, Transform)!.position.set(wx, 0.36, wz);
-      const side = Math.sign(wx);
-      spawn.mesh(world, {
-        parent: hub,
-        geometry: { cylinder: [0.36, 0.28, 24] },
-        material: { standard: { color: '#141414', roughness: 0.92 } },
-        rotation: [0, 0, Math.PI / 2],
-        castShadow: true,
-        receiveShadow: true,
-      });
-      spawn.mesh(world, {
-        parent: hub,
-        geometry: { cylinder: [0.24, 0.3, 18] },
-        material: chrome,
-        rotation: [0, 0, Math.PI / 2],
-      });
-      // 輪輻（五支，跟著輪胎轉，看得出在滾動）
-      for (let k = 0; k < 5; k++)
-        spawn.mesh(world, {
-          parent: hub,
-          geometry: { box: [0.04, 0.44, 0.06] },
-          material: { standard: { color: '#3a3d42', roughness: 0.4, metalness: 0.8 } },
-          position: [side * 0.155, 0, 0],
-          rotation: [(k / 5) * Math.PI * 2, 0, 0],
-        });
-      spawn.mesh(world, {
-        parent: hub,
-        geometry: { box: [0.08, 0.16, 0.22] },
-        material: { standard: { color: '#d8262a', roughness: 0.4 } },
-        position: [side * 0.08, 0.12, wz < 0 ? 0.1 : -0.1],
-      });
-      this.wheels.push(hub);
-    }
+    if (CLASSIC) this.buildClassic(color);
+    else this.buildModel(color);
     // 粒子：草地上的塵土、甩尾的輪胎煙、撞牆的火花（都留在世界空間：車子開走後還在原地）
     this.dust = this.emitter([0, 0.3, 1.8], {
       rate: 0,
@@ -271,6 +227,134 @@ export class Car {
       colorEnd: '#3a6cff',
       intensity: 6,
     });
+  }
+
+  /** 外觀：GT-R 模型，車漆換成這台車的顏色；車輪等模型載入後再找（syncModelWheels） */
+  private buildModel(color: string): void {
+    const e = this.child(this.body);
+    // 模型的車頭朝 +Z，遊戲的車頭朝 -Z：轉半圈
+    this.world.get(e, Transform)!.rotation.setFromAxisAngle(UP, Math.PI);
+    this.world.add(e, Model, {
+      url: CAR_MODEL_URL,
+      castShadow: true,
+      receiveShadow: true,
+      materials: {
+        CarpaintMetallicBlack: {
+          physical: { color, metalness: 0.55, roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.03 },
+        },
+        // 模型的玻璃用 transmission（透光，要多畫一次畫面，和後製一起用時 WebGPU 會報錯），換成一般的半透明
+        ...GLASS,
+      },
+    });
+    this.model = e;
+  }
+
+  /** 模型載入好了沒（載入畫面等它） */
+  get ready(): boolean {
+    return this.model === null || this.world.get(this.model, Model)?.status !== 'loading';
+  }
+
+  /** 找出模型裡的車輪、煞車卡鉗節點（載入後第一次 sync 時） */
+  private findModelWheels(): ModelWheel[] | null {
+    const object = this.model !== null ? this.world.get(this.model, SceneObject)?.object : null;
+    if (!object) return null;
+    const wheels: ModelWheel[] = [];
+    object.traverse((node) => {
+      const m = /^(Wheel|WheelBrake)\.(Ft|Bk)\./.exec(node.name);
+      if (m) wheels.push({ node, base: node.quaternion.clone(), front: m[2] === 'Ft', spins: m[1] === 'Wheel' });
+    });
+    return wheels;
+  }
+
+  /** 外觀（?car=classic）：車身放樣、方塊、圓柱拼出來 */
+  private buildClassic(color: string): void {
+    const part = (
+      geometry: SpawnMeshOptions['geometry'],
+      material: SpawnMeshOptions['material'],
+      extra: Partial<SpawnMeshOptions> = {},
+    ) =>
+      spawn.mesh(this.world, {
+        parent: this.body,
+        geometry,
+        material,
+        castShadow: true,
+        receiveShadow: true,
+        ...extra,
+      });
+    // 車漆：金屬漆＋亮光漆（clearcoat），反射天空與太陽
+    const paint = { physical: { color, metalness: 0.55, roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.03 } };
+    const black = { standard: { color: '#0e0f11', roughness: 0.55, metalness: 0.2 } };
+    const chrome = { standard: { color: '#c9ced6', roughness: 0.18, metalness: 1 } };
+    part(bodyGeometry(), paint);
+    part(roofGeometry(), paint);
+    // 深色玻璃：很光滑，主要看到反射
+    part(glassGeometry(), {
+      physical: { color: '#0b1016', roughness: 0.04, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0 },
+    });
+    // 底盤（車底的黑色，從側面看得到一點）
+    part({ box: [1.7, 0.16, 4.1] }, black, { position: [0, 0.22, 0] });
+    // 前面的進氣口、後面的擾流板
+    part({ box: [1.1, 0.12, 0.05] }, black, { position: [0, 0.34, -2.24] });
+    part({ box: [1.8, 0.05, 0.42] }, paint, { position: [0, 1.02, 1.98] });
+    for (const sx of [-0.55, 0.55]) part({ box: [0.06, 0.2, 0.22] }, black, { position: [sx, 0.9, 1.98] });
+    // 後照鏡
+    for (const sx of [-0.98, 0.98]) part({ box: [0.14, 0.1, 0.2] }, paint, { position: [sx, 0.92, -0.62] });
+    // 排氣管
+    for (const sx of [-0.42, 0.42])
+      part({ cylinder: [0.06, 0.18, 12] }, chrome, { position: [sx, 0.32, 2.3], rotation: [Math.PI / 2, 0, 0] });
+    // 車燈：前白後紅（自己發光，開了光暈會亮）
+    for (const sx of [-0.55, 0.55])
+      part(
+        { box: [0.42, 0.08, 0.08] },
+        { standard: { color: '#ffffff', emissive: '#fff4d6', emissiveIntensity: 4 } },
+        { position: [sx, 0.5, -2.16], castShadow: false },
+      );
+    part(
+      { box: [1.5, 0.07, 0.06] },
+      { standard: { color: '#ff2020', emissive: '#ff1010', emissiveIntensity: 3 } },
+      { position: [0, 0.7, 2.26], castShadow: false },
+    );
+    // 車輪：輪胎（橡膠）＋輪框（金屬）＋煞車卡鉗；前兩個會轉向（0、1）
+    for (const [wx, wz] of [
+      [-0.86, -1.38],
+      [0.86, -1.38],
+      [-0.86, 1.38],
+      [0.86, 1.38],
+    ]) {
+      const hub = this.child(this.body);
+      this.world.get(hub, Transform)!.position.set(wx, 0.36, wz);
+      const side = Math.sign(wx);
+      spawn.mesh(this.world, {
+        parent: hub,
+        geometry: { cylinder: [0.36, 0.28, 24] },
+        material: { standard: { color: '#141414', roughness: 0.92 } },
+        rotation: [0, 0, Math.PI / 2],
+        castShadow: true,
+        receiveShadow: true,
+      });
+      spawn.mesh(this.world, {
+        parent: hub,
+        geometry: { cylinder: [0.24, 0.3, 18] },
+        material: chrome,
+        rotation: [0, 0, Math.PI / 2],
+      });
+      // 輪輻（五支，跟著輪胎轉，看得出在滾動）
+      for (let k = 0; k < 5; k++)
+        spawn.mesh(this.world, {
+          parent: hub,
+          geometry: { box: [0.04, 0.44, 0.06] },
+          material: { standard: { color: '#3a3d42', roughness: 0.4, metalness: 0.8 } },
+          position: [side * 0.155, 0, 0],
+          rotation: [(k / 5) * Math.PI * 2, 0, 0],
+        });
+      spawn.mesh(this.world, {
+        parent: hub,
+        geometry: { box: [0.08, 0.16, 0.22] },
+        material: { standard: { color: '#d8262a', roughness: 0.4 } },
+        position: [side * 0.08, 0.12, wz < 0 ? 0.1 : -0.1],
+      });
+      this.wheels.push(hub);
+    }
   }
 
   /** 新的子實體（只有 Transform） */
@@ -484,6 +568,14 @@ export class Car {
     for (const [i, hub] of this.wheels.entries()) {
       const steerAngle = i < 2 ? -this.steerVis * 0.45 : 0;
       this.world.get(hub, Transform)!.rotation.setFromEuler(_euler.set(-this.wheelSpin, steerAngle, 0, 'YXZ'));
+    }
+    if (this.model !== null) {
+      this.modelWheels ??= this.findModelWheels();
+      // 模型裡（車頭朝 +Z）：往前滾是繞 +X 轉正的角度；轉向繞 Y（轉半圈不影響）
+      for (const w of this.modelWheels ?? []) {
+        const steerAngle = w.front ? -this.steerVis * 0.45 : 0;
+        w.node.quaternion.setFromEuler(_euler.set(w.spins ? this.wheelSpin : 0, steerAngle, 0, 'YXZ')).multiply(w.base);
+      }
     }
   }
 }
