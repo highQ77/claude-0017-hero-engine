@@ -3,9 +3,7 @@
     <Transform/>
     <MeshRenderer castShadow="true">
       <geometry cylinder="0.28 0.06" rotation="1.5707963267948966 0 0"/>
-      <material>
-        <standard color="#ffc83d" metalness="0.9" roughness="0.25" emissive="#6b4a00"/>
-      </material>
+      <material material="materials/gold-coin.material.json"/>
     </MeshRenderer>
     <Collider shape="cylinder" radius="0.3" halfHeight="0.3" sensor="true"/>
     <ScriptList>

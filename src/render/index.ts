@@ -183,3 +183,11 @@ export {
   meshFilesOf,
 } from './meshFile';
 export type { MeshData, MeshArrays } from './meshFile';
+export {
+  loadMaterialFile,
+  parseMaterialFile,
+  stringifyMaterialFile,
+  materialFileToDesc,
+  registerMaterialFile,
+} from './materialFile';
+export type { MaterialFile, MaterialFileType } from './materialFile';

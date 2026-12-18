@@ -17,6 +17,13 @@
  */
 import * as THREE from 'three';
 import { createLogger } from '../core/Logger';
+import {
+  type MaterialFile,
+  materialFileData,
+  loadMaterialFile,
+  normalizeMaterialUrl,
+  onMaterialFileChanged,
+} from './materialFile';
 import { meshFileData } from './meshFile';
 
 const log = createLogger('render');
@@ -248,10 +255,23 @@ const TEXTURE_KEYS = [
   'displacementMap',
   'lightMap',
   'specularMap',
+  // physical
+  'clearcoatMap',
+  'clearcoatRoughnessMap',
+  'clearcoatNormalMap',
+  'transmissionMap',
+  'thicknessMap',
+  'sheenColorMap',
+  'sheenRoughnessMap',
+  'iridescenceMap',
+  'iridescenceThicknessMap',
+  'specularIntensityMap',
+  'specularColorMap',
+  'anisotropyMap',
 ] as const;
 type TextureKey = (typeof TEXTURE_KEYS)[number];
 /** 顏色貼圖（sRGB）；其他是資料貼圖（法線、粗糙度…，不做色彩轉換） */
-const COLOR_TEXTURES = new Set<string>(['map', 'emissiveMap', 'specularMap']);
+const COLOR_TEXTURES = new Set<string>(['map', 'emissiveMap', 'specularMap', 'sheenColorMap', 'specularColorMap']);
 
 const SIDES = { front: THREE.FrontSide, back: THREE.BackSide, double: THREE.DoubleSide } as const;
 const BLENDINGS = {
@@ -278,8 +298,10 @@ export type WrapName = keyof typeof WRAPS;
  * - blending：'normal'、'additive'、'subtractive'、'multiply'、'none'
  * - map、normalMap 等貼圖：可以直接寫網址（'textures/wood.png'），自動載入
  * - repeat：貼圖重複幾次（數字或 [橫, 縱]），有設定時預設 wrap: 'repeat'
+ * - offset：貼圖位移 [橫, 縱]；rotation：貼圖旋轉（弧度，繞中心）
+ * - normalScale、clearcoatNormalScale：可以寫數字或 [x, y]
  */
-export type MaterialParams<P> = Omit<P, 'side' | 'blending' | TextureKey> & {
+export type MaterialParams<P> = Omit<P, 'side' | 'blending' | 'normalScale' | 'clearcoatNormalScale' | TextureKey> & {
   /** 畫哪一面：'front'（預設）、'back'、'double' */
   readonly side?: keyof typeof SIDES | THREE.Side;
   /** 混合方式：'normal'（預設）、'additive'（疊加發光）、'subtractive'、'multiply'、'none' */
@@ -288,6 +310,14 @@ export type MaterialParams<P> = Omit<P, 'side' | 'blending' | TextureKey> & {
   readonly repeat?: number | readonly [number, number];
   /** 貼圖超出 0～1 時：'repeat' 重複、'clamp' 延伸邊緣、'mirror' 鏡像重複 */
   readonly wrap?: WrapName;
+  /** 貼圖位移 [橫, 縱] */
+  readonly offset?: readonly [number, number];
+  /** 貼圖旋轉（弧度，繞貼圖中心） */
+  readonly rotation?: number;
+  /** 法線強度：數字或 [x, y] */
+  readonly normalScale?: number | readonly [number, number] | THREE.Vector2;
+  /** 清漆的法線強度：數字或 [x, y] */
+  readonly clearcoatNormalScale?: number | readonly [number, number] | THREE.Vector2;
 } & { readonly [K in TextureKey & keyof P]?: string | THREE.Texture | null };
 
 /**
@@ -298,6 +328,8 @@ export type MaterialParams<P> = Omit<P, 'side' | 'blending' | TextureKey> & {
  * - lambert、phong：較便宜的光照
  * - toon：卡通風格（一階一階的明暗）
  * - normal：依表面方向上色（不需要燈光，除錯、示範用）
+ * - material：材質編輯器的材質檔網址，例如 { material: 'materials/brick.material.json' }（檔案載入前物件不顯示；
+ *   場景檔用到的會先下載）
  * - shaderGraph：著色器編輯器的節點圖檔網址，例如 { shaderGraph: 'shaders/lava.shader.json' }（需要安裝 ShaderPlugin；
  *   節點圖載入前物件不顯示）
  * - 也可以直接寫顏色字串或數字：'#ffb347' 等於 { standard: { color: '#ffb347' } }
@@ -336,24 +368,30 @@ export type MaterialDesc =
   | {
       /** 著色器編輯器的節點圖檔網址，例如 'shaders/lava.shader.json'（需要安裝 ShaderPlugin；載入前物件不顯示） */
       readonly shaderGraph: string;
+    }
+  | {
+      /** 材質編輯器的材質檔網址，例如 'materials/brick.material.json'（一律建立成 MeshPhysicalMaterial） */
+      readonly material: string;
     };
 
 /** 描述對應的材質類別（create.material({ standard: … }) 回傳 MeshStandardMaterial） */
 export type MaterialOf<D> = D extends { readonly shaderGraph: unknown }
   ? THREE.Material
-  : D extends { readonly physical: unknown }
+  : D extends { readonly material: unknown }
     ? THREE.MeshPhysicalMaterial
-    : D extends { readonly basic: unknown }
-      ? THREE.MeshBasicMaterial
-      : D extends { readonly lambert: unknown }
-        ? THREE.MeshLambertMaterial
-        : D extends { readonly phong: unknown }
-          ? THREE.MeshPhongMaterial
-          : D extends { readonly toon: unknown }
-            ? THREE.MeshToonMaterial
-            : D extends { readonly normal: unknown }
-              ? THREE.MeshNormalMaterial
-              : THREE.MeshStandardMaterial;
+    : D extends { readonly physical: unknown }
+      ? THREE.MeshPhysicalMaterial
+      : D extends { readonly basic: unknown }
+        ? THREE.MeshBasicMaterial
+        : D extends { readonly lambert: unknown }
+          ? THREE.MeshLambertMaterial
+          : D extends { readonly phong: unknown }
+            ? THREE.MeshPhongMaterial
+            : D extends { readonly toon: unknown }
+              ? THREE.MeshToonMaterial
+              : D extends { readonly normal: unknown }
+                ? THREE.MeshNormalMaterial
+                : THREE.MeshStandardMaterial;
 
 /** 貼圖的設定（同樣的網址、設定共用同一張） */
 export interface TextureOptions {
@@ -363,6 +401,10 @@ export interface TextureOptions {
   repeat: readonly [number, number] | null;
   /** 超出 0～1 時的方式（null：不設定） */
   wrap: WrapName | null;
+  /** 位移 [橫, 縱]（省略或 null：不設定） */
+  offset?: readonly [number, number] | null;
+  /** 旋轉（弧度，繞中心；省略或 null：不設定） */
+  rotation?: number | null;
   /** 像素風：放大時不模糊（最近點取樣） */
   pixelated?: boolean;
 }
@@ -395,6 +437,11 @@ function configureTexture(tex: THREE.Texture, o: TextureOptions): void {
   const wrap = o.wrap ?? (o.repeat ? 'repeat' : null);
   if (wrap) tex.wrapS = tex.wrapT = WRAPS[wrap];
   if (o.repeat) tex.repeat.set(o.repeat[0], o.repeat[1]);
+  if (o.offset) tex.offset.set(o.offset[0], o.offset[1]);
+  if (o.rotation) {
+    tex.rotation = o.rotation;
+    tex.center.set(0.5, 0.5);
+  }
   if (o.pixelated) {
     tex.magFilter = THREE.NearestFilter;
     tex.minFilter = THREE.NearestFilter;
@@ -410,23 +457,145 @@ export function materialConstants<T extends Record<string, unknown>>(options: T)
   return out as T;
 }
 
+/** 數字或 [x, y] → Vector2 */
+function vector2(v: unknown): unknown {
+  if (typeof v === 'number') return new THREE.Vector2(v, v);
+  if (Array.isArray(v) && v.length === 2) return new THREE.Vector2(v[0], v[1]);
+  return v;
+}
+
 function params<P extends object>(p: MaterialParams<P>, textures: TextureSource): P {
-  const { side, blending, repeat, wrap, ...rest } = p as MaterialParams<P> & Record<string, unknown>;
+  const { side, blending, repeat, wrap, offset, rotation, ...rest } = p as MaterialParams<P> & Record<string, unknown>;
   const out: Record<string, unknown> = { ...rest };
   if (side !== undefined) out.side = typeof side === 'string' ? SIDES[side] : side;
   if (blending !== undefined) out.blending = typeof blending === 'string' ? BLENDINGS[blending] : blending;
+  if (out.normalScale !== undefined) out.normalScale = vector2(out.normalScale);
+  if (out.clearcoatNormalScale !== undefined) out.clearcoatNormalScale = vector2(out.clearcoatNormalScale);
+  // 材質檔用 0 代表「不吸收」（JSON 不能寫 Infinity）
+  if (out.attenuationDistance === 0) out.attenuationDistance = Number.POSITIVE_INFINITY;
   const rep = repeat === undefined ? null : typeof repeat === 'number' ? ([repeat, repeat] as const) : repeat;
+  const off = Array.isArray(offset) && (offset[0] || offset[1]) ? (offset as readonly [number, number]) : null;
+  const rot = typeof rotation === 'number' && rotation ? rotation : null;
   for (const key of TEXTURE_KEYS) {
     const v = out[key];
     const options: TextureOptions = {
       colorSpace: COLOR_TEXTURES.has(key) ? 'srgb' : 'none',
       repeat: rep,
       wrap: wrap ?? null,
+      ...(off ? { offset: off } : {}),
+      ...(rot ? { rotation: rot } : {}),
     };
     if (typeof v === 'string') out[key] = textures(v, options);
-    else if (v instanceof THREE.Texture && (rep || wrap)) configureTexture(v, options);
+    else if (v instanceof THREE.Texture && (rep || wrap || off || rot)) configureTexture(v, options);
   }
   return out as unknown as P;
+}
+
+// ───────── 材質檔 { material: 網址 } ─────────
+
+/** 材質檔建立的材質：記住網址、取得貼圖的方式、上次設定了哪些參數 */
+interface FileMaterialState {
+  url: string;
+  textures: TextureSource;
+  /** 上次設定的參數名稱（換內容時，這次沒寫的恢復成預設值） */
+  keys: Set<string>;
+  /** 會影響著色器的設定（變了才重新編譯） */
+  shape: string;
+}
+const fileStates = new WeakMap<THREE.Material, FileMaterialState>();
+/** 網址 → 用到它的材質 */
+const fileMaterials = new Map<string, Set<THREE.MeshPhysicalMaterial>>();
+let fileDefaults: THREE.MeshPhysicalMaterial | null = null;
+/** 已經在聽材質檔的變更（第一次建立材質檔的材質時開始，之後一直聽） */
+let listeningFiles = false;
+
+/** 影響著色器的設定：用哪些貼圖、透明、雙面、混合、鏤空、平面著色、頂點顏色 */
+function materialShape(m: THREE.MeshPhysicalMaterial): string {
+  // 換一張貼圖也重新建立（綁定的貼圖跟著換）
+  const maps = TEXTURE_KEYS.map((k) => (m as unknown as Record<string, THREE.Texture | null>)[k]?.uuid ?? '').join(',');
+  return [maps, m.transparent, m.side, m.blending, m.alphaTest > 0, m.flatShading, m.vertexColors, m.depthWrite].join(
+    '|',
+  );
+}
+
+/**
+ * 把材質檔的內容套到一個 MeshPhysicalMaterial（材質描述 { material } 與材質編輯器的預覽用）：
+ * 上次有、這次沒寫的參數恢復成預設值；只有影響著色器的設定變了才 needsUpdate（拖滑桿時不會重新編譯）。
+ * @param material 要套用的材質
+ * @param file 材質檔（null：恢復成預設值）
+ * @param textures 取得貼圖的方式
+ */
+export function applyMaterialFile(
+  material: THREE.MeshPhysicalMaterial,
+  file: Pick<MaterialFile, 'params'> | null,
+  textures: TextureSource = loadTexture,
+): void {
+  let st = fileStates.get(material);
+  if (!st) fileStates.set(material, (st = { url: '', textures, keys: new Set(), shape: materialShape(material) }));
+  fileDefaults ??= new THREE.MeshPhysicalMaterial();
+  const values = file ? params(file.params as MaterialParams<THREE.MeshPhysicalMaterialParameters>, textures) : {};
+  const target = material as unknown as Record<string, unknown>;
+  const defaults = fileDefaults as unknown as Record<string, unknown>;
+  for (const key of st.keys) {
+    if (key in values) continue;
+    const def = defaults[key];
+    if (def instanceof THREE.Color) (target[key] as THREE.Color).copy(def);
+    else if (def instanceof THREE.Vector2) target[key] = def.clone();
+    else if (Array.isArray(def)) target[key] = [...def];
+    else target[key] = def;
+  }
+  // 貼圖的參數名稱（offset 這些已經併進貼圖，不是材質的屬性）
+  st.keys = new Set(Object.keys(values));
+  material.setValues(values as THREE.MeshPhysicalMaterialParameters);
+  const shape = materialShape(material);
+  if (shape !== st.shape) {
+    st.shape = shape;
+    material.needsUpdate = true;
+  }
+}
+
+function fileMaterial(url: string, textures: TextureSource): THREE.MeshPhysicalMaterial {
+  const path = normalizeMaterialUrl(url);
+  const m = new THREE.MeshPhysicalMaterial();
+  m.name = path;
+  fileStates.set(m, { url: path, textures, keys: new Set(), shape: materialShape(m) });
+  let set = fileMaterials.get(path);
+  if (!set) fileMaterials.set(path, (set = new Set()));
+  set.add(m);
+  m.addEventListener('dispose', () => {
+    fileMaterials.get(path)?.delete(m);
+    fileStates.delete(m);
+  });
+  if (!listeningFiles) {
+    listeningFiles = true;
+    onMaterialFileChanged((changed, file, error) => {
+      for (const fm of fileMaterials.get(changed) ?? []) fillFileMaterial(fm, file, error);
+    });
+  }
+  const ready = materialFileData(path);
+  if (ready) applyMaterialFile(m, ready, textures);
+  else {
+    m.visible = false; // 載入前不顯示
+    loadMaterialFile(path).then(
+      (file) => fillFileMaterial(m, file, null),
+      (error: Error) => fillFileMaterial(m, null, error),
+    );
+  }
+  return m;
+}
+
+function fillFileMaterial(m: THREE.MeshPhysicalMaterial, file: MaterialFile | null, error: Error | null): void {
+  const st = fileStates.get(m);
+  if (!st) return; // 已經釋放
+  if (file) {
+    applyMaterialFile(m, file, st.textures);
+    m.visible = true;
+    return;
+  }
+  // 讀不到：洋紅色（一看就知道少了材質），不要整個不見
+  log.warn(error?.message ?? `材質檔 ${st.url} 讀不到`);
+  applyMaterialFile(m, { params: { color: '#ff00ff', roughness: 0.6 } }, st.textures);
+  m.visible = true;
 }
 
 /** 自訂的材質描述：描述裡這個鍵的值 → 材質（例如 ShaderPlugin 登記的 { shaderGraph: '網址' }） */
@@ -463,7 +632,11 @@ export function createMaterial<D extends MaterialDesc>(desc: D, textures: Textur
   else if ('phong' in d) m = new THREE.MeshPhongMaterial(params(d.phong, textures));
   else if ('toon' in d) m = new THREE.MeshToonMaterial(params(d.toon, textures));
   else if ('normal' in d) m = new THREE.MeshNormalMaterial(params(d.normal, textures));
-  else if (Object.keys(d).length === 1 && materialFactories.has(Object.keys(d)[0])) {
+  else if ('material' in d && Object.keys(d).length === 1) {
+    if (typeof d.material !== 'string' || !d.material)
+      throw new Error(`材質 ${JSON.stringify(desc)}：material 要是材質檔的網址，例如 'materials/brick.material.json'`);
+    m = fileMaterial(d.material, textures);
+  } else if (Object.keys(d).length === 1 && materialFactories.has(Object.keys(d)[0])) {
     const key = Object.keys(d)[0];
     m = materialFactories.get(key)!((d as Record<string, unknown>)[key], d as Record<string, unknown>);
   } else if ('shaderGraph' in d)

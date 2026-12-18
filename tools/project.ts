@@ -32,6 +32,7 @@ import { atlasBuildPlugin } from './atlas-build-plugin';
 import { atlasFilesPlugin } from './atlas-files-plugin';
 import { procgenFilesPlugin } from './procgen-files-plugin';
 import { particleFilesPlugin } from './particle-files-plugin';
+import { materialFilesPlugin } from './material-files-plugin';
 import { postfxFilesPlugin } from './postfx-files-plugin';
 import { btFilesPlugin } from './bt-files-plugin';
 import { animsmFilesPlugin } from './animsm-files-plugin';
@@ -55,6 +56,7 @@ const EDITORS = [
   'anim-editor',
   'terrain-editor',
   'postfx-editor',
+  'material-editor',
   'atlas-editor',
   'procgen-editor',
   'obone-viewer',
@@ -97,6 +99,7 @@ export function defineProject(projectDir: string): UserConfig {
       soundFilesPlugin(),
       particleFilesPlugin(),
       postfxFilesPlugin(),
+      materialFilesPlugin(),
       btFilesPlugin(),
       animsmFilesPlugin(),
       terrainFilesPlugin(),

@@ -411,6 +411,11 @@ const inspector = new Inspector($('props'), doc, {
     if (!url) showStatus('專案裡還沒有節點圖：在著色器編輯器新增、儲存後，再回來選「節點圖」', 'warn');
     openShaderEditor(url);
   },
+  materialFiles: () => assets.paths('material'),
+  openMaterial: (url) => {
+    if (!url) showStatus('專案裡還沒有材質檔：在材質編輯器新增、儲存後，再回來選「材質檔」', 'warn');
+    openMaterialEditor(url);
+  },
   behaviorFile: (src) => behaviorFile(src),
   openBehavior: (src) => openBehavior(src),
   openAnim: (src, id) => openAnimEditor(src, id),
@@ -1208,6 +1213,11 @@ uiEditBtn.addEventListener('click', editSceneUI);
 function openShaderEditor(url: string): void {
   const name = url.replace(/^.*\//, '').replace(/\.shader\.json$/, '');
   window.open(`/shader-editor.html${name ? `?file=${encodeURIComponent(name)}` : ''}`, 'hero-shader-editor');
+}
+/** 在另一個分頁打開材質編輯器（url：要開的材質檔；空字串只打開編輯器） */
+function openMaterialEditor(url: string): void {
+  const name = url.replace(/^\.?\/?materials\//, '').replace(/\.material\.json$/, '');
+  window.open(`/material-editor.html${name ? `?file=${encodeURIComponent(name)}` : ''}`, 'hero-material-editor');
 }
 snapBtn.addEventListener('click', toggleSnap);
 spaceBtn.addEventListener('click', toggleSpace);

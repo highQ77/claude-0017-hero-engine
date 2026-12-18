@@ -100,6 +100,18 @@ export const TOOLS: readonly ToolInfo[] = [
 
   // ───── 材質、特效與聲音 ─────
   {
+    id: 'material-editor',
+    href: '/material-editor.html',
+    target: 'hero-material-editor',
+    name: '材質',
+    title: '材質編輯器',
+    desc: '不用節點圖的 PBR 材質：顏色、粗糙度、金屬度、貼圖、透明、玻璃與車漆，在球、方塊、模型上預覽，存成材質檔給很多物件共用。',
+    files: 'public/materials/*.material.json',
+    category: 'fx',
+    icon: '<circle cx="12" cy="12" r="8.5"/><path d="M6.5 9.5a6 6 0 0 1 4-3.5" stroke-linecap="round"/><path d="M3.5 12c2.5 2.5 14.5 2.5 17 0"/>',
+    colors: ['#f2c879', '#b07a1e'],
+  },
+  {
     id: 'shader-editor',
     href: '/shader-editor.html',
     target: 'hero-shader-editor',

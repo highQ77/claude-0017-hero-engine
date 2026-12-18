@@ -7,9 +7,7 @@
       <Transform scale="0.4 0.4 0.4"/>
       <MeshRenderer castShadow="true" receiveShadow="true">
         <geometry sphere="0.5"/>
-        <material>
-          <standard color="#ffa94f" roughness="0.3"/>
-        </material>
+        <material material="materials/ball.material.json"/>
       </MeshRenderer>
     </Entity>
   </Entity>

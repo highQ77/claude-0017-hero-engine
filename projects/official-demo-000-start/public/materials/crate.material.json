@@ -1,0 +1,13 @@
+{
+  "format": "hero-material",
+  "version": 1,
+  "type": "standard",
+  "params": {
+    "color": "#8bd17c",
+    "roughness": 0.6
+  },
+  "editor": {
+    "shape": "box",
+    "environment": "studio"
+  }
+}

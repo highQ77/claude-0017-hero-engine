@@ -1,6 +1,7 @@
 /**
  * 屬性面板的「網格」區塊：形狀與尺寸、材質、陰影等。
- * 形狀用幾何描述（{ box: [1, 2, 1] }），材質用顏色、standard 材質或節點圖（{ shaderGraph: 網址 }）；其他寫法切換到 JSON 編輯。
+ * 形狀用幾何描述（{ box: [1, 2, 1] }），材質用顏色、standard 材質、材質檔（{ material: 網址 }）或節點圖（{ shaderGraph: 網址 }）；
+ * 其他寫法切換到 JSON 編輯。
  */
 import { checkField, colorField, numberField, row, selectField, h, type Field } from './fields';
 
@@ -187,13 +188,28 @@ export function graphOf(m: unknown): string | null {
   return typeof url === 'string' ? url : null;
 }
 
-/** 網格欄位需要編輯器提供的東西（節點圖材質用） */
+/** 材質檔的網址；不是材質檔時是 null */
+export function materialFileOf(m: unknown): string | null {
+  if (!m || typeof m !== 'object' || Array.isArray(m) || Object.keys(m).length !== 1) return null;
+  const url = (m as { material?: unknown }).material;
+  return typeof url === 'string' ? url : null;
+}
+
+/** 網格欄位需要編輯器提供的東西（節點圖、材質檔用） */
 export interface MeshFieldHooks {
   /** 專案裡的節點圖檔網址（shaders/lava.shader.json…） */
   shaderGraphs(): readonly string[];
   /** 在著色器編輯器打開這個節點圖檔 */
   openShader(url: string): void;
+  /** 專案裡的材質檔網址（materials/brick.material.json…） */
+  materialFiles?(): readonly string[];
+  /** 在材質編輯器打開這個材質檔（空字串：打開編輯器、新增一個） */
+  openMaterial?(url: string): void;
 }
+
+type MaterialKind = 'standard' | 'file' | 'graph';
+const kindOf = (m: unknown): MaterialKind =>
+  graphOf(m) !== null ? 'graph' : materialFileOf(m) !== null ? 'file' : 'standard';
 
 /**
  * 建立網格區塊的欄位。回傳 null 代表資料是看不懂的寫法，要改用 JSON 編輯。
@@ -206,7 +222,9 @@ export function meshFields(
 ): { el: HTMLElement; update(data: Json): boolean } | null {
   const geo = readGeometry(data.geometry);
   const graph = graphOf(data.material);
-  const mat = graph !== null ? readMaterial('#ffffff') : readMaterial(data.material);
+  const file = materialFileOf(data.material);
+  const kind = kindOf(data.material);
+  const mat = kind !== 'standard' ? readMaterial('#ffffff') : readMaterial(data.material);
   if (!geo || !mat) return null;
   const el = h('div');
   let current = data;
@@ -235,24 +253,46 @@ export function meshFields(
     return f;
   });
 
-  // 材質種類：一般（顏色、standard）或節點圖
-  const kindSel = selectField(
-    graph !== null ? 'graph' : 'standard',
+  // 材質種類：一般（顏色、standard）、材質檔或節點圖
+  const kindSel = selectField<MaterialKind>(
+    kind,
     [
       ['standard', '一般'],
+      ['file', '材質檔（材質編輯器）'],
       ['graph', '節點圖（著色器編輯器）'],
     ] as const,
-    (kind) => {
-      const first = hooks?.shaderGraphs()[0];
-      if (kind === 'graph' && !first) {
-        kindSel.set('standard');
-        hooks?.openShader('');
-        return;
-      }
-      change({ ...current, material: kind === 'graph' ? { shaderGraph: first } : '#ffffff' }, true, 'material.kind');
+    (k) => {
+      if (k === 'graph') {
+        const first = hooks?.shaderGraphs()[0];
+        if (!first) {
+          kindSel.set(kindOf(current.material));
+          hooks?.openShader('');
+          return;
+        }
+        change({ ...current, material: { shaderGraph: first } }, true, 'material.kind');
+      } else if (k === 'file') {
+        const first = hooks?.materialFiles?.()[0];
+        if (!first) {
+          kindSel.set(kindOf(current.material));
+          hooks?.openMaterial?.('');
+          return;
+        }
+        change({ ...current, material: { material: first } }, true, 'material.kind');
+      } else change({ ...current, material: '#ffffff' }, true, 'material.kind');
     },
   );
   el.append(row('材質', kindSel.el));
+  /** 選單＋「編輯 ↗」 */
+  const pickRow = (label: string, select: Field<string>, title: string, open: () => void) => {
+    const edit = h('button', 'btn', '編輯 ↗');
+    edit.title = title;
+    edit.addEventListener('click', open);
+    const wrap = h('div', 'f-inline');
+    wrap.style.cssText = 'display:flex;gap:6px;align-items:center';
+    select.el.style.flex = '1';
+    wrap.append(select.el, edit);
+    el.append(row(label, wrap));
+  };
   let graphSel: Field<string> | null = null;
   if (graph !== null) {
     const list = [...new Set([graph, ...(hooks?.shaderGraphs() ?? [])])];
@@ -261,14 +301,21 @@ export function meshFields(
       list.map((u) => [u, u.replace(/^shaders\//, '').replace(/\.shader\.json$/, '')] as const),
       (url) => change({ ...current, material: { shaderGraph: url } }, true, 'material.graph'),
     );
-    const edit = h('button', 'btn', '編輯 ↗');
-    edit.title = '在著色器編輯器打開這個節點圖（另一個分頁）；存檔後這裡會自動更新';
-    edit.addEventListener('click', () => hooks?.openShader(current.material ? (graphOf(current.material) ?? '') : ''));
-    const wrap = h('div', 'f-inline');
-    wrap.style.cssText = 'display:flex;gap:6px;align-items:center';
-    graphSel.el.style.flex = '1';
-    wrap.append(graphSel.el, edit);
-    el.append(row('節點圖', wrap));
+    pickRow('節點圖', graphSel, '在著色器編輯器打開這個節點圖（另一個分頁）；存檔後這裡會自動更新', () =>
+      hooks?.openShader(graphOf(current.material) ?? ''),
+    );
+  }
+  let fileSel: Field<string> | null = null;
+  if (file !== null) {
+    const list = [...new Set([file, ...(hooks?.materialFiles?.() ?? [])])];
+    fileSel = selectField(
+      file,
+      list.map((u) => [u, u.replace(/^\.?\/?materials\//, '').replace(/\.material\.json$/, '')] as const),
+      (url) => change({ ...current, material: { material: url } }, true, 'material.file'),
+    );
+    pickRow('材質檔', fileSel, '在材質編輯器打開這個材質檔（另一個分頁）；存檔後這裡會自動更新', () =>
+      hooks?.openMaterial?.(materialFileOf(current.material) ?? ''),
+    );
   }
 
   // 材質
@@ -286,7 +333,7 @@ export function meshFields(
     max: 1,
   });
   const emissive = colorField(m.emissive, (v, done) => setMat({ emissive: v }, done, 'emissive'));
-  if (graph === null)
+  if (kind === 'standard')
     el.append(row('顏色', color.el), row('粗糙度', rough.el), row('金屬感', metal.el), row('發光', emissive.el));
 
   // 其他
@@ -309,11 +356,14 @@ export function meshFields(
     el,
     update(d) {
       const ng = readGeometry(d.geometry);
-      const ngraph = graphOf(d.material);
-      const nm = ngraph !== null ? m : readMaterial(d.material);
+      const nkind = kindOf(d.material);
+      const nm = nkind !== 'standard' ? m : readMaterial(d.material);
       // 形狀、材質種類換了，或改成看不懂的寫法：重建
-      if (!ng || !nm || ng.shape !== g.shape || (ngraph === null) !== (graph === null)) return false;
+      if (!ng || !nm || ng.shape !== g.shape || nkind !== kind) return false;
+      const ngraph = graphOf(d.material);
+      const nfile = materialFileOf(d.material);
       if (ngraph !== null) graphSel?.set(ngraph);
+      if (nfile !== null) fileSel?.set(nfile);
       current = d;
       g = ng;
       m = nm;

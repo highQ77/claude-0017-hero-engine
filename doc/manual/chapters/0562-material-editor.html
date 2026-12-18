@@ -1,0 +1,114 @@
+<!-- group: 核心 -->
+<h1>材質編輯器</h1>
+<p class="lead">材質編輯器是開發時使用的網頁工具，用來做<b>不需要節點圖</b>的材質：顏色、粗糙度、金屬度、發光、透明、貼圖，以及玻璃、車漆、布料這些進階的效果。做好的材質存成<b>材質檔</b> <code>public/materials/名稱.material.json</code>，場景與程式用材質描述 <code>{ material: 'materials/名稱.material.json' }</code> 引用，很多物件共用同一個材質檔，改一次全部跟著變。預覽用引擎本身繪製，看到的就是遊戲裡的樣子。它只在 <code>node hero dev</code> 時提供。</p>
+
+<h2>什麼時候用材質編輯器、什麼時候用著色器編輯器</h2>
+<table>
+  <tr><th></th><th>材質編輯器</th><th><a href="#/shader-editor">著色器編輯器</a></th></tr>
+  <tr><td>做什麼</td><td>一般的寫實材質（PBR）：金屬、塑膠、木頭、玻璃、布</td><td>會動、會變的效果：熔岩、溶解、全像、水面波紋</td></tr>
+  <tr><td>怎麼做</td><td>拉滑桿、選貼圖</td><td>連接節點</td></tr>
+  <tr><td>存成</td><td><code>materials/*.material.json</code></td><td><code>shaders/*.shader.json</code></td></tr>
+  <tr><td>引用</td><td><code>{ material: 網址 }</code></td><td><code>{ shaderGraph: 網址 }</code></td></tr>
+</table>
+
+<h2>開啟</h2>
+<p>執行 <code>node hero dev</code> 後打開 <code>/material-editor.html</code>，或在任何一個編輯器頁首按「工具」，選「材質」。<code>?file=crate</code> 打開 <code>public/materials/crate.material.json</code>（<a href="#/scene-editor">3D 場景編輯器</a>網格的「編輯 ↗」就是這樣打開的）。範例：<code>official-demo-000-start</code> 的地板、箱子、球、金幣。</p>
+
+<h2>畫面配置</h2>
+<ul>
+  <li><b>工具列</b>：第一排是檔案（開啟、新增、複製、改名、刪除、在遊戲裡使用、儲存 ⌘/Ctrl+S）；第二排是復原／重做（⌘/Ctrl+Z）與預覽的設定（形狀、環境、背景、燈光方向、地板、自動旋轉、重設視角、按住比較）。</li>
+  <li><b>左邊</b>：專案的材質檔（縮圖、被幾個場景用到）。「更新縮圖」用目前的形狀與環境重新拍所有縮圖。</li>
+  <li><b>中間</b>：預覽。左鍵拖曳轉動、滾輪縮放、右鍵平移。把圖片檔拖到這裡：匯入並當作顏色貼圖。</li>
+  <li><b>右邊</b>：參數，一組一個區塊（標題可以收合，「重設」把這一組回到預設值）。和預設值不同的欄位名稱會加粗；雙擊或右鍵欄位名稱回到預設值。</li>
+</ul>
+
+<h2>新增：從內建的起點開始</h2>
+<p>「新增」列出常見的材質，數值照真實世界調好：空白、金、鋼、拉絲金屬、亮面塑膠、霧面塑膠、橡膠、木頭、陶瓷、車漆、玻璃、霧面玻璃、水、布、肥皂泡、發光、半透明。選一個再改，比從空白開始快。</p>
+
+<h2>類型：standard 與 physical</h2>
+<ul>
+  <li><b>standard</b>：一般的 PBR（three.js 的 <code>MeshStandardMaterial</code>），大部分的東西用它就好。</li>
+  <li><b>physical</b>：多了清漆（車漆、上漆的木頭）、透射（玻璃、水，光會穿過去並折射）、光澤（sheen，布料、絨毛）、薄膜干涉（肥皂泡、油膜）、高光、各向異性（拉絲金屬）。比較貴，只在需要時用。</li>
+</ul>
+<p>從 physical 換成 standard 時，physical 才有的參數會拿掉（可以復原）。遊戲裡材質檔一律建立成 <code>MeshPhysicalMaterial</code>，standard 的材質檔只是沒有用到那些參數，沒有額外的成本（three.js 只在用到時才把清漆、透射放進著色器）。</p>
+
+<h2>參數</h2>
+<table>
+  <tr><th>分組</th><th>參數</th></tr>
+  <tr><td>基本</td><td>顏色、粗糙度（0 像鏡子，1 完全霧面）、金屬度（金屬 1、其他 0）、反射強度（環境的反射與環境光乘上的倍數）、平面著色、頂點顏色</td></tr>
+  <tr><td>貼圖</td><td>顏色、法線（強度；DirectX 格式的打開「反轉綠色」）、粗糙度（讀綠色通道）、金屬度（讀藍色通道）、AO（讀紅色通道，強度）、凹凸（強度）、透明（讀綠色通道）</td></tr>
+  <tr><td>UV</td><td>重複、位移、旋轉、超出範圍（重複、鏡像重複、延伸邊緣）：套用在這個材質的所有貼圖上</td></tr>
+  <tr><td>發光</td><td>發光顏色、強度（大於 1 時配合後製的光暈會發亮）、發光貼圖</td></tr>
+  <tr><td>透明</td><td>半透明、不透明度、鏤空門檻（alphaTest：樹葉、鐵絲網，不用半透明、陰影也跟著鏤空）、畫哪一面、寫入深度、混合方式</td></tr>
+  <tr><td>physical</td><td>清漆、透射（厚度、折射率、吸收顏色與距離、色散）、光澤、薄膜干涉、高光、各向異性</td></tr>
+  <tr><td>其他</td><td>受霧影響、色調映射</td></tr>
+</table>
+<p>參數下面會提醒常見的問題，例如「要打開半透明，不透明度才有作用」「發光顏色是黑色時強度沒有作用」「光澤顏色是黑色，看不到光澤」。</p>
+
+<h2>貼圖</h2>
+<ul>
+  <li>每個貼圖欄位可以從選單選專案 <code>public</code> 裡的圖片（.png、.jpg、.webp、.avif、.gif），或按「匯入…」從電腦選一張（複製到 <code>public/textures/</code>，同名時會問要不要覆蓋），也可以直接把圖片檔拖到那一列。</li>
+  <li>色彩空間自動判斷：顏色、發光、光澤顏色、高光顏色是 sRGB，其他（法線、粗糙度…）是線性的資料。</li>
+  <li>同一張圖片在遊戲裡依「網址＋重複／位移／旋轉」共用：設定一樣的材質共用一張，不一樣的各自一份，改一個材質的重複次數不會影響另一個。</li>
+</ul>
+
+<h2>預覽</h2>
+<ul>
+  <li><b>形狀</b>：球、方塊、平面、圓柱、圓環、環結，或「模型…」選專案的 .glb、.gltf（縮放到差不多大，放在中間）。模型有好幾個材質時，可以選只套在其中一個上，其他的保持原本的材質。</li>
+  <li><b>環境</b>：攝影棚（中性的漸層天空，主光在左上方）、白天、黃昏、夜晚（<a href="#/lighting">真實光影</a>）、專案的全景圖（.hdr）、外觀預設檔（有光線的後製預設檔）。金屬、玻璃的樣子大部分來自反射的環境，換幾個環境看看比較準。</li>
+  <li><b>背景</b>：天空、深色、棋盤格（看透明、玻璃）。<b>燈光</b>滑桿轉太陽的方向（全景圖時轉全景圖）。</li>
+  <li><b>按住比較</b>（或按住 B）：暫時顯示存檔時的樣子，放開回到正在編輯的。</li>
+</ul>
+<p>預覽形狀、環境、背景會記在材質檔的 <code>editor</code> 欄位（遊戲不看），下次打開同一個材質用一樣的預覽。</p>
+
+<h2>存檔</h2>
+<p>存成 <code>public/materials/名稱.material.json</code>（名稱可以放在一層資料夾裡，例如 <code>metal/gold</code>），只寫和預設值不同的參數。存檔後，開著的遊戲與 3D 場景編輯器裡用到它的物件<b>立刻更新</b>（只改數值時不重新編譯著色器）。改名時，場景檔、預製物件裡引用它的地方一起改。刪除用到的材質檔時會列出場景；之後那些物件會顯示成洋紅色（一看就知道少了材質）。編輯中的內容自動備份在瀏覽器裡，沒存檔就關掉時，下次打開會問要不要恢復。縮圖存在 <code>node_modules/.cache/hero-material/</code>，不會發佈。</p>
+
+<h2>在遊戲裡使用</h2>
+<ul>
+  <li><b>3D 場景編輯器</b>：選一個網格，「材質」選「材質檔（材質編輯器）」，再選哪一個材質檔；「編輯 ↗」在另一個分頁用材質編輯器打開它。專案裡還沒有材質檔時，選「材質檔」會直接打開材質編輯器。</li>
+  <li><b>場景檔</b>：<code>&lt;material material="materials/crate.material.json"/&gt;</code>。載入場景時會先下載場景（含預製物件）用到的材質檔，物件一出現就是對的材質。</li>
+  <li><b>程式</b>：材質描述 <code>{ material: 網址 }</code> 用在任何寫材質描述的地方（<code>spawn.mesh</code>、<code>MeshRenderer</code>、<code>create.material</code>）。</li>
+</ul>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="用材質檔">
+import { loadMaterialFile, materialFileToDesc, spawn } from '@engine/render';
+import { world } from './engine';
+
+// 很多物件共用同一個材質檔
+for (let i = 0; i < 10; i++)
+  spawn.mesh(world, { geometry: { box: 1 }, material: { material: 'materials/crate.material.json' }, position: [i * 1.5, 0.5, 0] });
+
+// 程式動態建立時，先下載可以避免物件晚一兩幀才出現
+await loadMaterialFile('materials/gold.material.json');
+
+// 拿材質檔當起點，在程式裡再改（變成一般的描述，不會跟著材質檔更新）
+const desc = materialFileToDesc(await loadMaterialFile('materials/gold.material.json'));
+spawn.mesh(world, { geometry: { sphere: 0.5 }, material: { standard: { ...desc.standard, color: '#c0c0c0' } } });
+</script>
+<div class="note"><p>同一個材質檔在遊戲裡是<b>同一個材質</b>：不要在執行中直接改它的顏色（會影響所有用到的物件）。要個別變化時，用 <code>materialFileToDesc</code> 轉成一般的描述再改，或用 <code>create.material</code> 建立自己的一份。</p></div>
+
+<h2>材質檔的格式</h2>
+<script type="text/plain" class="example" data-lang="json" data-run="false" data-title="public/materials/crate.material.json">
+{
+  "format": "hero-material",
+  "version": 1,
+  "type": "standard",
+  "params": {
+    "color": "#8b5a2b",
+    "roughness": 0.8,
+    "map": "textures/crate.png",
+    "normalMap": "textures/crate_n.png",
+    "repeat": 2
+  },
+  "editor": {
+    "shape": "box",
+    "environment": "studio"
+  }
+}
+</script>
+<ul>
+  <li><code>type</code>：<code>standard</code> 或 <code>physical</code>。</li>
+  <li><code>params</code>：和材質描述 <code>{ standard: … }</code> 裡的寫法一樣：顏色寫 <code>"#rrggbb"</code>、貼圖寫相對於 <code>public</code> 的網址、<code>side</code>／<code>blending</code>／<code>wrap</code> 寫名稱、<code>repeat</code> 與 <code>normalScale</code> 可以寫一個數字或 <code>[x, y]</code>、<code>rotation</code> 是弧度。<code>attenuationDistance</code> 寫 0 代表不吸收（JSON 不能寫無限大）。</li>
+  <li><code>editor</code>：編輯器的預覽設定，遊戲不看。</li>
+</ul>
+<p>讀檔時會檢查：不認得的參數、型別、數值範圍、standard 用了 physical 才有的參數、貼圖不是圖片，一次列出全部的問題（開發伺服器拒絕存不正確的檔案）。</p>

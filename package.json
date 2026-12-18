@@ -23,7 +23,8 @@
     "fix": "biome check --write",
     "check": "biome ci",
     "check:terrain-editor": "node tools/check-terrain-editor.mjs",
-    "check:postfx-editor": "node tools/check-postfx-editor.mjs"
+    "check:postfx-editor": "node tools/check-postfx-editor.mjs",
+    "check:material-editor": "node tools/check-material-editor.mjs"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.14.0",

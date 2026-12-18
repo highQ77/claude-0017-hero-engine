@@ -1,0 +1,13 @@
+{
+  "format": "hero-material",
+  "version": 1,
+  "type": "standard",
+  "params": {
+    "color": "#ffa94f",
+    "roughness": 0.3
+  },
+  "editor": {
+    "shape": "sphere",
+    "environment": "studio"
+  }
+}

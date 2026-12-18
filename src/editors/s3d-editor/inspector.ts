@@ -72,6 +72,10 @@ export interface InspectorHooks {
   shaderGraphs(): readonly string[];
   /** 在著色器編輯器打開節點圖檔（空字串：打開編輯器、新增一個） */
   openShader(url: string): void;
+  /** 專案裡的材質檔網址（網格材質選「材質檔」用） */
+  materialFiles(): readonly string[];
+  /** 在材質編輯器打開材質檔（空字串：打開編輯器、新增一個） */
+  openMaterial(url: string): void;
   /** 讀行為樹檔案（AI 大腦的黑板欄位用；讀不到時是 null） */
   behaviorFile(src: string): Promise<BTFile | null>;
   /** 用行為樹編輯器打開行為樹檔案 */
@@ -353,6 +357,8 @@ export class Inspector {
       const mesh = meshFields((data ?? {}) as Json, change, {
         shaderGraphs: () => this.hooks.shaderGraphs(),
         openShader: (url) => this.hooks.openShader(url),
+        materialFiles: () => this.hooks.materialFiles(),
+        openMaterial: (url) => this.hooks.openMaterial(url),
       });
       if (mesh) {
         body.append(mesh.el);

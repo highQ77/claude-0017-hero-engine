@@ -1691,3 +1691,88 @@ console.log(encodeMeshFile(data).byteLength);
 const arrays: MeshArrays = decodeMeshFile(encodeMeshFile({ vertices: [0, 0, 0, 1, 0, 0, 0, 0, 1] }));
 console.log(arrays.vertices instanceof Float32Array);
 ```
+
+## loadMaterialFile
+下載材質檔（材質編輯器存的 `.material.json`，同一個網址只下載一次）。材質描述寫 `{ material: 網址 }` 就能用；場景檔用到的會在載入場景時先下載（不用自己呼叫）。這裡用 Blob 網址代替。
+
+```ts
+spawn.camera(world, { position: [0, 1.5, 3], target: [0, 0, 0] });
+spawn.defaultLights(world);
+const file = createMaterialFileExample();
+const url = URL.createObjectURL(new Blob([stringifyMaterialFile(file)]));
+await loadMaterialFile(url);
+spawn.mesh(world, { geometry: { sphere: 0.8 }, material: { material: url } });
+engine.start();
+
+function createMaterialFileExample(): MaterialFile {
+  return parseMaterialFile({ format: 'hero-material', version: 1, type: 'standard', params: { color: '#d4a017', metalness: 1, roughness: 0.3 } });
+}
+```
+
+## parseMaterialFile
+讀取材質檔（文字或解析好的 JSON）。格式不對時丟出錯誤，一次列出全部的問題（不認得的參數、型別、範圍）。
+
+```ts
+try {
+  parseMaterialFile({ format: 'hero-material', version: 1, type: 'standard', params: { roughness: 2, clearcoat: 1 } });
+} catch (error) {
+  console.log((error as Error).message);
+}
+```
+
+## stringifyMaterialFile
+材質檔轉成文字：參數只留和預設值不同的、順序固定，存檔與比對差異都穩定。
+
+```ts
+const file = parseMaterialFile({
+  format: 'hero-material', version: 1, type: 'physical',
+  params: { clearcoat: 1, color: '#B01020', roughness: 1, metalness: 0.4 },
+});
+console.log(stringifyMaterialFile(file));
+```
+
+## materialFileToDesc
+材質檔轉成一般的材質描述（`{ standard: … }` 或 `{ physical: … }`）：想在程式裡拿來再改的時候用。
+
+```ts
+spawn.camera(world, { position: [0, 1.5, 3], target: [0, 0, 0] });
+spawn.defaultLights(world);
+const file = parseMaterialFile({ format: 'hero-material', version: 1, type: 'standard', params: { color: '#3a86ff', roughness: 0.4 } });
+const desc = materialFileToDesc(file);
+spawn.mesh(world, { geometry: { box: [1, 1, 1] }, material: { standard: { ...desc.standard, color: '#ff006e' } } });
+engine.start();
+```
+
+## registerMaterialFile
+直接登記材質檔的內容（不用下載）：之後材質描述 `{ material: 名稱 }` 就拿得到；登記新的內容時，用到它的材質立刻更新。
+
+```ts
+spawn.camera(world, { position: [0, 1.5, 3], target: [0, 0, 0] });
+spawn.defaultLights(world);
+const gold = (roughness: number) =>
+  parseMaterialFile({ format: 'hero-material', version: 1, type: 'standard', params: { color: '#d4a017', metalness: 1, roughness } });
+registerMaterialFile('my:gold', gold(0.2));
+spawn.mesh(world, { geometry: { torus: [0.6, 0.2] }, material: { material: 'my:gold' } });
+engine.start();
+setTimeout(() => registerMaterialFile('my:gold', gold(0.8)), 1000); // 一秒後變霧面
+```
+
+## MaterialFile
+材質檔的內容：`type`（standard 或 physical）、`params`（和材質描述的參數一樣的寫法，只寫和預設值不同的）、`editor`（編輯器用，遊戲不看）。
+
+```ts
+const file: MaterialFile = {
+  format: 'hero-material', version: 1, type: 'standard',
+  params: { color: '#8b5a2b', roughness: 0.8, map: 'textures/wood.png', repeat: [2, 2] },
+};
+console.log(materialFileToDesc(file));
+```
+
+## MaterialFileType
+材質檔的種類：`'standard'`（一般的 PBR）或 `'physical'`（多了清漆、透射、光澤、薄膜干涉等）。
+
+```ts
+const type: MaterialFileType = 'physical';
+const glass = parseMaterialFile({ format: 'hero-material', version: 1, type, params: { transmission: 1, roughness: 0, ior: 1.5 } });
+console.log(glass.type);
+```

@@ -1,0 +1,15 @@
+{
+  "format": "hero-material",
+  "version": 1,
+  "type": "standard",
+  "params": {
+    "color": "#8d97a8",
+    "roughness": 0.85,
+    "map": "textures/checker.png",
+    "repeat": 10
+  },
+  "editor": {
+    "shape": "plane",
+    "environment": "studio"
+  }
+}

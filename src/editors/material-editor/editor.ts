@@ -1,0 +1,1201 @@
+/**
+ * 材質編輯器：不用節點圖的 PBR 材質，存成 public/materials/<名稱>.material.json（src/render/materialFile.ts），
+ * 場景與程式用材質描述 { material: 'materials/名稱.material.json' } 引用，很多物件共用同一個材質檔。
+ *
+ * - 左：專案裡的材質檔（縮圖、被幾個場景用到）
+ * - 中：用引擎本身畫的預覽（球、方塊…或專案的模型；攝影棚、真實光影、全景圖、外觀預設檔；棋盤格背景看透明）
+ * - 右：參數（依 MATERIAL_PARAMS 分組；physical 才有的清漆、透射、光澤…在 type 是 physical 時出現）
+ * 網址參數：?file=brick（或 brick.material.json）打開這個檔案（3D 場景編輯器的「編輯 ↗」用）。
+ */
+import { parsePostFxFile } from '../../postfx/postfxFile';
+import type { EnvironmentSettings } from '../../render/environmentSettings';
+import {
+  MATERIAL_FORMAT,
+  MATERIAL_PARAM_GROUPS,
+  MATERIAL_PARAMS,
+  MATERIAL_VERSION,
+  type MaterialFile,
+  type MaterialFileType,
+  type MaterialParamGroup,
+  type MaterialParamInfo,
+  checkMaterialFile,
+  cleanMaterialParams,
+  stringifyMaterialFile,
+} from '../../render/materialFile';
+import { checkRow, colorRow, selectRow, sliderRow } from '../postfx-editor/controls';
+import { showAlert, showConfirm, showPrompt } from '../shared/dialog';
+import { h } from '../shared/dom';
+import { storage } from '../shared/storage';
+import {
+  type FileInfo,
+  type TextureInfo,
+  deleteMaterialFile,
+  fileNameOf,
+  importTexture,
+  listLooks,
+  listMaterialFiles,
+  listModels,
+  listPanoramas,
+  listTextures,
+  materialUrlOf,
+  materialUsage,
+  readMaterialFile,
+  renameMaterialFile,
+  shortNameOf,
+  thumbUrl,
+  writeMaterialFile,
+  writeThumb,
+} from './files';
+import {
+  BUILTIN_ENVIRONMENTS,
+  MaterialPreview,
+  PREVIEW_SHAPES,
+  type PreviewBackground,
+  type PreviewShape,
+} from './preview';
+import { STARTERS, type Starter } from './starters';
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const KEY = 'hero-material-editor';
+const params = new URLSearchParams(location.search);
+
+// ───────── 狀態 ─────────
+
+/** 正在編輯的內容（params 只有設定過的；沒寫的是預設值） */
+interface Doc {
+  type: MaterialFileType;
+  params: Record<string, unknown>;
+}
+
+let doc: Doc = { type: 'standard', params: {} };
+let fileName: string | null = null;
+let savedText = '';
+/** 存檔時的內容（按住比較用） */
+let savedFile: MaterialFile | null = null;
+let files: FileInfo[] = [];
+let usage: Record<string, string[]> = {};
+let textures: TextureInfo[] = [];
+let models: { path: string }[] = [];
+/** 外觀預設檔（有光線的後製預設檔）：路徑 → 光線 */
+const looks = new Map<string, Partial<EnvironmentSettings>>();
+let panoramas: { path: string }[] = [];
+/** 材質檔的編輯器資料（預覽形狀、環境…） */
+let editorMeta: Record<string, unknown> = {};
+let thumbVersion = Date.now();
+const collapsed = new Set<string>(
+  storage.getJson<string[]>(`${KEY}/collapsed`, ['uv', 'other', 'specular', 'iridescence', 'anisotropy']),
+);
+
+const preview = new MaterialPreview($('view'));
+
+const undoStack: string[] = [];
+const redoStack: string[] = [];
+let pending: string | null = null;
+const snapshot = () => JSON.stringify(doc);
+const restore = (text: string) => {
+  doc = JSON.parse(text) as Doc;
+};
+
+/** 目前的內容寫成材質檔 */
+function toFile(withEditor = true): MaterialFile {
+  const file: MaterialFile = {
+    format: MATERIAL_FORMAT,
+    version: MATERIAL_VERSION,
+    type: doc.type,
+    params: cleanMaterialParams(doc.type, doc.params),
+  };
+  if (withEditor && Object.keys(editorMeta).length) file.editor = editorMeta;
+  return file;
+}
+/** 存檔的文字（不含編輯器資料：比較有沒有改過用） */
+const contentText = () => stringifyMaterialFile(toFile(false));
+const isDirty = () => fileName === null || contentText() !== savedText;
+/** 有會弄丟的修改（還沒存檔的新材質只在改過之後才算） */
+const hasChanges = () => (fileName === null ? undoStack.length > 0 : contentText() !== savedText);
+
+/**
+ * 修改。done 為 false 代表還在拖曳（只更新預覽，放開時才記錄復原）。
+ * rebuild：要重畫參數面板（換類型、清除貼圖…）
+ */
+function change(fn: () => void, done = true, rebuild = false): void {
+  if (pending === null) pending = snapshot();
+  fn();
+  pushPreview();
+  if (done) {
+    const before = pending;
+    pending = null;
+    if (before !== snapshot()) {
+      undoStack.push(before);
+      if (undoStack.length > 200) undoStack.shift();
+      redoStack.length = 0;
+    }
+    backup();
+    refreshHeader();
+    updateNotes();
+  }
+  if (rebuild) renderParams();
+}
+
+/** 設定一個參數（和預設值一樣時拿掉） */
+function setParam(key: string, value: unknown, done = true, rebuild = false): void {
+  change(
+    () => {
+      const info = MATERIAL_PARAMS.find((p) => p.key === key);
+      if (value === undefined || value === null || (info && JSON.stringify(info.default) === JSON.stringify(value)))
+        delete doc.params[key];
+      else doc.params[key] = value;
+    },
+    done,
+    rebuild,
+  );
+}
+
+/** 參數現在的值（沒寫時是預設值） */
+const valueOf = (info: MaterialParamInfo): unknown => (info.key in doc.params ? doc.params[info.key] : info.default);
+
+function pushPreview(): void {
+  if (comparing && savedFile) preview.setMaterial(savedFile);
+  else preview.setMaterial({ params: cleanMaterialParams(doc.type, doc.params) });
+}
+
+function undo(): void {
+  const prev = undoStack.pop();
+  if (!prev) return;
+  redoStack.push(snapshot());
+  restore(prev);
+  afterHistory();
+}
+function redo(): void {
+  const next = redoStack.pop();
+  if (!next) return;
+  undoStack.push(snapshot());
+  restore(next);
+  afterHistory();
+}
+function afterHistory(): void {
+  pushPreview();
+  renderParams();
+  refreshHeader();
+  backup();
+}
+
+/** 自動備份（瀏覽器關掉、當掉時還找得回來） */
+let backupTimer = 0;
+function backup(): void {
+  clearTimeout(backupTimer);
+  backupTimer = window.setTimeout(() => {
+    if (isDirty()) storage.setJson(`${KEY}/backup`, { fileName, text: contentText(), time: Date.now() });
+    else storage.remove(`${KEY}/backup`);
+  }, 800);
+}
+
+// ───────── 訊息 ─────────
+
+let toastTimer = 0;
+function toast(message: string, error = false): void {
+  const el = $('toast');
+  el.textContent = message;
+  el.classList.toggle('error', error);
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => el.classList.remove('show'), error ? 5000 : 2400);
+}
+
+function refreshHeader(): void {
+  const dirty = isDirty();
+  $('docName').textContent = `${fileName ? materialUrlOf(fileName) : '（還沒存檔的新材質）'}${dirty ? ' ●' : ''}`;
+  $('docName').title = dirty ? '有還沒存檔的修改' : '';
+  $<HTMLButtonElement>('undoBtn').disabled = undoStack.length === 0;
+  $<HTMLButtonElement>('redoBtn').disabled = redoStack.length === 0;
+  $<HTMLButtonElement>('renameBtn').disabled = fileName === null;
+  $<HTMLButtonElement>('deleteBtn').disabled = fileName === null;
+  $<HTMLButtonElement>('compareBtn').disabled = savedFile === null;
+  document.title = `${fileName ? shortNameOf(fileName) : '新材質'}${dirty ? ' ●' : ''} - 材質編輯器`;
+}
+
+// ───────── 檔案 ─────────
+
+async function refreshFiles(): Promise<void> {
+  try {
+    [files, usage] = await Promise.all([listMaterialFiles(), materialUsage()]);
+  } catch (error) {
+    toast(`讀取檔案清單失敗：${(error as Error).message}`, true);
+  }
+  renderFileSelect();
+  renderList();
+}
+
+function renderFileSelect(): void {
+  const sel = $<HTMLSelectElement>('fileSelect');
+  sel.textContent = '';
+  if (fileName === null) {
+    const o = h('option', '', '（還沒存檔的新材質）');
+    o.value = '';
+    sel.append(o);
+  }
+  for (const f of files) {
+    const o = h('option', '', shortNameOf(f.name));
+    o.value = f.name;
+    sel.append(o);
+  }
+  sel.value = fileName ?? '';
+}
+
+function renderList(): void {
+  const list = $('mats');
+  list.textContent = '';
+  if (!files.length)
+    list.append(
+      h('div', 'hint empty', '還沒有材質檔。按「新增」從內建的起點（金屬、玻璃、布…）開始，存檔後會出現在這裡。'),
+    );
+  for (const f of files) {
+    const card = h('div', `mat${f.name === fileName ? ' selected' : ''}`);
+    const img = h('img', 'thumb');
+    img.src = thumbUrl(f.name, thumbVersion);
+    img.alt = '';
+    img.addEventListener('error', () => img.removeAttribute('src'), { once: true });
+    const name = h('div', 'm-name', shortNameOf(f.name));
+    const used = usage[materialUrlOf(f.name)] ?? [];
+    const small = h('small');
+    if (used.length) {
+      const u = h('span', 'uses', `${used.length} 個場景`);
+      u.title = used.join('\n');
+      small.append(u);
+    } else small.textContent = '沒有場景引用';
+    name.append(small);
+    card.append(img, name);
+    card.title = `${materialUrlOf(f.name)}\n點一下打開`;
+    card.addEventListener('click', () => void openFile(f.name));
+    list.append(card);
+  }
+}
+
+/** 換成這個材質檔的內容 */
+function load(file: MaterialFile, name: string | null): void {
+  fileName = name;
+  doc = { type: file.type, params: { ...file.params } };
+  editorMeta = { ...(file.editor ?? {}) };
+  savedFile = name === null ? null : { ...file, params: cleanMaterialParams(file.type, file.params) };
+  savedText = name === null ? '' : contentText();
+  undoStack.length = redoStack.length = 0;
+  pending = null;
+  preview.releaseTextures();
+  pushPreview();
+  renderParams();
+  refreshHeader();
+  renderFileSelect();
+  renderList();
+  applyPreviewMeta();
+}
+
+/** 打開材質檔（有沒存的修改時先問） */
+async function openFile(name: string): Promise<void> {
+  if (name === fileName) return;
+  if (hasChanges() && !(await showConfirm('目前的修改還沒存檔，要放棄嗎？', { ok: '放棄修改', danger: true }))) {
+    renderFileSelect();
+    return;
+  }
+  try {
+    const file = await readMaterialFile(name);
+    load(file, name);
+    // 有自動備份（上次沒存就關掉）時問要不要恢復
+    const b = storage.getJson<{ fileName: string | null; text: string } | null>(`${KEY}/backup`, null);
+    if (b && b.fileName === name && b.text !== savedText) {
+      if (await showConfirm(`${name} 有上次沒存檔的修改（自動備份），要恢復嗎？`, { ok: '恢復' })) {
+        const restored = JSON.parse(b.text) as MaterialFile;
+        undoStack.push(snapshot());
+        doc = { type: restored.type, params: { ...restored.params } };
+        afterHistory();
+      } else storage.remove(`${KEY}/backup`);
+    }
+    storage.set(`${KEY}/last-file`, name);
+  } catch (error) {
+    toast(`打開 ${name} 失敗：${(error as Error).message}`, true);
+  }
+}
+
+function suggestName(): string {
+  let i = 1;
+  let n = 'material';
+  while (files.some((f) => f.name === `${n}.material.json`)) n = `material-${++i}`;
+  return n;
+}
+
+const validateName =
+  (allow: string | null = null) =>
+  (v: string) =>
+    fileNameOf(v)
+      ? fileNameOf(v) !== allow && files.some((f) => f.name === fileNameOf(v))
+        ? '已經有這個名稱了'
+        : null
+      : '只能用英數字、-、_（可以放在一層資料夾裡：metal/gold）';
+
+async function save(): Promise<void> {
+  let name = fileName;
+  if (name === null) {
+    const input = await showPrompt('材質檔的名稱（英數字、-、_；可以有一層資料夾，例如 metal/gold）', suggestName(), {
+      ok: '儲存',
+      validate: validateName(),
+    });
+    if (input === null) return;
+    name = fileNameOf(input)!;
+  }
+  await saveAs(name);
+}
+
+async function saveAs(name: string): Promise<void> {
+  const errors = checkMaterialFile(toFile());
+  if (errors.length) return void showAlert(`不能存檔：\n${errors.join('\n')}`);
+  editorMeta = { ...editorMeta, ...previewMeta() };
+  try {
+    const file = toFile();
+    await writeMaterialFile(name, file);
+    fileName = name;
+    savedText = contentText();
+    savedFile = toFile(false);
+    storage.remove(`${KEY}/backup`);
+    storage.set(`${KEY}/last-file`, name);
+    toast(`已存檔：public/materials/${name}`);
+    await refreshFiles();
+    refreshHeader();
+    void captureThumb(name);
+  } catch (error) {
+    toast(`存檔失敗：${(error as Error).message}`, true);
+  }
+}
+
+async function newFile(): Promise<void> {
+  if (hasChanges() && !(await showConfirm('目前的修改還沒存檔，要放棄嗎？', { ok: '放棄修改', danger: true }))) return;
+  const s = await pickStarter();
+  if (!s) return;
+  load({ format: MATERIAL_FORMAT, version: MATERIAL_VERSION, type: s.type, params: { ...s.params } }, null);
+  toast(`從「${s.name}」開始；按「儲存」取名字存檔`);
+}
+
+/** 選起點的對話框 */
+function pickStarter(): Promise<Starter | null> {
+  return new Promise((resolve) => {
+    const back = h('div', 'dlg-backdrop');
+    const box = h('div', 'dlg');
+    box.style.width = 'min(640px, 94vw)';
+    box.append(h('div', 'dlg-title', '新增材質：從哪裡開始？'));
+    const grid = h('div', 'starters');
+    const done = (v: Starter | null) => {
+      back.remove();
+      resolve(v);
+    };
+    for (const s of STARTERS) {
+      const b = h('button');
+      const sw = h('span', 'sw');
+      const color = String(s.params.color ?? (s.params.transmission ? '#d8ecf5' : '#ffffff'));
+      const glow = s.params.emissive ? String(s.params.emissive) : null;
+      sw.style.background = glow ? glow : color;
+      b.append(sw, h('b', '', s.name), h('span', 'hint', s.desc));
+      b.title = `${s.type}：${JSON.stringify(s.params)}`;
+      b.addEventListener('click', () => done(s));
+      grid.append(b);
+    }
+    box.append(grid);
+    const actions = h('div', 'dlg-actions');
+    const cancel = h('button', '', '取消');
+    cancel.addEventListener('click', () => done(null));
+    actions.append(cancel);
+    box.append(actions);
+    back.append(box);
+    back.addEventListener('click', (e) => {
+      if (e.target === back) done(null);
+    });
+    document.body.append(back);
+  });
+}
+
+async function duplicate(): Promise<void> {
+  const base = fileName ? shortNameOf(fileName) : suggestName();
+  const input = await showPrompt('複製成新的材質檔：名稱', `${base}-copy`, { ok: '複製', validate: validateName() });
+  if (input === null) return;
+  await saveAs(fileNameOf(input)!);
+}
+
+async function rename(): Promise<void> {
+  if (fileName === null) return void toast('還沒存檔，先按「儲存」', true);
+  const from = fileName;
+  const input = await showPrompt('新的名稱（英數字、-、_；可以有一層資料夾）', shortNameOf(from), {
+    ok: '改名',
+    validate: validateName(from),
+  });
+  if (input === null || fileNameOf(input) === from) return;
+  const to = fileNameOf(input)!;
+  try {
+    const affected = await renameMaterialFile(from, to, true);
+    if (
+      affected.length &&
+      !(await showConfirm(`這些場景、預製物件引用了它，會一起改成新的路徑：\n${affected.join('\n')}`, { ok: '改名' }))
+    )
+      return;
+    await renameMaterialFile(from, to);
+    fileName = to;
+    storage.set(`${KEY}/last-file`, to);
+    toast(`已改名為 ${to}${affected.length ? `（改了 ${affected.length} 個檔案的引用）` : ''}`);
+    await refreshFiles();
+    refreshHeader();
+  } catch (error) {
+    toast(`改名失敗：${(error as Error).message}`, true);
+  }
+}
+
+async function remove(): Promise<void> {
+  if (fileName === null) return;
+  const used = usage[materialUrlOf(fileName)] ?? [];
+  const msg = used.length
+    ? `${fileName} 被這些場景用到，刪除後那些物件會顯示成洋紅色：\n${used.join('\n')}\n\n確定要刪除嗎？`
+    : `確定要刪除 ${fileName} 嗎？`;
+  if (!(await showConfirm(msg, { ok: '刪除', danger: true }))) return;
+  try {
+    await deleteMaterialFile(fileName);
+    toast(`已刪除 ${fileName}`);
+    fileName = null;
+    savedFile = null;
+    await refreshFiles();
+    if (files.length) await openFile(files[0].name);
+    else load({ format: MATERIAL_FORMAT, version: MATERIAL_VERSION, type: 'standard', params: {} }, null);
+  } catch (error) {
+    toast(`刪除失敗：${(error as Error).message}`, true);
+  }
+}
+
+// ───────── 縮圖 ─────────
+
+async function captureThumb(name: string): Promise<void> {
+  // 等兩幀：參數剛換過，第一幀可能還在建立管線、載入貼圖
+  await preview.capture(4);
+  await new Promise((r) => setTimeout(r, 150));
+  await preview.capture(4);
+  const c = await preview.capture(128);
+  try {
+    await writeThumb(name, c.toDataURL('image/png'));
+    thumbVersion = Date.now();
+    renderList();
+  } catch {
+    // 縮圖存不了不影響存檔
+  }
+}
+
+async function refreshAllThumbs(): Promise<void> {
+  const btn = $<HTMLButtonElement>('thumbsBtn');
+  btn.disabled = true;
+  try {
+    for (const f of files) {
+      try {
+        const file = await readMaterialFile(f.name);
+        preview.setMaterial(file);
+        await new Promise((r) => setTimeout(r, 300));
+        await preview.capture(4);
+        const c = await preview.capture(128);
+        await writeThumb(f.name, c.toDataURL('image/png'));
+      } catch {
+        // 讀不到的略過
+      }
+    }
+  } finally {
+    btn.disabled = false;
+    thumbVersion = Date.now();
+    pushPreview();
+    renderList();
+  }
+}
+
+// ───────── 預覽的設定（形狀、環境、背景） ─────────
+
+interface PreviewMeta {
+  shape: PreviewShape;
+  model: string;
+  target: string;
+  environment: string;
+  background: PreviewBackground;
+  floor: boolean;
+  light: number;
+}
+
+const prefs = (): PreviewMeta => ({
+  shape: 'sphere',
+  model: '',
+  target: '*',
+  environment: 'studio',
+  background: 'sky',
+  floor: true,
+  light: 0,
+  ...storage.getJson<Partial<PreviewMeta>>(`${KEY}/preview`, {}),
+});
+let view: PreviewMeta = prefs();
+
+/** 存進材質檔 editor 欄位的預覽設定 */
+const previewMeta = (): Record<string, unknown> => ({
+  shape: view.shape,
+  ...(view.shape === 'model' ? { model: view.model, target: view.target } : {}),
+  environment: view.environment,
+  ...(view.background !== 'sky' ? { background: view.background } : {}),
+});
+
+/** 打開材質檔時用它記下的預覽設定 */
+function applyPreviewMeta(): void {
+  const m = editorMeta as Partial<PreviewMeta>;
+  const next = { ...view };
+  if (typeof m.shape === 'string' && PREVIEW_SHAPES.some(([s]) => s === m.shape)) next.shape = m.shape;
+  if (typeof m.model === 'string') next.model = m.model;
+  if (typeof m.target === 'string') next.target = m.target;
+  if (typeof m.environment === 'string' && envOptions().some(([v]) => v === m.environment))
+    next.environment = m.environment;
+  if (m.background === 'sky' || m.background === 'dark' || m.background === 'checker') next.background = m.background;
+  setView(next);
+}
+
+function envOptions(): [string, string][] {
+  return [
+    ...Object.entries(BUILTIN_ENVIRONMENTS).map(([k, e]): [string, string] => [k, `環境：${e.label}`]),
+    ...panoramas.map((p): [string, string] => [`hdr:${p.path}`, `全景圖：${p.path.split('/').pop()}`]),
+    ...[...looks.keys()].map((p): [string, string] => [
+      `look:${p}`,
+      `外觀：${p
+        .split('/')
+        .pop()
+        ?.replace(/\.postfx\.json$/, '')}`,
+    ]),
+  ];
+}
+
+function envOf(key: string): Partial<EnvironmentSettings> {
+  if (key.startsWith('hdr:')) return { skyMode: 'hdr', hdr: key.slice(4), sun: 2, exposure: 0.6 };
+  if (key.startsWith('look:')) return looks.get(key.slice(5)) ?? BUILTIN_ENVIRONMENTS.studio.env;
+  return (BUILTIN_ENVIRONMENTS[key] ?? BUILTIN_ENVIRONMENTS.studio).env;
+}
+
+function setView(next: PreviewMeta): void {
+  const prev = view;
+  view = next;
+  storage.setJson(`${KEY}/preview`, view);
+  if (prev.shape !== next.shape || prev.model !== next.model || prev.target !== next.target || !shapeApplied) {
+    if (next.shape === 'model' && !next.model && models.length) next.model = models[0].path;
+    preview.setShape(next.shape, next.model, next.target);
+    shapeApplied = true;
+  }
+  if (prev.environment !== next.environment || !envApplied) {
+    preview.setEnvironment(envOf(next.environment));
+    envApplied = true;
+  }
+  preview.setBackground(next.background);
+  preview.setFloor(next.floor);
+  preview.setLightAngle(next.light);
+  renderViewControls();
+}
+let shapeApplied = false;
+let envApplied = false;
+
+function fillSelect(sel: HTMLSelectElement, options: readonly (readonly [string, string])[], value: string): void {
+  sel.textContent = '';
+  for (const [v, text] of options) {
+    const o = h('option', '', text);
+    o.value = v;
+    sel.append(o);
+  }
+  sel.value = value;
+}
+
+function renderViewControls(): void {
+  fillSelect($<HTMLSelectElement>('shapeSelect'), PREVIEW_SHAPES, view.shape);
+  const modelSel = $<HTMLSelectElement>('modelSelect');
+  modelSel.hidden = view.shape !== 'model';
+  fillSelect(
+    modelSel,
+    models.length ? models.map((m) => [m.path, m.path] as const) : [['', '（專案裡沒有 .glb／.gltf）'] as const],
+    view.model,
+  );
+  const targetSel = $<HTMLSelectElement>('targetSelect');
+  const names = preview.modelMaterialNames;
+  targetSel.hidden = view.shape !== 'model' || names.length < 2;
+  fillSelect(targetSel, [['*', '套到全部的材質'], ...names.map((n) => [n, `只套到「${n}」`] as const)], view.target);
+  fillSelect($<HTMLSelectElement>('envSelect'), envOptions(), view.environment);
+  $<HTMLSelectElement>('bgSelect').value = view.background;
+  $<HTMLInputElement>('floorCheck').checked = view.floor;
+  const light = $<HTMLInputElement>('lightAngle');
+  light.value = String(view.light);
+  light.style.setProperty('--fill', `${(view.light / 360) * 100}%`);
+}
+
+preview.onModelReady = (_names, error) => {
+  if (error) toast(`模型載入失敗：${error}`, true);
+  renderViewControls();
+};
+
+// ───────── 參數面板 ─────────
+
+/** 依目前的參數顯示的提醒（不用整個重畫） */
+const notes: (() => void)[] = [];
+function updateNotes(): void {
+  for (const n of notes) n();
+}
+
+function renderParams(): void {
+  const root = $('params');
+  const scroll = root.scrollTop;
+  root.textContent = '';
+  notes.length = 0;
+
+  // 類型
+  const typeSec = h('div', 'sec');
+  typeSec.append(h('div', 'sec-head', '類型'));
+  typeSec.firstElementChild!.className = 'sec-head';
+  const typeRow = h('div', 'type-row');
+  const typeBtn = (type: MaterialFileType, title: string, desc: string) => {
+    const b = h('button', doc.type === type ? 'on' : '');
+    b.append(h('b', '', title), h('span', '', desc));
+    b.addEventListener('click', () => {
+      if (doc.type === type) return;
+      const dropped =
+        type === 'standard'
+          ? Object.keys(doc.params).filter((k) => MATERIAL_PARAMS.find((p) => p.key === k)?.physical)
+          : [];
+      change(
+        () => {
+          doc.type = type;
+          for (const k of dropped) delete doc.params[k];
+        },
+        true,
+        true,
+      );
+      if (dropped.length) toast(`standard 沒有這些參數，已經拿掉：${dropped.join('、')}（可以復原）`);
+    });
+    return b;
+  };
+  typeRow.append(
+    typeBtn('standard', 'standard', '一般的 PBR：大部分的東西用它就好'),
+    typeBtn('physical', 'physical', '多了清漆、透射（玻璃）、光澤（布）、薄膜干涉；比較貴'),
+  );
+  typeSec.append(typeRow);
+  root.append(typeSec);
+
+  for (const [group, title] of MATERIAL_PARAM_GROUPS) {
+    const list = MATERIAL_PARAMS.filter((p) => p.group === group);
+    const physicalOnly = list.every((p) => p.physical);
+    if (physicalOnly && doc.type !== 'physical') continue;
+    root.append(section(group, title, list));
+  }
+  if (doc.type !== 'physical') {
+    const note = h('div', 'hint', 'physical 才有：清漆、透射（玻璃、水）、光澤（布）、薄膜干涉、高光、各向異性。');
+    note.style.margin = '10px 0';
+    root.append(note);
+  }
+  const errors = checkMaterialFile(toFile());
+  if (errors.length) root.append(h('div', 'errors', errors.join('\n')));
+  root.scrollTop = scroll;
+  updateNotes();
+}
+
+function section(group: MaterialParamGroup, title: string, list: readonly MaterialParamInfo[]): HTMLElement {
+  const sec = h('div', `sec${collapsed.has(group) ? ' collapsed' : ''}`);
+  const head = h('div', 'sec-head');
+  const changed = list.filter((p) => p.key in doc.params).length;
+  const t = h('span', 't', title);
+  if (changed) t.append(h('small', '', `${changed} 項`));
+  const reset = h('button', '', '重設');
+  reset.title = '這一組的參數全部回到預設值';
+  reset.disabled = changed === 0;
+  reset.addEventListener('click', (e) => {
+    e.stopPropagation();
+    change(
+      () => {
+        for (const p of list) delete doc.params[p.key];
+      },
+      true,
+      true,
+    );
+  });
+  head.append(h('span', 'chev', '▼'), t, reset);
+  head.addEventListener('click', () => {
+    sec.classList.toggle('collapsed');
+    if (sec.classList.contains('collapsed')) collapsed.add(group);
+    else collapsed.delete(group);
+    storage.setJson(`${KEY}/collapsed`, [...collapsed]);
+  });
+  const body = h('div', 'sec-body');
+  for (const info of list) {
+    if (info.physical && doc.type !== 'physical') continue;
+    body.append(control(info));
+    const note = noteFor(info);
+    if (note) body.append(note);
+  }
+  sec.append(head, body);
+  return sec;
+}
+
+const fmt = (v: number) => String(Number(v.toFixed(4)));
+
+function control(info: MaterialParamInfo): HTMLElement {
+  const v = valueOf(info);
+  const title = info.hint ?? '';
+  switch (info.kind) {
+    case 'number': {
+      if (info.angle) {
+        const deg = (x: number) => (x * 180) / Math.PI;
+        return sliderRow(
+          info.label,
+          deg(Number(v)),
+          {
+            min: deg(info.min ?? -Math.PI),
+            max: deg(info.max ?? Math.PI),
+            step: 1,
+            def: deg(Number(info.default)),
+            title,
+          },
+          (d, done) => setParam(info.key, (d * Math.PI) / 180, done),
+        );
+      }
+      const max = info.softMax ?? info.max ?? 1;
+      return sliderRow(
+        info.label,
+        Number(v),
+        { min: info.min ?? 0, max, step: info.step, def: Number(info.default), title },
+        (n, done) => setParam(info.key, clamp(info, n), done),
+      );
+    }
+    case 'color':
+      return colorRow(info.label, String(v), (hex, done) => setParam(info.key, hex, done), {
+        def: String(info.default),
+        title,
+      });
+    case 'bool':
+      return checkRow(info.label, Boolean(v), (b) => setParam(info.key, b, true, info.key === 'transparent'), title);
+    case 'choice':
+      return selectRow(info.label, String(v), info.options ?? [], (s) => setParam(info.key, s), title);
+    case 'texture':
+      return textureRow(info, typeof v === 'string' ? v : null);
+    case 'vec2':
+      return vec2Row(info, v);
+    case 'scale2':
+      return scaleRow(info, v);
+  }
+}
+
+const clamp = (info: MaterialParamInfo, n: number) =>
+  Math.min(info.max ?? Number.POSITIVE_INFINITY, Math.max(info.min ?? Number.NEGATIVE_INFINITY, n));
+
+/** [x, y]：兩個數字框（重複可以寫一個數字） */
+function vec2Row(info: MaterialParamInfo, v: unknown): HTMLElement {
+  const row = h('div', 'row wide');
+  const lab = h('label', '', info.label);
+  lab.title = info.hint ?? '';
+  lab.classList.toggle('changed', info.key in doc.params);
+  const pair = h('div', 'pair');
+  const cur = (): [number, number] => {
+    const x = info.key in doc.params ? doc.params[info.key] : info.default;
+    return typeof x === 'number' ? [x, x] : Array.isArray(x) ? [Number(x[0]), Number(x[1])] : [0, 0];
+  };
+  const [a, b] = typeof v === 'number' ? [v, v] : (v as [number, number]);
+  const inputs = [a, b].map((n, i) => {
+    const input = h('input');
+    input.type = 'number';
+    input.step = String(info.step ?? 0.1);
+    if (info.min !== undefined) input.min = String(info.min);
+    if (info.max !== undefined) input.max = String(info.max);
+    input.value = fmt(n);
+    input.addEventListener('change', () => {
+      const num = Number(input.value);
+      if (!Number.isFinite(num)) return;
+      const next = cur();
+      next[i] = clamp(info, num);
+      setParam(info.key, next, true, true);
+    });
+    return input;
+  });
+  pair.append(
+    h('span', '', info.key === 'iridescenceThicknessRange' ? '最薄' : '橫'),
+    inputs[0],
+    h('span', '', info.key === 'iridescenceThicknessRange' ? '最厚' : '縱'),
+    inputs[1],
+  );
+  if (info.key in doc.params) {
+    const reset = h('button', '', '重設');
+    reset.style.cssText = 'font-size:11px;padding:1px 7px;height:auto';
+    reset.addEventListener('click', () => setParam(info.key, undefined, true, true));
+    pair.append(reset);
+  }
+  row.append(lab, pair);
+  return row;
+}
+
+/** 法線強度：滑桿＋「反轉綠色通道」（DirectX 格式的法線貼圖） */
+function scaleRow(info: MaterialParamInfo, v: unknown): HTMLElement {
+  const wrap = h('div');
+  const [x, y] = typeof v === 'number' ? [v, v] : Array.isArray(v) ? [Number(v[0]), Number(v[1])] : [1, 1];
+  const flipped = Math.sign(y) !== Math.sign(x) && y !== 0;
+  const write = (strength: number, flip: boolean) => (flip ? [strength, -strength] : strength);
+  let strength = x;
+  let flip = flipped;
+  wrap.append(
+    sliderRow(
+      info.label,
+      x,
+      { min: Math.max(0, info.min ?? 0), max: info.softMax ?? 2, step: info.step, def: 1, title: info.hint },
+      (n, done) => {
+        strength = n;
+        setParam(info.key, write(n, flip), done);
+      },
+    ),
+    checkRow(
+      '反轉綠色',
+      flipped,
+      (b) => {
+        flip = b;
+        setParam(info.key, write(strength, b));
+      },
+      'DirectX 格式的法線貼圖（凹凸看起來相反時打開）；three.js 與 glTF 用 OpenGL 格式',
+    ),
+  );
+  return wrap;
+}
+
+/** 貼圖槽：縮圖、選單（專案裡的圖片）、匯入、清除；可以把圖片檔拖進來 */
+function textureRow(info: MaterialParamInfo, value: string | null): HTMLElement {
+  const row = h('div', 'row wide tex-row');
+  const lab = h('label', '', info.label);
+  lab.title = info.hint ?? '';
+  lab.classList.toggle('changed', value !== null);
+  const box = h('div', 'tex');
+  const thumb = h('div', 'tthumb');
+  if (value) thumb.style.backgroundImage = `url("${value}")`;
+  thumb.title = value ?? '沒有貼圖';
+  const sel = h('select');
+  const opts: [string, string][] = [['', '（沒有）'], ...textures.map((t): [string, string] => [t.path, t.path])];
+  if (value && !textures.some((t) => t.path === value)) opts.push([value, `${value}（找不到）`]);
+  fillSelect(sel, opts, value ?? '');
+  for (const o of sel.options) {
+    const t = textures.find((x) => x.path === o.value);
+    if (t?.width) o.title = `${t.width}×${t.height}`;
+  }
+  sel.addEventListener('change', () => setParam(info.key, sel.value || null, true, true));
+  const imp = h('button', '', '匯入…');
+  imp.title = '從電腦選一張圖片，複製到 public/textures/ 並放進這個欄位（也可以直接把圖片檔拖到這一列）';
+  imp.addEventListener('click', () => pickImage((path) => setParam(info.key, path, true, true)));
+  box.append(thumb, sel, imp);
+  if (value) {
+    const clear = h('button', '', '✕');
+    clear.title = '拿掉這張貼圖';
+    clear.addEventListener('click', () => setParam(info.key, null, true, true));
+    box.append(clear);
+  }
+  row.append(lab, box);
+  row.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    row.classList.add('dragover');
+  });
+  row.addEventListener('dragleave', () => row.classList.remove('dragover'));
+  row.addEventListener('drop', (e) => {
+    row.classList.remove('dragover');
+    const file = e.dataTransfer?.files[0];
+    if (!file) return;
+    e.preventDefault();
+    e.stopPropagation();
+    void importImage(file).then((path) => path && setParam(info.key, path, true, true));
+  });
+  return row;
+}
+
+/** 參數下面的提醒（例如不透明度要配合半透明） */
+function noteFor(info: MaterialParamInfo): HTMLElement | null {
+  const make = (check: () => string | null, warn = true) => {
+    const el = h('div', `note${warn ? ' warn' : ''}`);
+    const update = () => {
+      const text = check();
+      el.hidden = !text;
+      el.textContent = text ?? '';
+    };
+    notes.push(update);
+    return el;
+  };
+  const p = (k: string) => valueOf(MATERIAL_PARAMS.find((x) => x.key === k)!);
+  switch (info.key) {
+    case 'opacity':
+      return make(() => (Number(p('opacity')) < 1 && !p('transparent') ? '要打開「半透明」不透明度才有作用' : null));
+    case 'alphaMap':
+      return make(() =>
+        p('alphaMap') && !p('transparent') && !Number(p('alphaTest')) ? '透明貼圖要配合「半透明」或「鏤空門檻」' : null,
+      );
+    case 'emissiveIntensity':
+      return make(() =>
+        p('emissive') === '#000000' && Number(p('emissiveIntensity')) !== 1 ? '發光顏色是黑色時強度沒有作用' : null,
+      );
+    case 'transmission':
+      return make(() =>
+        Number(p('transmission')) > 0 && p('transparent') ? '玻璃用透射就好，通常不用再打開「半透明」' : null,
+      );
+    case 'sheen':
+      return make(() =>
+        Number(p('sheen')) > 0 && p('sheenColor') === '#000000' ? '光澤顏色是黑色，看不到光澤' : null,
+      );
+    case 'repeat':
+      return make(
+        () =>
+          Object.keys(doc.params).some((k) => MATERIAL_PARAMS.find((x) => x.key === k)?.kind === 'texture')
+            ? null
+            : '重複、位移、旋轉套用在這個材質的所有貼圖上（現在沒有貼圖）',
+        false,
+      );
+    default:
+      return null;
+  }
+}
+
+// ───────── 匯入圖片 ─────────
+
+let pickCallback: ((path: string) => void) | null = null;
+function pickImage(then: (path: string) => void): void {
+  pickCallback = then;
+  const input = $<HTMLInputElement>('imageInput');
+  input.value = '';
+  input.click();
+}
+$('imageInput').addEventListener('change', () => {
+  const file = $<HTMLInputElement>('imageInput').files?.[0];
+  const then = pickCallback;
+  pickCallback = null;
+  if (file && then) void importImage(file).then((path) => path && then(path));
+});
+
+/** 匯入圖片到 public/textures/；同名時問要不要覆蓋；回傳遊戲裡的路徑（取消時 null） */
+async function importImage(file: File): Promise<string | null> {
+  if (!/\.(png|jpe?g|webp|avif|gif)$/i.test(file.name)) {
+    toast(`「${file.name}」不是可以當貼圖的圖片（.png、.jpg、.webp、.avif、.gif）`, true);
+    return null;
+  }
+  const name = file.name
+    .toLowerCase()
+    .replace(/[^a-z0-9_.-]+/g, '-')
+    .replace(/^-+/, '');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  try {
+    let path: string;
+    try {
+      path = await importTexture(name, bytes);
+    } catch (error) {
+      if (!/已經有/.test((error as Error).message)) throw error;
+      if (!(await showConfirm(`public/textures/${name} 已經有了，要覆蓋嗎？`, { ok: '覆蓋', danger: true }))) {
+        return textures.some((t) => t.path === `textures/${name}`) ? `textures/${name}` : null;
+      }
+      path = await importTexture(name, bytes, true);
+    }
+    textures = await listTextures().catch(() => textures);
+    toast(`已匯入 ${path}`);
+    return path;
+  } catch (error) {
+    toast(`匯入失敗：${(error as Error).message}`, true);
+    return null;
+  }
+}
+
+// 圖片拖到預覽畫面：當作顏色貼圖
+const viewEl = $('view');
+viewEl.addEventListener('dragover', (e) => {
+  if (!e.dataTransfer?.types.includes('Files')) return;
+  e.preventDefault();
+  viewEl.classList.add('dragover');
+});
+viewEl.addEventListener('dragleave', () => viewEl.classList.remove('dragover'));
+viewEl.addEventListener('drop', (e) => {
+  viewEl.classList.remove('dragover');
+  const file = e.dataTransfer?.files[0];
+  if (!file) return;
+  e.preventDefault();
+  void importImage(file).then((path) => path && setParam('map', path, true, true));
+});
+
+// ───────── 在遊戲裡使用 ─────────
+
+function showUsage(): void {
+  const box = $('usageBox');
+  box.textContent = '';
+  const close = h('button', 'close ghost', '✕');
+  close.addEventListener('click', () => (box.hidden = true));
+  const url = fileName ? materialUrlOf(fileName) : 'materials/名稱.material.json';
+  const used = fileName ? (usage[url] ?? []) : [];
+  box.append(
+    close,
+    h('b', '', '在遊戲裡使用'),
+    h('div', '', '場景檔（3D 場景編輯器：網格的材質選「材質檔」）'),
+    h('code', '', `<MeshRenderer>\n  <geometry box="1"/>\n  <material material="${url}"/>\n</MeshRenderer>`),
+    h('div', '', '程式'),
+    h(
+      'code',
+      '',
+      `spawn.mesh(world, { geometry: { sphere: 1 }, material: { material: '${url}' } });\n\n// 先下載（場景檔用到的會自動先下載）\nawait loadMaterialFile('${url}');`,
+    ),
+    h('div', '', '想在程式裡拿來改：'),
+    h('code', '', `const desc = materialFileToDesc(await loadMaterialFile('${url}'));\n// → { ${doc.type}: { … } }`),
+    h(
+      'div',
+      'hint',
+      used.length ? `用到它的場景：${used.join('、')}` : fileName ? '還沒有場景用到它。' : '先存檔才能在遊戲裡引用。',
+    ),
+  );
+  box.hidden = false;
+}
+
+// ───────── 按住比較 ─────────
+
+let comparing = false;
+function setComparing(on: boolean): void {
+  if (on && !savedFile) return;
+  comparing = on;
+  $('compareBadge').hidden = !on;
+  pushPreview();
+}
+
+// ───────── 工具列、鍵盤 ─────────
+
+$('fileSelect').addEventListener('change', () => {
+  const v = $<HTMLSelectElement>('fileSelect').value;
+  if (v) void openFile(v);
+});
+$('newBtn').addEventListener('click', () => void newFile());
+$('dupBtn').addEventListener('click', () => void duplicate());
+$('renameBtn').addEventListener('click', () => void rename());
+$('deleteBtn').addEventListener('click', () => void remove());
+$('saveBtn').addEventListener('click', () => void save());
+$('undoBtn').addEventListener('click', undo);
+$('redoBtn').addEventListener('click', redo);
+$('usageBtn').addEventListener('click', () => ($('usageBox').hidden ? showUsage() : ($('usageBox').hidden = true)));
+$('thumbsBtn').addEventListener('click', () => void refreshAllThumbs());
+$('shapeSelect').addEventListener('change', () =>
+  setView({ ...view, shape: $<HTMLSelectElement>('shapeSelect').value as PreviewShape }),
+);
+$('modelSelect').addEventListener('change', () =>
+  setView({ ...view, model: $<HTMLSelectElement>('modelSelect').value, target: '*' }),
+);
+$('targetSelect').addEventListener('change', () =>
+  setView({ ...view, target: $<HTMLSelectElement>('targetSelect').value }),
+);
+$('envSelect').addEventListener('change', () =>
+  setView({ ...view, environment: $<HTMLSelectElement>('envSelect').value }),
+);
+$('bgSelect').addEventListener('change', () =>
+  setView({ ...view, background: $<HTMLSelectElement>('bgSelect').value as PreviewBackground }),
+);
+$('floorCheck').addEventListener('change', () =>
+  setView({ ...view, floor: $<HTMLInputElement>('floorCheck').checked }),
+);
+$('lightAngle').addEventListener('input', () =>
+  setView({ ...view, light: Number($<HTMLInputElement>('lightAngle').value) }),
+);
+$('rotateCheck').addEventListener('change', () => preview.setAutoRotate($<HTMLInputElement>('rotateCheck').checked));
+$('viewBtn').addEventListener('click', () => preview.resetView());
+const compareBtn = $('compareBtn');
+compareBtn.addEventListener('pointerdown', () => setComparing(true));
+compareBtn.addEventListener('pointerup', () => setComparing(false));
+compareBtn.addEventListener('pointerleave', () => comparing && setComparing(false));
+
+const typing = (t: EventTarget | null) =>
+  t instanceof HTMLElement &&
+  (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) &&
+  !(t instanceof HTMLInputElement && (t.type === 'range' || t.type === 'checkbox'));
+addEventListener('keydown', (e) => {
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    void save();
+    return;
+  }
+  if (typing(e.target) || document.querySelector('.dlg-backdrop')) return;
+  if (mod && e.key.toLowerCase() === 'z') {
+    e.preventDefault();
+    if (e.shiftKey) redo();
+    else undo();
+  } else if (mod && e.key.toLowerCase() === 'y') {
+    e.preventDefault();
+    redo();
+  } else if (e.key.toLowerCase() === 'b' && !mod && !e.repeat) setComparing(true);
+});
+addEventListener('keyup', (e) => {
+  if (e.key.toLowerCase() === 'b' && comparing) setComparing(false);
+});
+addEventListener('blur', () => comparing && setComparing(false));
+addEventListener('beforeunload', (e) => {
+  if (hasChanges()) e.preventDefault();
+});
+if (import.meta.hot) {
+  // 別的地方改了材質檔（手動修改、改名）：清單更新；正在編輯的檔案沒有修改時重新讀
+  import.meta.hot.on('hero:file-changed', (data: { path: string }) => {
+    if (!data.path.endsWith('.material.json')) return;
+    void refreshFiles();
+    const name = data.path.replace(/^materials\//, '');
+    if (name === fileName && !isDirty()) void readMaterialFile(name).then((f) => load(f, name));
+  });
+}
+
+// 狀態列：每秒幀數
+setInterval(() => {
+  $('stats').textContent = `${Math.round(preview.fps)} fps`;
+}, 1000);
+
+// ───────── 開始 ─────────
+
+async function loadLooks(): Promise<void> {
+  const list = await listLooks().catch(() => [] as FileInfo[]);
+  await Promise.all(
+    list.map(async (f) => {
+      try {
+        const res = await fetch(`postfx/${f.name}`, { cache: 'no-store' });
+        const file = parsePostFxFile(await res.text());
+        if (file.environment) looks.set(`postfx/${f.name}`, file.environment);
+      } catch {
+        // 讀不懂的略過
+      }
+    }),
+  );
+}
+
+async function start(): Promise<void> {
+  await Promise.all([
+    refreshFiles(),
+    listTextures().then(
+      (t) => (textures = t),
+      () => {},
+    ),
+    listModels().then(
+      (m) => (models = m),
+      () => {},
+    ),
+    listPanoramas().then(
+      (p) => (panoramas = p),
+      () => {},
+    ),
+    loadLooks(),
+  ]);
+  if (!envOptions().some(([v]) => v === view.environment)) view.environment = 'studio';
+  if (view.shape === 'model' && !models.some((m) => m.path === view.model)) view = { ...view, shape: 'sphere' };
+  setView(view);
+  const asked = params.get('file');
+  const want = asked ? fileNameOf(asked) : storage.get(`${KEY}/last-file`);
+  if (want && files.some((f) => f.name === want)) await openFile(want);
+  else if (files.length) await openFile(files[0].name);
+  else load({ format: MATERIAL_FORMAT, version: MATERIAL_VERSION, type: 'standard', params: {} }, null);
+  if (asked && !files.some((f) => f.name === fileNameOf(asked))) toast(`找不到 materials/${asked}`, true);
+  refreshHeader();
+}
+void start();
+
+// 開發時看得到的全域變數（除錯、UI 檢查用）
+Object.assign(window, {
+  materialEditor: {
+    preview,
+    get doc() {
+      return doc;
+    },
+    get fileName() {
+      return fileName;
+    },
+    get view() {
+      return view;
+    },
+    setParam,
+  },
+});

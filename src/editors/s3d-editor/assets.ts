@@ -19,7 +19,8 @@ export type AssetKind =
   | 'behavior'
   | 'anim'
   | 'animev'
-  | 'terrain';
+  | 'terrain'
+  | 'material';
 
 /** 拖曳時放在 dataTransfer 裡的資料型別 */
 export const ASSET_MIME = 'application/x-s3d-asset';
@@ -39,6 +40,7 @@ const BEHAVIOR = /\.bt\.json$/i;
 const ANIM = /\.animsm\.json$/i;
 const ANIMEV = /\.animev\.json$/i;
 const TERRAIN = /\.terrain\.json$/i;
+const MATERIAL = /\.material\.json$/i;
 /** 地形旁邊的圖（高度圖、貼圖混合、植被密度）不是貼圖 */
 const TERRAIN_IMAGE = /\.(height|splat|splat2|foliage|foliage2|holes)\.png$/i;
 const GROUPS: [AssetKind, string, string][] = [
@@ -81,6 +83,8 @@ export class AssetPanel {
         ...assets.filter((a) => ANIM.test(a.path)).map((a): AssetRef => ({ kind: 'anim', path: a.path })),
         ...assets.filter((a) => ANIMEV.test(a.path)).map((a): AssetRef => ({ kind: 'animev', path: a.path })),
         ...assets.filter((a) => TERRAIN.test(a.path)).map((a): AssetRef => ({ kind: 'terrain', path: a.path })),
+        // 材質檔：網格材質的選單用（素材面板還沒列出）
+        ...assets.filter((a) => MATERIAL.test(a.path)).map((a): AssetRef => ({ kind: 'material', path: a.path })),
       ];
     } catch (error) {
       this.el.innerHTML = '';

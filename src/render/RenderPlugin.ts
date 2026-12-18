@@ -29,6 +29,7 @@ import { AdaptiveResolution, type AdaptiveResolutionOptions } from './AdaptiveRe
 import { Binding } from './Binding';
 import { createCameraSpec, createMeshSpec, followShadowLights, lightSpec, sceneObjectSpec } from './bindings';
 import { RenderResources, createGeometry, isGeometryDesc } from './descriptors';
+import { loadMaterialFile, materialFilesOf } from './materialFile';
 import { loadMeshFile, meshFilesOf } from './meshFile';
 import { MeshGeometryKey } from '../scene/keys';
 import { registerSceneCodecs, registerScenePreloader, registerSceneSettings } from '../scene/SceneFile';
@@ -1217,11 +1218,17 @@ export class RenderPlugin implements Plugin {
       const urls = meshFilesOf(data);
       return urls.length ? Promise.all(urls.map((u) => loadMeshFile(u))) : undefined;
     });
+    // 材質檔（材質描述 { material }，材質編輯器存的）：先下載，物件一出現就是正確的材質
+    const offMaterialPreload = registerScenePreloader((data) => {
+      const urls = materialFilesOf(data);
+      return urls.length ? Promise.all(urls.map((u) => loadMaterialFile(u).catch(() => {}))) : undefined;
+    });
     this.offCodecs = () => {
       offCodecs();
       offSettings();
       offPreload();
       offMeshPreload();
+      offMaterialPreload();
     };
     // 提供實體的網格幾何給其他模組（例如物理從網格建立碰撞體），它們不必依賴繪製模組
     world.setResource(MeshGeometryKey, {

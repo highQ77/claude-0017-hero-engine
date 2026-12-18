@@ -63,6 +63,7 @@ node hero dev          # 預覽目前選擇的專案（預設 official-demo-000-
 | `/s3d-editor`    | 3D 場景編輯器                |
 | `/ui-editor`     | 2D 介面編輯器                |
 | `/shader-editor` | 著色器編輯器                 |
+| `/material-editor` | 材質編輯器（`.material.json`） |
 | `/se-editor`     | 音效編輯器                   |
 | `/p-editor`      | 粒子編輯器                   |
 | `/bt-editor`     | 行為樹編輯器（AI）           |

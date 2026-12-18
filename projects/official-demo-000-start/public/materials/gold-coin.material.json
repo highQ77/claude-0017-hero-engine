@@ -1,0 +1,15 @@
+{
+  "format": "hero-material",
+  "version": 1,
+  "type": "standard",
+  "params": {
+    "color": "#ffc83d",
+    "roughness": 0.25,
+    "metalness": 0.9,
+    "emissive": "#6b4a00"
+  },
+  "editor": {
+    "shape": "cylinder",
+    "environment": "studio"
+  }
+}

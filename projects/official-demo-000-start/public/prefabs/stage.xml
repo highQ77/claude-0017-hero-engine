@@ -31,9 +31,7 @@
       <Transform position="0 -1.2 0" rotation="-90 0 0"/>
       <MeshRenderer receiveShadow="true">
         <geometry plane="20"/>
-        <material>
-          <standard map="textures/checker.png" repeat="10" color="#8d97a8" roughness="0.85"/>
-        </material>
+        <material material="materials/stage-floor.material.json"/>
       </MeshRenderer>
     </Entity>
     <Entity id="flag" name="旗幟（波浪著色器）">
