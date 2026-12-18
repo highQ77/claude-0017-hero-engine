@@ -84,6 +84,9 @@ node hero dev
 <ul>
   <li>網格的「材質」選「材質檔（材質編輯器）」後選檔案（專案 <code>public/materials</code> 裡的 <code>.material.json</code>）；「編輯 ↗」在<a href="#/material-editor">材質編輯器</a>打開它。專案裡還沒有材質檔時，選「材質檔」會直接打開材質編輯器。</li>
   <li>很多物件用同一個材質檔：在材質編輯器改一次、存檔，畫面上用到它的物件全部自動更新。場景檔裡寫成 <code>&lt;material material="materials/crate.material.json"/&gt;</code>。</li>
+  <li>素材面板的「材質」列出專案的材質檔（有縮圖）：拖到網格上，網格換成那個材質檔；拖到模型上，<b>只換掉點到的那個部分</b>的材質（模型的 <code>materials</code>，依 glTF 的材質名稱）；雙擊用材質編輯器打開。</li>
+  <li>一般材質（顏色、粗糙度…）可以按「存成材質檔…」：存到 <code>public/materials/</code>，這個網格改用那個材質檔，其他物件也能用。</li>
+  <li>模型元件下面的「換材質」列出模型裡的每個材質：選「（原本的）」或材質檔；「其他全部（*）」是沒有個別設定的都換成那個。模型裡找不到的名稱會標成黃色（例如模型換過、名稱打錯）。</li>
 </ul>
 
 <h2>場景設定</h2>

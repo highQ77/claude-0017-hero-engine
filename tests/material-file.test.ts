@@ -64,7 +64,7 @@ describe('材質檔：格式', () => {
   test('每個參數的預設值和 three.js 一樣（只存和預設不同的才對得上）', () => {
     const m = new THREE.MeshPhysicalMaterial() as unknown as Record<string, unknown>;
     for (const info of MATERIAL_PARAMS) {
-      if (['repeat', 'offset', 'rotation', 'wrap', 'attenuationDistance'].includes(info.key)) continue;
+      if (['repeat', 'offset', 'rotation', 'wrap', 'attenuationDistance', 'ormMap'].includes(info.key)) continue;
       const actual = m[info.key];
       const expected =
         info.kind === 'color'
@@ -289,5 +289,187 @@ describe('場景檔裡的材質檔', () => {
     });
     expect(materialFilesOf(data)).toEqual(['materials/crate.material.json']);
     expect(stringifySceneXml(data)).toContain('<material material="materials/crate.material.json"/>');
+  });
+});
+
+describe('ORM 貼圖', () => {
+  test('同時當作 AO、粗糙度、金屬度（同一張貼圖）；另外指定的優先', () => {
+    const { calls, source } = fakeTextures();
+    const m = createMaterial({ standard: { ormMap: 'orm.png', metalnessMap: 'metal.png' } }, source);
+    expect(m.aoMap?.name).toBe('orm.png');
+    expect(m.roughnessMap?.name).toBe('orm.png');
+    expect(m.metalnessMap?.name).toBe('metal.png');
+    expect(calls.filter((c) => c.url === 'orm.png').every((c) => c.options.colorSpace === 'none')).toBe(true);
+    const res = new RenderResources(() => new THREE.Texture());
+    res.acquireMaterial({ standard: { ormMap: 'orm.png' } });
+    expect(res.stats.textures).toBe(1);
+    expect(checkMaterialFile(file('standard', { ormMap: 'orm.png' }))).toEqual([]);
+  });
+});
+
+describe('Model.materials：模型換材質', () => {
+  async function setup() {
+    const { Engine } = await import('../src/core');
+    const { EcsPlugin } = await import('../src/ecs');
+    const { ScenePlugin, Transform } = await import('../src/scene');
+    const { RenderPlugin, SceneObject } = await import('../src/render');
+    const { AssetPlugin, Model } = await import('../src/assets');
+    const { fakeScheduler } = await import('./helpers');
+    const clock = fakeScheduler();
+    const renderer = {
+      domElement: { parentElement: null, remove() {} },
+      shadowMap: { enabled: false, type: 0 },
+      setPixelRatio() {},
+      getPixelRatio: () => 1,
+      setSize() {},
+      render() {},
+      clear() {},
+      dispose() {},
+    } as unknown as import('three/webgpu').WebGPURenderer;
+    const render = new RenderPlugin({ renderer, size: { width: 100, height: 100 } });
+    const assets = new AssetPlugin({ noDefaultLoaders: true });
+    const body = new THREE.MeshStandardMaterial({ name: 'Body' });
+    const glass = new THREE.MeshStandardMaterial({ name: 'Glass' });
+    assets.assets.registerLoader('gltf', {
+      extensions: ['.glb'],
+      load: async () => {
+        const scene = new THREE.Group();
+        scene.add(
+          new THREE.Mesh(new THREE.BoxGeometry(), body),
+          new THREE.Mesh(new THREE.BoxGeometry(), [body, glass]),
+        );
+        return { scene, animations: [] } as never;
+      },
+    });
+    const ecs = new EcsPlugin();
+    const engine = new Engine({ scheduler: clock.scheduler, pauseOnHidden: false });
+    engine.use(ecs).use(new ScenePlugin()).use(render).use(assets);
+    engine.start();
+    const world = ecs.world;
+    const frame = async () => {
+      await flush();
+      clock.frame(16);
+    };
+    const meshes = (e: number) => {
+      const out: THREE.Mesh[] = [];
+      world
+        .get(e as never, SceneObject)
+        ?.object?.traverse((o) => (o as THREE.Mesh).isMesh && out.push(o as THREE.Mesh));
+      return out;
+    };
+    return { world, render, assets, frame, meshes, Model, Transform, body, glass };
+  }
+
+  test('依名稱換、* 是其他全部；改了重新套用；拿掉恢復原本的；共用並釋放', async () => {
+    const { world, render, assets, frame, meshes, Model, Transform, body, glass } = await setup();
+    registerMaterialFile('test:red', file('standard', { color: '#ff0000' }));
+    const e = world.spawn(Transform, Model.with({ url: 'car.glb', materials: { Body: { material: 'test:red' } } }));
+    await frame();
+    await frame();
+    const [a, b] = meshes(e);
+    const red = a.material as THREE.MeshPhysicalMaterial;
+    expect(red.color.getHexString()).toBe('ff0000');
+    expect((b.material as THREE.Material[])[0]).toBe(red);
+    expect((b.material as THREE.Material[])[1]).toBe(glass);
+    expect(assets.modelMaterialNames(e).sort()).toEqual(['Body', 'Glass']);
+
+    // 第二個實體一樣的描述：共用同一個材質
+    const e2 = world.spawn(Transform, Model.with({ url: 'car.glb', materials: { '*': { material: 'test:red' } } }));
+    await frame();
+    await frame();
+    expect(meshes(e2)[0].material).toBe(red);
+    expect((meshes(e2)[1].material as THREE.Material[])[1]).toBe(red);
+
+    world.get(e, Model)!.materials = { Glass: '#00ff00' };
+    await frame();
+    expect(a.material).toBe(body);
+    expect(((b.material as THREE.Material[])[1] as THREE.MeshStandardMaterial).color.getHexString()).toBe('00ff00');
+
+    world.get(e, Model)!.materials = {};
+    await frame();
+    expect((b.material as THREE.Material[])[1]).toBe(glass);
+    const before = render.resources.stats.materials;
+    world.destroy(e2);
+    await frame();
+    expect(render.resources.stats.materials).toBeLessThan(before);
+  });
+
+  test('場景檔：materials 讀寫（XML 是 <materials> 子元素），預先載入算進去', async () => {
+    const { modelCodec } = await import('../src/assets');
+    const { parseSceneFile } = await import('../src/scene/SceneFile');
+    const { stringifySceneXml } = await import('../src/scene/SceneXml');
+    const ctx = { warn() {} } as never;
+    expect(
+      modelCodec.read({ url: 'a.glb', materials: { Body: { material: 'materials/x.material.json' } } }, ctx),
+    ).toEqual({
+      url: 'a.glb',
+      materials: { Body: { material: 'materials/x.material.json' } },
+    });
+    expect(() => modelCodec.read({ url: 'a.glb', materials: { Body: [1] } }, ctx)).toThrow(/材質描述/);
+    expect(() => modelCodec.read({ url: 'a.glb', materials: [] }, ctx)).toThrow(/materials/);
+    const data = parseSceneFile({
+      format: 'hero-scene',
+      version: 1,
+      entities: [
+        {
+          id: 'car',
+          components: {
+            Model: { url: 'car.glb', materials: { 'Car Body': { material: 'materials/red.material.json' } } },
+          },
+        },
+      ],
+    });
+    expect(materialFilesOf(data)).toEqual(['materials/red.material.json']);
+    const xml = stringifySceneXml(data);
+    expect(xml).toContain('<materials>');
+    expect(parseSceneFile(xml).entities[0].components?.Model).toEqual({
+      url: 'car.glb',
+      materials: { 'Car Body': { material: 'materials/red.material.json' } },
+    });
+  });
+});
+
+describe('從模型匯出材質', () => {
+  test('列出材質、轉成材質檔；同一張圖的粗糙度＋金屬度寫成 ormMap；physical 功能才用 physical', async () => {
+    const { collectMaterials, exportMaterial, safeName } = await import('../src/editors/material-editor/fromModel');
+    const orm = new THREE.Texture();
+    orm.name = 'ORM';
+    const body = new THREE.MeshStandardMaterial({ name: 'Car Body', color: '#ff0000', roughness: 0.3, metalness: 1 });
+    body.roughnessMap = body.metalnessMap = body.aoMap = orm;
+    body.side = THREE.DoubleSide;
+    const glass = new THREE.MeshPhysicalMaterial({ name: 'Glass', transmission: 1, roughness: 0 });
+    const basic = new THREE.MeshBasicMaterial({ name: 'Unlit' });
+    const root = new THREE.Group();
+    const geo = new THREE.BoxGeometry();
+    root.add(new THREE.Mesh(geo, body), new THREE.Mesh(geo, body), new THREE.Mesh(geo, [glass, basic]));
+    const infos = collectMaterials(root);
+    expect(infos.map((i) => [i.name, i.meshes, i.supported])).toEqual([
+      ['Car Body', 2, true],
+      ['Glass', 1, true],
+      ['Unlit', 1, false],
+    ]);
+    const saved: string[] = [];
+    const textures = {
+      get: async (t: THREE.Texture, hint: string) => {
+        saved.push(`${t.name}:${hint}`);
+        return `textures/car/${safeName(t.name)}.png`;
+      },
+      skipped: [],
+    } as never;
+    const a = await exportMaterial(body, textures);
+    expect(a.type).toBe('standard');
+    expect(a.params).toEqual({
+      color: '#ff0000',
+      roughness: 0.3,
+      metalness: 1,
+      ormMap: 'textures/car/orm.png',
+      side: 'double',
+    });
+    const b = await exportMaterial(glass, textures);
+    expect(b.type).toBe('physical');
+    expect(b.params.transmission).toBe(1);
+    await expect(exportMaterial(basic, textures)).rejects.toThrow(/standard／physical/);
+    expect(safeName('Car Body')).toBe('car-body');
+    expect(safeName('車體')).toBe('material');
   });
 });

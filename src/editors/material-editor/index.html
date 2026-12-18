@@ -84,6 +84,13 @@
       input[type="range"]::-moz-range-progress { height: 4px; border-radius: 4px; background: var(--accent); }
       input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: var(--handle); border: 2px solid var(--accent); }
 
+      .dlg-row { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+      .dlg-row > span { flex: 0 0 40px; color: var(--muted); }
+      .dlg-row > select, .dlg-row > input { flex: 1; min-width: 0; }
+      .export-list { max-height: 45vh; overflow: auto; margin: 8px 0; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 4px 8px; }
+      .export-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+      .export-row .hint { margin-left: auto; }
+      .hint.error { color: var(--error-text); }
       .starters { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0; max-height: 60vh; overflow: auto; }
       .starters button { height: auto; padding: 8px; text-align: left; display: flex; flex-direction: column; gap: 3px; white-space: normal; }
       .starters button .sw { width: 100%; height: 6px; border-radius: 3px; }
@@ -103,6 +110,7 @@
         <div class="divider"></div>
         <select id="fileSelect" title="開啟專案 public/materials 裡的材質檔（.material.json）"></select>
         <button id="newBtn" title="新增材質（從內建的起點開始：金屬、玻璃、布…）">新增</button>
+        <button id="fromModelBtn" title="把模型（.glb／.gltf）裡的材質存成材質檔，貼圖存到 textures/">從模型匯出…</button>
         <button id="dupBtn" title="複製成新的材質檔">複製</button>
         <button id="renameBtn" title="改名（場景檔、預製物件裡引用它的地方一起改）">改名</button>
         <button id="deleteBtn" class="danger" title="刪除這個材質檔">刪除</button>

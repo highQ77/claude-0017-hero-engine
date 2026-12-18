@@ -222,6 +222,24 @@ engine.timers.after(1, () => {
 });
 ```
 
+`materials` 換模型裡的材質：`assetPlugin.modelMaterialNames(e)` 列出模型裡的材質名稱（`Model.materials` 的鍵）；依名稱換，`'*'` 是其他全部，改了不用重新載入。點畫面換身體的顏色。
+
+```ts
+spawn.camera(world, { position: [2, 2, 4], target: [0, 0.8, 0] });
+spawn.defaultLights(world);
+const robot = world.spawn(Transform, Model.with({ url: 'models/robot.gltf', materials: { Body: '#ff5533' } }));
+engine.start();
+engine.timers.after(1, () => {
+  console.log('模型裡的材質：', assetPlugin.modelMaterialNames(robot).join('、'));
+});
+const colors = ['#ff5533', '#33aaff', '#77dd55'];
+let i = 0;
+addEventListener('pointerdown', () => {
+  i = (i + 1) % colors.length;
+  world.require(robot, Model).materials = { Body: colors[i], Head: { standard: { color: '#222222', metalness: 0.8 } } };
+});
+```
+
 ## AssetType
 資源種類：texture、audio、gltf、json、text…，也可以是自己註冊的種類。
 

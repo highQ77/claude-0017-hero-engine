@@ -36,7 +36,7 @@
 <table>
   <tr><th>分組</th><th>參數</th></tr>
   <tr><td>基本</td><td>顏色、粗糙度（0 像鏡子，1 完全霧面）、金屬度（金屬 1、其他 0）、反射強度（環境的反射與環境光乘上的倍數）、平面著色、頂點顏色</td></tr>
-  <tr><td>貼圖</td><td>顏色、法線（強度；DirectX 格式的打開「反轉綠色」）、粗糙度（讀綠色通道）、金屬度（讀藍色通道）、AO（讀紅色通道，強度）、凹凸（強度）、透明（讀綠色通道）</td></tr>
+  <tr><td>貼圖</td><td>顏色、法線（強度；DirectX 格式的打開「反轉綠色」）、ORM（一張圖：紅 AO、綠粗糙度、藍金屬度，glTF 常見）、粗糙度（讀綠色通道）、金屬度（讀藍色通道）、AO（讀紅色通道，強度）、凹凸（強度）、透明（讀綠色通道）</td></tr>
   <tr><td>UV</td><td>重複、位移、旋轉、超出範圍（重複、鏡像重複、延伸邊緣）：套用在這個材質的所有貼圖上</td></tr>
   <tr><td>發光</td><td>發光顏色、強度（大於 1 時配合後製的光暈會發亮）、發光貼圖</td></tr>
   <tr><td>透明</td><td>半透明、不透明度、鏤空門檻（alphaTest：樹葉、鐵絲網，不用半透明、陰影也跟著鏤空）、畫哪一面、寫入深度、混合方式</td></tr>
@@ -50,6 +50,15 @@
   <li>每個貼圖欄位可以從選單選專案 <code>public</code> 裡的圖片（.png、.jpg、.webp、.avif、.gif），或按「匯入…」從電腦選一張（複製到 <code>public/textures/</code>，同名時會問要不要覆蓋），也可以直接把圖片檔拖到那一列。</li>
   <li>色彩空間自動判斷：顏色、發光、光澤顏色、高光顏色是 sRGB，其他（法線、粗糙度…）是線性的資料。</li>
   <li>同一張圖片在遊戲裡依「網址＋重複／位移／旋轉」共用：設定一樣的材質共用一張，不一樣的各自一份，改一個材質的重複次數不會影響另一個。</li>
+</ul>
+
+<h2>從模型匯出</h2>
+<p>「從模型匯出…」讀專案裡的 .glb、.gltf，列出模型裡的材質（standard／physical 才能匯出），勾選後存成 <code>materials/&lt;資料夾&gt;/&lt;材質名稱&gt;.material.json</code>，模型裡的貼圖存成 PNG 到 <code>textures/&lt;資料夾&gt;/</code>（同名的覆蓋，重新匯出會更新）。資料夾預設是模型的檔名。</p>
+<ul>
+  <li>同一張圖只存一次；粗糙度、金屬度（與 AO）是同一張圖時寫成 <code>ormMap</code>。</li>
+  <li>glTF 的貼圖方向和一般圖片相反，存檔時已經翻好：材質檔套回這個模型（模型的「換材質」）方向是對的。法線貼圖的「反轉綠色」照模型原本的設定。</li>
+  <li>壓縮貼圖（KTX2）讀不到圖片，會列出來，沒有存。</li>
+  <li>匯出後預覽自動切到那個模型、只套在那個材質上；調好存檔，在 3D 場景編輯器把材質檔拖到模型上（或模型元件的「換材質」選），就換掉模型裡的材質。</li>
 </ul>
 
 <h2>預覽</h2>
@@ -67,6 +76,8 @@
 <h2>在遊戲裡使用</h2>
 <ul>
   <li><b>3D 場景編輯器</b>：選一個網格，「材質」選「材質檔（材質編輯器）」，再選哪一個材質檔；「編輯 ↗」在另一個分頁用材質編輯器打開它。專案裡還沒有材質檔時，選「材質檔」會直接打開材質編輯器。</li>
+  <li><b>3D 場景編輯器的素材面板</b>：「材質」裡的材質檔拖到網格上，網格換成它；拖到模型上，換掉點到的那個部分的材質。一般材質可以按「存成材質檔…」變成材質檔。</li>
+  <li><b>模型</b>：<code>Model</code> 的 <code>materials</code> 依 glTF 的材質名稱換，<code>'*'</code> 是其他全部：<code>&lt;Model url="models/car.glb"&gt;&lt;materials&gt;&lt;Body material="materials/red-paint.material.json"/&gt;&lt;/materials&gt;&lt;/Model&gt;</code>。</li>
   <li><b>場景檔</b>：<code>&lt;material material="materials/crate.material.json"/&gt;</code>。載入場景時會先下載場景（含預製物件）用到的材質檔，物件一出現就是對的材質。</li>
   <li><b>程式</b>：材質描述 <code>{ material: 網址 }</code> 用在任何寫材質描述的地方（<code>spawn.mesh</code>、<code>MeshRenderer</code>、<code>create.material</code>）。</li>
 </ul>

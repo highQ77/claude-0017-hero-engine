@@ -54,6 +54,7 @@ import {
   type PreviewShape,
 } from './preview';
 import { STARTERS, type Starter } from './starters';
+import { collectMaterials, exportMaterial, safeName, TextureExport } from './fromModel';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const KEY = 'hero-material-editor';
@@ -372,6 +373,154 @@ async function newFile(): Promise<void> {
   toast(`從「${s.name}」開始；按「儲存」取名字存檔`);
 }
 
+/**
+ * 從模型匯出材質：選模型 → 勾選裡面的材質 → 存成 materials/<模型>/<材質>.material.json，
+ * 模型裡的貼圖存到 public/textures/<模型>/（同名的覆蓋，重新匯出會更新）
+ */
+async function importFromModel(): Promise<void> {
+  if (hasChanges() && !(await showConfirm('目前的修改還沒存檔，要放棄嗎？', { ok: '放棄修改', danger: true }))) return;
+  if (!models.length) return void toast('專案的 public/ 裡沒有 .glb／.gltf 模型', true);
+  const picked = await pickModelMaterials();
+  if (!picked) return;
+  const { url, folder, names } = picked;
+  const loaded = await preview.loadModel(url);
+  const textures = new TextureExport(async (file, png) => importTexture(`${folder}/${file}`, png, true));
+  const saved: string[] = [];
+  const failed: string[] = [];
+  try {
+    const infos = collectMaterials(loaded.scene).filter((i) => names.includes(i.name));
+    for (const info of infos) {
+      try {
+        const file = await exportMaterial(info.material, textures);
+        file.editor = { shape: 'model', model: url, target: info.name || '*' };
+        let base = `${folder}/${safeName(info.name)}`;
+        for (let i = 2; saved.includes(`${base}.material.json`); i++) base = `${folder}/${safeName(info.name)}-${i}`;
+        const name = `${base}.material.json`;
+        await writeMaterialFile(name, file);
+        saved.push(name);
+      } catch (error) {
+        failed.push(`${info.name || '（沒有名稱）'}：${(error as Error).message}`);
+      }
+    }
+  } finally {
+    loaded.release();
+  }
+  await refreshFiles();
+  if (saved.length) await thumbsFor(saved);
+  if (saved.length) {
+    fileName = null; // 讓 openFile 一定重新讀
+    await openFile(saved[0]);
+  }
+  const lines = [
+    saved.length ? `匯出了 ${saved.length} 個材質到 materials/${folder}/` : '沒有匯出任何材質',
+    ...(textures.skipped.length
+      ? [`這些貼圖讀不到圖片（例如 KTX2 壓縮貼圖），沒有存：${textures.skipped.join('、')}`]
+      : []),
+    ...failed,
+  ];
+  if (failed.length || textures.skipped.length) await showAlert(lines.join('\n'));
+  else toast(`${lines[0]}；在 3D 場景編輯器把材質檔拖到模型上，或在模型元件的「換材質」選，就能換掉模型裡的材質`);
+}
+
+/** 從模型匯出：選模型、勾材質、資料夾名稱 */
+function pickModelMaterials(): Promise<{ url: string; folder: string; names: string[] } | null> {
+  return new Promise((resolve) => {
+    const back = h('div', 'dlg-backdrop');
+    const box = h('div', 'dlg');
+    box.style.width = 'min(520px, 94vw)';
+    box.append(h('div', 'dlg-title', '從模型匯出材質'));
+    const modelSel = h('select') as HTMLSelectElement;
+    for (const m of models) {
+      const o = h('option', '', m.path) as HTMLOptionElement;
+      o.value = m.path;
+      modelSel.append(o);
+    }
+    modelSel.value = view.shape === 'model' && view.model ? view.model : models[0].path;
+    const folderInput = h('input') as HTMLInputElement;
+    const list = h('div', 'export-list');
+    const note = h('div', 'hint', '');
+    const row = (label: string, el: HTMLElement) => {
+      const r = h('label', 'dlg-row');
+      r.append(h('span', '', label), el);
+      return r;
+    };
+    box.append(
+      row('模型', modelSel),
+      row('存到', folderInput),
+      h('div', 'hint', '材質檔存到 materials/<資料夾>/，模型裡的貼圖存到 textures/<資料夾>/（同名的檔案會覆蓋）'),
+      list,
+      note,
+    );
+    const actions = h('div', 'dlg-actions');
+    const cancel = h('button', '', '取消');
+    const ok = h('button', 'primary', '匯出') as HTMLButtonElement;
+    actions.append(cancel, ok);
+    box.append(actions);
+    back.append(box);
+    document.body.append(back);
+    let checks: { name: string; box: HTMLInputElement }[] = [];
+    let token = 0;
+    const load = async () => {
+      const my = ++token;
+      const url = modelSel.value;
+      folderInput.value = safeName(url.replace(/^.*\//, '').replace(/\.(glb|gltf)$/i, ''), 'model');
+      list.replaceChildren(h('div', 'hint', '讀取模型中…'));
+      ok.disabled = true;
+      try {
+        const loaded = await preview.loadModel(url);
+        const infos = collectMaterials(loaded.scene);
+        loaded.release();
+        if (my !== token) return;
+        checks = [];
+        list.replaceChildren(
+          ...infos.map((i) => {
+            const r = h('label', 'export-row');
+            const c = h('input') as HTMLInputElement;
+            c.type = 'checkbox';
+            c.checked = i.supported;
+            c.disabled = !i.supported;
+            checks.push({ name: i.name, box: c });
+            r.append(
+              c,
+              h('b', '', i.name || '（沒有名稱）'),
+              h('span', 'hint', i.supported ? `${i.meshes} 個網格` : `${i.material.type}：不能匯出`),
+            );
+            return r;
+          }),
+        );
+        if (!infos.length) list.replaceChildren(h('div', 'hint', '這個模型裡沒有材質'));
+        ok.disabled = !infos.some((i) => i.supported);
+      } catch (error) {
+        if (my === token) list.replaceChildren(h('div', 'hint error', `讀不到模型：${(error as Error).message}`));
+      }
+    };
+    const done = (v: { url: string; folder: string; names: string[] } | null) => {
+      token++;
+      back.remove();
+      resolve(v);
+    };
+    modelSel.addEventListener('change', () => void load());
+    cancel.addEventListener('click', () => done(null));
+    ok.addEventListener('click', () => {
+      const folder = folderInput.value.trim();
+      if (!/^[A-Za-z0-9_-]+$/.test(folder)) {
+        note.textContent = '資料夾名稱只能用英數字、-、_';
+        return;
+      }
+      const names = checks.filter((c) => c.box.checked).map((c) => c.name);
+      if (!names.length) {
+        note.textContent = '至少勾一個材質';
+        return;
+      }
+      done({ url: modelSel.value, folder, names });
+    });
+    back.addEventListener('click', (e) => {
+      if (e.target === back) done(null);
+    });
+    void load();
+  });
+}
+
 /** 選起點的對話框 */
 function pickStarter(): Promise<Starter | null> {
   return new Promise((resolve) => {
@@ -467,6 +616,7 @@ async function remove(): Promise<void> {
 
 async function captureThumb(name: string): Promise<void> {
   // 等兩幀：參數剛換過，第一幀可能還在建立管線、載入貼圖
+  await preview.texturesLoaded();
   await preview.capture(4);
   await new Promise((r) => setTimeout(r, 150));
   await preview.capture(4);
@@ -481,17 +631,23 @@ async function captureThumb(name: string): Promise<void> {
 }
 
 async function refreshAllThumbs(): Promise<void> {
+  await thumbsFor(files.map((f) => f.name));
+}
+
+/** 依序重畫這些材質檔的縮圖（用目前的形狀與環境） */
+async function thumbsFor(names: readonly string[]): Promise<void> {
   const btn = $<HTMLButtonElement>('thumbsBtn');
   btn.disabled = true;
   try {
-    for (const f of files) {
+    for (const name of names) {
       try {
-        const file = await readMaterialFile(f.name);
+        const file = await readMaterialFile(name);
         preview.setMaterial(file);
+        await preview.texturesLoaded();
         await new Promise((r) => setTimeout(r, 300));
         await preview.capture(4);
         const c = await preview.capture(128);
-        await writeThumb(f.name, c.toDataURL('image/png'));
+        await writeThumb(name, c.toDataURL('image/png'));
       } catch {
         // 讀不到的略過
       }
@@ -1057,6 +1213,7 @@ $('fileSelect').addEventListener('change', () => {
   if (v) void openFile(v);
 });
 $('newBtn').addEventListener('click', () => void newFile());
+$('fromModelBtn').addEventListener('click', () => void importFromModel());
 $('dupBtn').addEventListener('click', () => void duplicate());
 $('renameBtn').addEventListener('click', () => void rename());
 $('deleteBtn').addEventListener('click', () => void remove());

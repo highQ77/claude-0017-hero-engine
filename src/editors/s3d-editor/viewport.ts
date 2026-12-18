@@ -27,7 +27,7 @@ import {
   type SceneFileData,
 } from '../../scene';
 import { Camera, Light, OrbitControl, RenderPlugin } from '../../render';
-import { AssetPlugin } from '../../assets';
+import { AssetPlugin, Model } from '../../assets';
 import { AnimationPlugin } from '../../animation';
 import { PhysicsPlugin } from '../../physics';
 import { colliderCodec, rigidBodyCodec } from '../../physics/sceneCodecs';
@@ -90,6 +90,8 @@ export class SceneViewport {
   readonly engine = new Engine({ pauseOnHidden: false });
   readonly world: World;
   readonly scene: ScenePlugin;
+  /** 資源外掛（模型的材質名稱） */
+  readonly assets: AssetPlugin;
   readonly render: RenderPlugin;
   readonly sync: WorldSync;
   /** UI 層：場景搭配的介面檔（public/ui） */
@@ -180,6 +182,7 @@ export class SceneViewport {
   ) {
     const ecs = new EcsPlugin();
     this.scene = new ScenePlugin();
+    this.assets = new AssetPlugin();
     this.render = new RenderPlugin({ container, background: VIEWPORT_BG, shadows: true });
     // 模型（Model）與動畫（Animator）：編輯時也顯示、播放；物理只在試玩時安裝
     // 粒子編輯時就播放（即時預覽）；音效只在試玩時安裝（編輯時不出聲）
@@ -187,7 +190,7 @@ export class SceneViewport {
       .use(ecs)
       .use(this.scene)
       .use(this.render)
-      .use(new AssetPlugin())
+      .use(this.assets)
       .use(new TerrainPlugin()) // 地形（地形編輯器存檔後自動更新；試玩時有物理就有碰撞體）
       .use(new AnimationPlugin())
       .use(new ParticlePlugin())
@@ -958,6 +961,15 @@ export class SceneViewport {
     });
   }
 
+  /**
+   * 模型裡的材質名稱（Model.materials 的鍵；模型還沒載入時是空陣列）
+   * @param id 實體 id
+   */
+  modelMaterialNames(id: string): string[] {
+    const e = this.sync.entityOf(id);
+    return e === undefined ? [] : this.assets.modelMaterialNames(e);
+  }
+
   /** 畫面座標點到的實體 id（網格或圖示，取最近的） */
   pickAt(clientX: number, clientY: number): string | null {
     const r = this.canvas.getBoundingClientRect();
@@ -981,13 +993,34 @@ export class SceneViewport {
    * 放下素材的位置：滑鼠下的物件表面，沒有物件時是地面（y = 0）。
    * id 是滑鼠下的實體（展開後的 id，預製物件內部是「實例/內部」）。
    */
-  dropPoint(clientX: number, clientY: number): { point: number[]; id: string | null } {
+  dropPoint(clientX: number, clientY: number): { point: number[]; id: string | null; material?: string } {
     const r = this.canvas.getBoundingClientRect();
     const ndcX = ((clientX - r.left) / r.width) * 2 - 1;
     const ndcY = -((clientY - r.top) / r.height) * 2 + 1;
     const hit = this.render.pick(ndcX, ndcY, (h) => this.sync.idOf(h.entity) !== undefined);
     const round = (v: THREE.Vector3) => v.toArray().map((n) => Math.round(n * 100) / 100);
-    if (hit) return { point: round(hit.point), id: this.sync.idOf(hit.entity)! };
+    if (hit) {
+      const out: { point: number[]; id: string | null; material?: string } = {
+        point: round(hit.point),
+        id: this.sync.idOf(hit.entity)!,
+      };
+      // 模型的網格：點到的是哪個材質（Model.materials 的鍵；換過的用原本的名稱）
+      const mesh = hit.object as THREE.Mesh;
+      if (mesh.isMesh && this.world.has(hit.entity, Model)) {
+        const mats = (mesh.userData.originalMaterial ?? mesh.material) as THREE.Material | THREE.Material[];
+        let m: THREE.Material | undefined = Array.isArray(mats) ? undefined : mats;
+        if (Array.isArray(mats)) {
+          const cam = this.render.activeCameraObject;
+          if (cam) {
+            this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), cam);
+            const face = this.raycaster.intersectObject(mesh, false)[0]?.face;
+            m = mats[face?.materialIndex ?? 0];
+          }
+        }
+        if (m) out.material = m.name ?? '';
+      }
+      return out;
+    }
     const cam = this.render.activeCameraObject;
     const p = new THREE.Vector3();
     if (cam) {

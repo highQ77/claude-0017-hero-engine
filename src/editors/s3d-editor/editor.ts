@@ -35,6 +35,8 @@ import {
 import { type BTFile, type NavGridFile, btNodeDef, parseBTFile, registerBTNode } from '../../ai';
 import { fitCollider } from './colliders';
 import { ASSET_MIME, AssetPanel, type AssetRef } from './assets';
+import { materialFileFromDesc } from '../../render/materialFile';
+import { fileNameOf as materialFileNameOf, writeMaterialFile as writeMaterialFileApi } from '../material-editor/files';
 import { AssetPreview } from './assetPreview';
 import { componentLabel } from './schemas';
 import {
@@ -194,13 +196,15 @@ async function saveAssetText(asset: AssetRef, text: string): Promise<void> {
   else refreshView();
 }
 const assets = new AssetPanel($('assets'), (asset) =>
-  asset.kind === 'behavior'
-    ? openBehavior(asset.path)
-    : asset.kind === 'anim' || asset.kind === 'animev'
-      ? openAnimEditor(asset.path)
-      : asset.kind === 'terrain'
-        ? openTerrainEditor(asset.path)
-        : assetPreview.open(asset),
+  asset.kind === 'material'
+    ? openMaterialEditor(asset.path)
+    : asset.kind === 'behavior'
+      ? openBehavior(asset.path)
+      : asset.kind === 'anim' || asset.kind === 'animev'
+        ? openAnimEditor(asset.path)
+        : asset.kind === 'terrain'
+          ? openTerrainEditor(asset.path)
+          : assetPreview.open(asset),
 );
 
 /** 用地形編輯器打開地形檔案（terrain/island.terrain.json；空字串：打開編輯器新增一個） */
@@ -416,6 +420,8 @@ const inspector = new Inspector($('props'), doc, {
     if (!url) showStatus('專案裡還沒有材質檔：在材質編輯器新增、儲存後，再回來選「材質檔」', 'warn');
     openMaterialEditor(url);
   },
+  saveMaterialAs: (m) => saveMaterialAs(m),
+  modelMaterials: (id) => viewport.modelMaterialNames(id),
   behaviorFile: (src) => behaviorFile(src),
   openBehavior: (src) => openBehavior(src),
   openAnim: (src, id) => openAnimEditor(src, id),
@@ -790,7 +796,7 @@ const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1).replace
  * 放置素材：模型、預製物件放在 at（滑鼠下的位置；null 時放在畫面中央）；
  * 貼圖放到 target 的材質上（null 時用選取的物件）。
  */
-function placeAsset(asset: AssetRef, at: { point: number[]; id: string | null } | null): void {
+function placeAsset(asset: AssetRef, at: { point: number[]; id: string | null; material?: string } | null): void {
   if (!current) return showStatus('先開啟或新增一個場景', 'error');
   const point = at?.point ?? viewport.spawnPoint();
   if (asset.kind === 'model') {
@@ -894,6 +900,8 @@ function placeAsset(asset: AssetRef, at: { point: number[]; id: string | null } 
       writeComponent(d, hit, 'Animator', { ...((has.Animator as object) ?? {}), events: asset.path }),
     );
     select(hit);
+  } else if (asset.kind === 'material') {
+    applyMaterialFile(asset.path, at);
   } else if (asset.kind === 'shader') {
     const hit = at ? at.id : primary();
     if (!hit) return showStatus('把節點圖拖到畫面上的物件，或先選一個物件，再按預覽視窗的「套用到選取的物件」', 'warn');
@@ -918,6 +926,66 @@ function placeAsset(asset: AssetRef, at: { point: number[]; id: string | null } 
     );
     select(hit);
   }
+}
+
+/**
+ * 套用材質檔：網格換成 { material }；模型換掉點到的那個 glTF 材質（從清單按「套用」時是全部 '*'）
+ * @param path materials/x.material.json
+ * @param at 拖到的位置（null：選取的物件）
+ */
+function applyMaterialFile(path: string, at: { id: string | null; material?: string } | null): void {
+  const hit = at ? at.id : primary();
+  if (!hit) return showStatus('把材質拖到畫面上的物件，或先選一個物件，再按預覽視窗的「套用到選取的物件」', 'warn');
+  const comps = entityView(hit)?.components ?? {};
+  const desc = { material: path };
+  const mesh = comps.MeshRenderer as Record<string, unknown> | undefined;
+  const model = comps.Model as Record<string, unknown> | undefined;
+  if (mesh) {
+    doc.commit('套用材質檔', (d) => writeComponent(d, hit, 'MeshRenderer', { ...mesh, material: desc }));
+  } else if (model) {
+    const key = at?.material !== undefined ? at.material : '*';
+    const prev = (model.materials ?? {}) as Record<string, unknown>;
+    // 換全部：清掉個別的設定（不然那些材質不會跟著換）
+    const materials = key === '*' ? { '*': desc } : { ...prev, [key]: desc };
+    doc.commit('模型換材質', (d) => writeComponent(d, hit, 'Model', { ...model, materials }));
+    showStatus(
+      key === '*' ? '模型的材質全部換成這個材質檔' : `模型的材質「${key || '（沒有名稱）'}」換成這個材質檔`,
+      'info',
+    );
+  } else return showStatus('這個物件沒有網格或模型，不能套用材質', 'warn');
+  select(hit);
+}
+
+/**
+ * 一般材質（顏色、standard、physical）存成 public/materials/ 裡的材質檔
+ * @returns 檔案網址（materials/x.material.json）；取消或失敗時 null
+ */
+async function saveMaterialAs(material: unknown): Promise<string | null> {
+  const file = materialFileFromDesc(material);
+  if (!file) {
+    showStatus('這個材質的寫法不能存成材質檔（只支援顏色、standard、physical 與可以寫在檔案裡的參數）', 'warn');
+    return null;
+  }
+  const existing = new Set(assets.paths('material'));
+  const input = await showPrompt('存在 public/materials/', 'my-material', {
+    title: '材質檔的名稱',
+    validate: (v) => {
+      const n = materialFileNameOf(v);
+      if (!n) return '名稱只能用英數字、- _，最多一層資料夾';
+      return existing.has(`materials/${n}`) ? '已經有這個名稱的材質檔' : null;
+    },
+  });
+  if (input === null) return null;
+  const name = materialFileNameOf(input)!;
+  try {
+    await writeMaterialFileApi(name, file);
+  } catch (error) {
+    showStatus(`存檔失敗：${(error as Error).message}`, 'error');
+    return null;
+  }
+  await assets.refresh();
+  showStatus(`存成 materials/${name}（在材質編輯器調整，所有用到的物件一起更新）`, 'info');
+  return `materials/${name}`;
 }
 
 /** 換父節點時保留世界位置：新的 Transform = 新父節點世界矩陣的反矩陣 × 自己的世界矩陣 */

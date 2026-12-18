@@ -46,6 +46,7 @@ const TERRAIN_IMAGE = /\.(height|splat|splat2|foliage|foliage2|holes)\.png$/i;
 const GROUPS: [AssetKind, string, string][] = [
   ['prefab', '預製物件', '📦'],
   ['model', '模型', '▲'],
+  ['material', '材質', '●'],
   ['texture', '貼圖', '▦'],
   ['audio', '音效', '♪'],
   ['shader', '著色器', '◆'],
@@ -55,6 +56,12 @@ const GROUPS: [AssetKind, string, string][] = [
   ['animev', '動畫事件', '⏱'],
   ['terrain', '地形', '⛰'],
 ];
+
+/** 材質編輯器存的縮圖（沒有時顯示圖示） */
+function materialThumbUrl(path: string): string {
+  const name = path.replace(/^materials\//, '').replace(/\.material\.json$/, '');
+  return `/__material/thumbs/${name.split('/').map(encodeURIComponent).join('/')}.png`;
+}
 
 export class AssetPanel {
   private items: AssetRef[] = [];
@@ -130,10 +137,13 @@ export class AssetPanel {
                         ? `${item.path}\n拖到有模型的物件上：播到標記的時間點時發出動畫事件（沒有動畫元件時一起加上）；雙擊用動畫編輯器打開`
                         : kind === 'terrain'
                           ? `${item.path}\n拖到畫面上：新增一個地形物件（放在原點）；雙擊用地形編輯器打開`
-                          : `${item.path}\n拖到畫面上放置；雙擊預覽`;
-        if (kind === 'texture') {
+                          : kind === 'material'
+                            ? `${item.path}\n拖到物件上：網格換成這個材質；模型換掉點到的那個材質；雙擊用材質編輯器打開`
+                            : `${item.path}\n拖到畫面上放置；雙擊預覽`;
+        if (kind === 'texture' || kind === 'material') {
           const img = h('img', 'asset-thumb');
-          img.src = item.path;
+          img.src = kind === 'texture' ? item.path : materialThumbUrl(item.path);
+          img.addEventListener('error', () => img.replaceWith(h('span', 'asset-icon', icon)), { once: true });
           img.alt = '';
           img.loading = 'lazy';
           row.append(img);

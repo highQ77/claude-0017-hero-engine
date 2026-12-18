@@ -1,5 +1,5 @@
 import type { Engine, Plugin } from '../core/Engine';
-import type { EcsPlugin, World } from '../ecs';
+import type { EcsPlugin, Entity, World } from '../ecs';
 import { AssetManager, type AssetManagerOptions } from './AssetManager';
 import { type Ktx2Provider, registerDefaultLoaders, type DefaultLoaderOptions } from './loaders';
 import { ModelController } from './Model';
@@ -66,6 +66,14 @@ export class AssetPlugin implements Plugin {
     this.offCodecs = registerSceneCodecs(ecs.world, assetCodecs);
     const models = (this.models = new ModelController(ecs.world, this.assets));
     ecs.addSystem({ name: 'model-loader', priority: MODEL_PRIORITY, run: () => models.update() });
+  }
+
+  /**
+   * 模型裡的材質名稱（Model.materials 的鍵；載入完成前是空陣列）
+   * @param e 有 Model 元件的實體
+   */
+  modelMaterialNames(e: Entity): string[] {
+    return this.models?.materialNames(e) ?? [];
   }
 
   uninstall(): void {

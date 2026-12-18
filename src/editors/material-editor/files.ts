@@ -94,7 +94,7 @@ const base64 = (bytes: Uint8Array) => {
  * @returns 遊戲裡的路徑（textures/檔名）
  */
 export async function importTexture(name: string, bytes: Uint8Array, overwrite = false): Promise<string> {
-  const r = await request<{ path: string }>(`${API}/textures/${encodeURIComponent(name)}`, {
+  const r = await request<{ path: string }>(`${API}/textures/${name.split('/').map(encodeURIComponent).join('/')}`, {
     method: 'PUT',
     body: JSON.stringify({ data: base64(bytes), overwrite }),
     headers: { 'Content-Type': 'application/json' },

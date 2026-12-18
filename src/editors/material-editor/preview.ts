@@ -124,8 +124,12 @@ export class MaterialPreview {
     target: string;
     meshes: Map<THREE.Mesh, THREE.Material | THREE.Material[]>;
   } | null = null;
+  /** 資源外掛（模型；從模型匯出材質也用它讀） */
+  readonly assets = new AssetPlugin();
   /** 模型載入後通知（材質名稱清單） */
   onModelReady: ((materialNames: string[], error: string | null) => void) | null = null;
+  /** 下載中的貼圖 */
+  private readonly loading = new Set<Promise<void>>();
   /** 貼圖：網址|色彩空間 → 貼圖 */
   private readonly textures = new Map<string, THREE.Texture>();
   private readonly afterDraw: ((canvas: HTMLCanvasElement) => void)[] = [];
@@ -137,7 +141,7 @@ export class MaterialPreview {
   constructor(container: HTMLElement) {
     const ecs = new EcsPlugin();
     this.render = new RenderPlugin({ container, background: VIEWPORT_BG, shadows: true });
-    this.engine.use(ecs).use(new ScenePlugin()).use(this.render).use(new AssetPlugin());
+    this.engine.use(ecs).use(new ScenePlugin()).use(this.render).use(this.assets);
     this.world = ecs.world;
 
     this.camera = this.world.spawn(
@@ -196,6 +200,22 @@ export class MaterialPreview {
   }
 
   /** 攝影機回到預設角度 */
+  /**
+   * 讀模型（從模型匯出材質用）；用完呼叫 release
+   * @param url 模型網址
+   */
+  async loadModel(url: string): Promise<{ scene: THREE.Object3D; release: () => void }> {
+    const gltf = await this.assets.assets.load(url, 'gltf');
+    let released = false;
+    return {
+      scene: gltf.scene,
+      release: () => {
+        if (!released) this.assets.assets.release(url, 'gltf');
+        released = true;
+      },
+    };
+  }
+
   resetView(): void {
     const t = this.world.get(this.camera, Transform)!;
     t.position.set(2.6, 1.5, 3.6);
@@ -217,7 +237,13 @@ export class MaterialPreview {
     const key = `${url}|${o.colorSpace}`;
     let tex = this.textures.get(key);
     if (!tex) {
-      tex = new THREE.TextureLoader().load(url);
+      let done = () => {};
+      const loading = new Promise<void>((r) => {
+        done = r;
+      });
+      tex = new THREE.TextureLoader().load(url, done, undefined, done);
+      this.loading.add(loading);
+      void loading.then(() => this.loading.delete(loading));
       tex.colorSpace = o.colorSpace === 'srgb' ? THREE.SRGBColorSpace : THREE.NoColorSpace;
       tex.anisotropy = 8;
       this.textures.set(key, tex);
@@ -233,6 +259,12 @@ export class MaterialPreview {
     tex.rotation = o.rotation ?? 0;
     tex.center.set(0.5, 0.5);
     return tex;
+  }
+
+  /** 等目前在下載的貼圖都下載完（畫縮圖前用；最多等 timeout 毫秒） */
+  async texturesLoaded(timeout = 5000): Promise<void> {
+    const all = Promise.all([...this.loading]);
+    await Promise.race([all, new Promise((r) => setTimeout(r, timeout))]);
   }
 
   /** 已經不用的貼圖（貼圖槽換了圖片）在換檔案時釋放 */

@@ -205,6 +205,8 @@ export interface MeshFieldHooks {
   materialFiles?(): readonly string[];
   /** 在材質編輯器打開這個材質檔（空字串：打開編輯器、新增一個） */
   openMaterial?(url: string): void;
+  /** 一般材質存成材質檔，回傳檔案網址（取消時 null） */
+  saveMaterialAs?(material: unknown): Promise<string | null>;
 }
 
 type MaterialKind = 'standard' | 'file' | 'graph';
@@ -333,8 +335,18 @@ export function meshFields(
     max: 1,
   });
   const emissive = colorField(m.emissive, (v, done) => setMat({ emissive: v }, done, 'emissive'));
-  if (kind === 'standard')
+  if (kind === 'standard') {
     el.append(row('顏色', color.el), row('粗糙度', rough.el), row('金屬感', metal.el), row('發光', emissive.el));
+    if (hooks?.saveMaterialAs) {
+      const saveAs = h('button', 'btn', '存成材質檔…');
+      saveAs.title = '把這個材質存到 public/materials/，這個網格改用那個材質檔（其他物件也可以用、在材質編輯器調整）';
+      saveAs.addEventListener('click', async () => {
+        const url = await hooks.saveMaterialAs?.(current.material);
+        if (url) change({ ...current, material: { material: url } }, true, 'material.saveAs');
+      });
+      el.append(row('', saveAs));
+    }
+  }
 
   // 其他
   const flag = (key: string, label: string) => {

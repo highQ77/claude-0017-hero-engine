@@ -76,6 +76,10 @@ export interface InspectorHooks {
   materialFiles(): readonly string[];
   /** 在材質編輯器打開材質檔（空字串：打開編輯器、新增一個） */
   openMaterial(url: string): void;
+  /** 一般材質存成材質檔（問檔名），回傳網址；取消時 null */
+  saveMaterialAs(material: unknown): Promise<string | null>;
+  /** 模型裡的材質名稱（畫面上的物件；模型還沒載入時是空陣列） */
+  modelMaterials(id: string): readonly string[];
   /** 讀行為樹檔案（AI 大腦的黑板欄位用；讀不到時是 null） */
   behaviorFile(src: string): Promise<BTFile | null>;
   /** 用行為樹編輯器打開行為樹檔案 */
@@ -359,6 +363,7 @@ export class Inspector {
         openShader: (url) => this.hooks.openShader(url),
         materialFiles: () => this.hooks.materialFiles(),
         openMaterial: (url) => this.hooks.openMaterial(url),
+        saveMaterialAs: (m) => this.hooks.saveMaterialAs(m),
       });
       if (mesh) {
         body.append(mesh.el);
@@ -372,6 +377,7 @@ export class Inspector {
       if (name === 'Brain') section = this.brainSection(id, body, data, change, section);
       if (name === 'AnimationStateMachine') section = this.animSection(id, body, data, section);
       if (name === 'Terrain') section = this.terrainSection(id, body, data, section);
+      if (name === 'Model') section = this.modelSection(id, body, data, change, section);
     } else section = json();
     this.sections.push(section);
     return box;
@@ -609,6 +615,100 @@ export class Inspector {
       update: (d) => {
         given = (d ?? {}) as Json;
         update();
+        return fields.update(d);
+      },
+    };
+  }
+
+  /**
+   * 模型換材質（Model.materials）：模型裡每個材質一列，選「模型原本的」或材質檔；'*' 是其他全部。
+   * 材質檔以外的寫法（顏色、standard…）顯示成「其他寫法」，用 JSON 編輯。模型載入完成前列出已經設定的名稱。
+   */
+  private modelSection(
+    id: string,
+    body: HTMLElement,
+    data: unknown,
+    change: (next: unknown, done: boolean, key: string) => void,
+    fields: Section,
+  ): Section {
+    let given = (data ?? {}) as Json;
+    const box = h('div', 'model-mats');
+    body.append(box);
+    const ORIGINAL = '';
+    const OTHER = '\u0000other';
+    let last = '';
+    const fileOf = (d: unknown) => {
+      if (!d || typeof d !== 'object' || Array.isArray(d)) return null;
+      const keys = Object.keys(d);
+      const url = (d as { material?: unknown }).material;
+      return keys.length === 1 && typeof url === 'string' ? url : null;
+    };
+    const build = () => {
+      const table = (given.materials ?? {}) as Record<string, unknown>;
+      const loaded = this.hooks.modelMaterials(id);
+      const names = [...new Set(['*', ...loaded, ...Object.keys(table)])];
+      const files = this.hooks.materialFiles();
+      const key = JSON.stringify([names, table, files]);
+      if (key === last) return;
+      last = key;
+      const rows: HTMLElement[] = [h('div', 'insp-sub', '換材質')];
+      for (const name of names) {
+        const desc = table[name];
+        const file = fileOf(desc);
+        const value = desc === undefined ? ORIGINAL : (file ?? OTHER);
+        const sel = h('select', 'f-select') as HTMLSelectElement;
+        const opt = (v: string, label: string) => {
+          const o = h('option', '', label) as HTMLOptionElement;
+          o.value = v;
+          sel.append(o);
+        };
+        opt(ORIGINAL, name === '*' ? '（不換）' : '（原本的）');
+        for (const u of new Set([...(file ? [file] : []), ...files]))
+          opt(u, u.replace(/^\.?\/?materials\//, '').replace(/\.material\.json$/, ''));
+        if (value === OTHER) opt(OTHER, '其他寫法（用 JSON 編輯）');
+        sel.value = value;
+        sel.addEventListener('change', () => {
+          if (sel.value === OTHER) return;
+          const next = { ...((given.materials ?? {}) as Record<string, unknown>) };
+          if (sel.value === ORIGINAL) delete next[name];
+          else next[name] = { material: sel.value };
+          const out: Json = { ...given, materials: next };
+          if (!Object.keys(next).length) delete out.materials;
+          change(out, true, `materials.${name}`);
+        });
+        const edit = h('button', 'btn', '↗');
+        edit.title = '在材質編輯器打開這個材質檔';
+        edit.disabled = !file;
+        edit.addEventListener('click', () => file && this.hooks.openMaterial(file));
+        const label = h('span', 'model-mat-name', name === '*' ? '其他全部（*）' : name || '（沒有名稱）');
+        label.title =
+          name === '*'
+            ? '模型裡沒有個別設定的材質都換成這個'
+            : loaded.includes(name)
+              ? `模型裡的材質「${name}」（也可以把材質檔拖到畫面上模型的這個部分）`
+              : `「${name}」：模型裡找不到這個材質名稱（模型還沒載入，或名稱打錯了）`;
+        if (name !== '*' && loaded.length && !loaded.includes(name)) label.classList.add('warn');
+        const r = h('div', 'model-mat-row');
+        r.style.cssText = 'display:flex;gap:6px;align-items:center;margin:2px 0';
+        label.style.cssText = 'flex:0 0 40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+        sel.style.flex = '1';
+        sel.style.minWidth = '0';
+        r.append(label, sel, edit);
+        rows.push(r);
+      }
+      if (!loaded.length) rows.push(h('div', 'comp-note', '模型載入後列出裡面的材質名稱。'));
+      box.replaceChildren(...rows);
+    };
+    build();
+    const timer = setInterval(() => {
+      if (!body.isConnected) clearInterval(timer);
+      else build();
+    }, 500);
+    return {
+      name: fields.name,
+      update: (d) => {
+        given = (d ?? {}) as Json;
+        build();
         return fields.update(d);
       },
     };

@@ -300,6 +300,7 @@ export type WrapName = keyof typeof WRAPS;
  * - repeat：貼圖重複幾次（數字或 [橫, 縱]），有設定時預設 wrap: 'repeat'
  * - offset：貼圖位移 [橫, 縱]；rotation：貼圖旋轉（弧度，繞中心）
  * - normalScale、clearcoatNormalScale：可以寫數字或 [x, y]
+ * - ormMap：一張 ORM 貼圖（紅 AO、綠粗糙度、藍金屬度）同時當作 aoMap、roughnessMap、metalnessMap
  */
 export type MaterialParams<P> = Omit<P, 'side' | 'blending' | 'normalScale' | 'clearcoatNormalScale' | TextureKey> & {
   /** 畫哪一面：'front'（預設）、'back'、'double' */
@@ -318,6 +319,8 @@ export type MaterialParams<P> = Omit<P, 'side' | 'blending' | 'normalScale' | 'c
   readonly normalScale?: number | readonly [number, number] | THREE.Vector2;
   /** 清漆的法線強度：數字或 [x, y] */
   readonly clearcoatNormalScale?: number | readonly [number, number] | THREE.Vector2;
+  /** ORM 貼圖（紅色 AO、綠色粗糙度、藍色金屬度，glTF 常見）：同時當作 aoMap、roughnessMap、metalnessMap（standard、physical） */
+  readonly ormMap?: string | THREE.Texture | null;
 } & { readonly [K in TextureKey & keyof P]?: string | THREE.Texture | null };
 
 /**
@@ -465,8 +468,13 @@ function vector2(v: unknown): unknown {
 }
 
 function params<P extends object>(p: MaterialParams<P>, textures: TextureSource): P {
-  const { side, blending, repeat, wrap, offset, rotation, ...rest } = p as MaterialParams<P> & Record<string, unknown>;
+  const { side, blending, repeat, wrap, offset, rotation, ormMap, ...rest } = p as MaterialParams<P> &
+    Record<string, unknown>;
   const out: Record<string, unknown> = { ...rest };
+  // ORM（glTF 常見）：一張圖的紅色 AO、綠色粗糙度、藍色金屬度；自己另外指定的槽優先
+  if (ormMap !== undefined && ormMap !== null)
+    for (const key of ['aoMap', 'roughnessMap', 'metalnessMap'])
+      if (out[key] === undefined || out[key] === null) out[key] = ormMap;
   if (side !== undefined) out.side = typeof side === 'string' ? SIDES[side] : side;
   if (blending !== undefined) out.blending = typeof blending === 'string' ? BLENDINGS[blending] : blending;
   if (out.normalScale !== undefined) out.normalScale = vector2(out.normalScale);

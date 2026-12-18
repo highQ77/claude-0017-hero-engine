@@ -12,7 +12,7 @@
  *                                          一起改掉；dryRun 時只列出會改到的檔案
  *   GET    /__material/usage              → { [材質檔路徑]: [場景檔…] }：哪些場景、預製物件用到哪些材質檔
  *   GET    /__material/textures           → [{ path, size, width, height }]：public 裡可以當貼圖的圖片
- *   PUT    /__material/textures/<檔名>     內容 { data: base64, overwrite? }：匯入圖片到 public/textures/（同名且沒有
+ *   PUT    /__material/textures/[資料夾/]<檔名> 內容 { data: base64, overwrite? }：匯入圖片到 public/textures/（同名且沒有
  *                                          overwrite 時回 409）
  *   GET    /__material/models             → [{ path, size }]：public 裡的 .glb／.gltf（預覽用）
  *   GET    /__material/thumbs/<名稱>.png   縮圖（沒有時 404）
@@ -23,7 +23,7 @@
  * 不整頁重新整理：遊戲與場景編輯器裡用到它的材質自動更新。
  */
 import { promises as fs } from 'node:fs';
-import { basename, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import type { Plugin } from 'vite';
 import { MATERIAL_IMAGE, parseMaterialFile, stringifyMaterialFile } from '../src/render/materialFile';
 import { exists, httpError, listFiles, readBody, sendError, sendJson } from './dev-http';
@@ -207,18 +207,22 @@ export function materialFilesPlugin(): Plugin {
             return sendJson(res, 200, { ok: true, scenes, files: await list() });
           }
 
-          const tex = /^\/textures\/([^/]+)$/.exec(path);
+          const tex = /^\/textures\/((?:[^/]+\/)?[^/]+)$/.exec(path);
           if (tex && req.method === 'PUT') {
-            const name = decodeURIComponent(tex[1]);
-            if (!VALID_IMAGE.test(name))
-              throw httpError(400, `檔名「${name}」不合法：要是 英數字-_. 加上 .png、.jpg、.webp、.avif、.gif`);
+            const name = tex[1].split('/').map(decodeURIComponent).join('/');
+            const [folder, base] = name.includes('/') ? name.split('/') : ['', name];
+            if (!VALID_IMAGE.test(base) || (folder && !/^[A-Za-z0-9_-]+$/.test(folder)))
+              throw httpError(
+                400,
+                `檔名「${name}」不合法：要是 英數字-_. 加上 .png、.jpg、.webp、.avif、.gif（可以有一層資料夾）`,
+              );
             const body = await readJsonBody(req, MAX_IMAGE * 1.4);
             if (typeof body.data !== 'string') throw httpError(400, '缺少 data（檔案的 base64）');
             const bytes = Buffer.from(body.data, 'base64');
             if (!bytes.length || bytes.length > MAX_IMAGE) throw httpError(400, '圖片是空的或超過 32MB');
             const file = join(publicDir, 'textures', name);
             if (!body.overwrite && (await exists(fs, file))) throw httpError(409, `已經有 textures/${name}`);
-            await fs.mkdir(join(publicDir, 'textures'), { recursive: true });
+            await fs.mkdir(dirname(file), { recursive: true });
             await fs.writeFile(file, bytes);
             return sendJson(res, 200, { ok: true, path: `textures/${name}` });
           }

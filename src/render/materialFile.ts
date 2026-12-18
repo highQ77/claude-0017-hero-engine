@@ -134,6 +134,9 @@ export const MATERIAL_PARAMS: readonly MaterialParamInfo[] = [
     step: 0.01,
     hint: '負值翻轉凹凸（DirectX 格式的法線貼圖綠色通道相反）',
   }),
+  P('ormMap', 'texture', 'ORM 貼圖', 'maps', null, {
+    hint: '一張圖：紅色 AO、綠色粗糙度、藍色金屬度（glTF 常見）；同時當作下面三個貼圖（另外指定的優先）',
+  }),
   P('roughnessMap', 'texture', '粗糙度貼圖', 'maps', null, { hint: '讀綠色通道，乘上粗糙度' }),
   P('metalnessMap', 'texture', '金屬度貼圖', 'maps', null, { hint: '讀藍色通道，乘上金屬度' }),
   P('aoMap', 'texture', 'AO 貼圖', 'maps', null, { hint: '環境光遮蔽，讀紅色通道（用第一組 UV）' }),
@@ -547,7 +550,7 @@ export function onMaterialFileChanged(
 }
 
 /**
- * 場景檔（含 prefabs）用到的材質檔網址：MeshRenderer 的 material.material
+ * 場景檔（含 prefabs）用到的材質檔網址：MeshRenderer 的 material.material、Model 的 materials
  * @param data 場景檔的資料（parseSceneFile 之後或原始的 JSON 都可以）
  */
 export function materialFilesOf(data: {
@@ -560,10 +563,14 @@ export function materialFilesOf(data: {
   prefabs?: Record<string, unknown>;
 }): string[] {
   const out = new Set<string>();
-  const visit = (components: Record<string, unknown> | undefined) => {
-    const mr = components?.MeshRenderer as { material?: { material?: unknown } } | undefined;
-    const url = mr?.material && typeof mr.material === 'object' ? mr.material.material : undefined;
+  const add = (desc: unknown) => {
+    const url = desc && typeof desc === 'object' ? (desc as { material?: unknown }).material : undefined;
     if (typeof url === 'string' && url) out.add(normalizeMaterialUrl(url));
+  };
+  const visit = (components: Record<string, unknown> | undefined) => {
+    add((components?.MeshRenderer as { material?: unknown } | undefined)?.material);
+    const table = (components?.Model as { materials?: unknown } | undefined)?.materials;
+    if (table && typeof table === 'object') for (const d of Object.values(table)) add(d);
   };
   const walk = (d: typeof data) => {
     for (const e of d.entities ?? []) {

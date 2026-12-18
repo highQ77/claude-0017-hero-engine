@@ -30,7 +30,11 @@
   </Entity>
   <Entity id="pyramid" name="金字塔">
     <Transform position="-2.8 -0.7 0"/>
-    <Model url="models/pyramid.gltf" castShadow="true"/>
+    <Model url="models/pyramid.gltf" castShadow="true">
+      <materials>
+        <Gold material="materials/gold-coin.material.json"/>
+      </materials>
+    </Model>
     <Animator/>
     <RigidBody type="fixed"/>
     <Collider halfExtents="0.7 0.75 0.7" offset="0 0.25 0"/>

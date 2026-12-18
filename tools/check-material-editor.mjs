@@ -352,6 +352,20 @@ async function main() {
     await click('#usageBtn');
   });
 
+  await step('從模型匯出（列出材質，取消）', async () => {
+    const models = await api('/__material/models');
+    if (!models.length) return console.log('    （專案裡沒有模型，略過）');
+    await click('#fromModelBtn');
+    await sleep(300);
+    if (await evaluate("!!document.querySelector('.dlg-backdrop .dlg-message')")) await answer();
+    await waitFor("document.querySelectorAll('.export-row').length > 0", '模型裡的材質', 80);
+    const n = await evaluate("document.querySelectorAll('.export-row input:checked').length");
+    if (!n) throw new Error('沒有可以匯出的材質');
+    await evaluate("document.querySelector('.dlg-backdrop .dlg-actions button:not(.primary)').click()");
+    await sleep(200);
+    if (await evaluate("!!document.querySelector('.export-list')")) throw new Error('對話框沒有關掉');
+  });
+
   await step('改名、刪除', async () => {
     await click('#renameBtn');
     await answer(`${NAME}-b`);
