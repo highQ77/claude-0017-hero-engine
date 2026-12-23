@@ -190,4 +190,4 @@ export {
   materialFileToDesc,
   registerMaterialFile,
 } from './materialFile';
-export type { MaterialFile, MaterialFileType } from './materialFile';
+export type { MaterialFile, MaterialFileDesc, MaterialFileType } from './materialFile';

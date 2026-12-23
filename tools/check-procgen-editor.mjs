@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * 程序生成工具的 UI 檢查：用無畫面的 Chrome 打開程序生成工具，每個生成設定檔都打開：換種子、變化、
- * 改參數再復原、2D 預覽的滑鼠操作（移動、拖曳、縮放、右鍵選單）、3D 預覽，最後開遊戲看有沒有錯誤（不存檔、不烘焙）。
+ * 改參數再復原、2D 預覽的滑鼠操作（移動、拖曳、縮放、右鍵選單）、3D 預覽、外觀選材質檔（暫時的材質檔，最後刪掉），
+ * 最後開遊戲看有沒有錯誤（不存檔、不烘焙）。
  * 開發伺服器要先開著（node hero dev），專案要有 public/procgen/*.procgen.json（例如 official-demo-014-procgen、hero-racing）。
  *
  *   node tools/check-procgen-editor.mjs                       檢查 http://localhost:5173/procgen-editor.html
@@ -66,6 +67,8 @@ const pending = new Map();
 const errors = [];
 const results = [];
 let failed = false;
+/** 結束時刪掉暫時的檔案 */
+let cleanup = async () => {};
 
 async function main() {
   let ver;
@@ -170,6 +173,15 @@ async function main() {
   };
 
   const origin = new URL(URL_).origin;
+  // 暫時的材質檔：外觀的材質檔欄位用
+  const matName = `zz-check-${Date.now().toString(36)}.material.json`;
+  const matFile = (color) =>
+    fetch(`${origin}/__material/files/${matName}`, {
+      method: 'PUT',
+      body: JSON.stringify({ format: 'hero-material', version: 1, type: 'standard', params: { color } }),
+    });
+  cleanup = () => fetch(`${origin}/__material/files/${matName}`, { method: 'DELETE' });
+  await matFile('#ff00aa');
   await send('Page.navigate', { url: URL_ }, s);
   let files = [];
   await step('打開', async () => {
@@ -275,6 +287,21 @@ async function main() {
       await click('#fitBtn');
     });
 
+    await step(`${file}：外觀選材質檔，改材質檔後 3D 預覽跟著變`, async () => {
+      const url = `materials/${matName}`;
+      const colors = `(()=>{const out=new Set();procgenEditor.preview3d.render.scene.traverse(o=>{if(o.isMesh&&o.material?.name===${JSON.stringify(url)})out.add(o.material.color.getHexString())});return [...out].join()})()`;
+      const n = await evaluate(
+        `(()=>{const a=[...document.querySelectorAll('select')].filter(x=>[...x.options].some(o=>o.value===${JSON.stringify(url)}));if(!a.length)return 0;a[0].value=${JSON.stringify(url)};a[0].dispatchEvent(new Event('change'));return a.length})()`,
+      );
+      if (!n) throw new Error('外觀沒有可以選材質檔的欄位');
+      await waitFor(`${colors}==='ff00aa'`, '3D 預覽用材質檔');
+      await matFile('#00ffaa');
+      await waitFor(`${colors}==='00ffaa'`, '存檔後 3D 預覽更新');
+      await matFile('#ff00aa');
+      await click('#undoBtn');
+      await sleep(500);
+    });
+
     // 第一次打開要編譯著色器：之後轉動視角的速度才算
     await step(
       `${file}：3D 預覽轉動`,
@@ -316,6 +343,7 @@ try {
   console.error(e);
   failed = true;
 } finally {
+  await cleanup().catch(() => {});
   chrome.kill();
   await sleep(300);
   rmSync(profile, { recursive: true, force: true });

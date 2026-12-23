@@ -440,7 +440,7 @@ const inspector = new Inspector($('props'), doc, {
   modelMaterials: (id) => viewport.modelMaterialNames(id),
   editMaterialFile: (url, target) => materialPanel.openFile(url, target),
   editInlineMaterial: (target) => materialPanel.openInline(target),
-  canEditInline: (m) => materialFileFromDesc(m) !== null,
+  canEditInline: (m) => materialFileOf(m) !== null || materialFileFromDesc(m) !== null,
   behaviorFile: (src) => behaviorFile(src),
   openBehavior: (src) => openBehavior(src),
   openAnim: (src, id) => openAnimEditor(src, id),
@@ -1098,13 +1098,16 @@ const physicsPanel = new PhysicsPanel(viewportEl, {
 });
 
 /**
- * 一般材質（顏色、standard、physical）存成 public/materials/ 裡的材質檔
+ * 物件自己的材質（顏色、standard、physical、basic、toon）存成 public/materials/ 裡的材質檔
  * @returns 檔案網址（materials/x.material.json）；取消或失敗時 null
  */
 async function saveMaterialAs(material: unknown): Promise<string | null> {
   const file = materialFileFromDesc(material);
   if (!file) {
-    showStatus('這個材質的寫法不能存成材質檔（只支援顏色、standard、physical 與可以寫在檔案裡的參數）', 'warn');
+    showStatus(
+      '這個材質的寫法不能存成材質檔（只支援顏色、standard、physical、basic、toon、節點圖與可以寫在檔案裡的參數）',
+      'warn',
+    );
     return null;
   }
   const existing = new Set(assets.paths('material'));

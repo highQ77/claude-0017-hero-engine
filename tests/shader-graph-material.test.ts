@@ -4,7 +4,8 @@ import { Engine } from '../src/core';
 import { EcsPlugin } from '../src/ecs';
 import { parseSceneFile, stringifySceneXml } from '../src/scene';
 import { meshRendererCodec } from '../src/render';
-import { createMaterial } from '../src/render/descriptors';
+import { createMaterial, RenderResources } from '../src/render/descriptors';
+import { registerMaterialFile } from '../src/render/materialFile';
 import { ShaderPlugin } from '../src/shaders';
 import { stringifyShaderGraphFile } from '../src/shaders/graph';
 import { buildExample } from '../src/editors/shader-editor/examples';
@@ -73,6 +74,40 @@ describe('材質描述 { shaderGraph }', () => {
     expect(m.alphaTest).toBe(0.5);
     expect(m.roughness).toBe(0.35);
     expect(m.uniforms?.progress.value).toBe(0.35);
+    engine.removePlugin('shaders');
+  });
+
+  test('材質檔的實例與 params：改開放的參數，沒寫的用節點圖裡的值；換參數不重新編譯，換節點圖才換材質', async () => {
+    const text = stringifyShaderGraphFile({
+      format: 'hero-shader-graph',
+      version: 1,
+      graph: buildExample('presetDissolve'),
+    });
+    vi.stubGlobal('fetch', async () => new Response(text));
+    const engine = new Engine({ scheduler: fakeScheduler().scheduler, pauseOnHidden: false });
+    engine.use(new EcsPlugin()).use(new ShaderPlugin());
+    const instance = (params: Record<string, unknown>, shader = 'shaders/dissolve.shader.json') =>
+      ({ format: 'hero-material', version: 1, type: 'shaderGraph', shader, params }) as const;
+    registerMaterialFile('test:melt', instance({ progress: 0.8 }));
+    const res = new RenderResources();
+    const progress = (m: unknown) => (m as { uniforms: Record<string, { value: unknown }> }).uniforms.progress.value;
+    const base = res.acquireMaterial({ material: 'test:melt' });
+    const own = res.acquireMaterial({ material: 'test:melt', params: { progress: 0.1 } });
+    const direct = res.acquireMaterial({ shaderGraph: 'shaders/dissolve.shader.json', params: { progress: 0.6 } });
+    await flush();
+    await flush();
+    expect([base, own, direct].map((r) => progress(r.value))).toEqual([0.8, 0.1, 0.6]);
+    expect(base.value.visible).toBe(true);
+
+    const version = base.value.version;
+    registerMaterialFile('test:melt', instance({ nope: 3 })); // 節點圖沒有的參數忽略
+    expect(progress(base.value)).toBe(0.35); // 節點圖裡的值
+    expect(progress(own.value)).toBe(0.1);
+    expect(base.value.version).toBe(version);
+    expect(res.material(base.key)).toBe(base.value);
+
+    registerMaterialFile('test:melt', instance({}, 'shaders/other.shader.json'));
+    expect(res.material(base.key)).not.toBe(base.value);
     engine.removePlugin('shaders');
   });
 

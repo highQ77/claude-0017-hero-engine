@@ -12,6 +12,8 @@ export interface Starter {
   /** 說明 */
   desc: string;
   type: MaterialFileType;
+  /** 節點圖檔（type 是 shaderGraph 時） */
+  shader?: string;
   params: Record<string, unknown>;
 }
 
@@ -143,5 +145,19 @@ export const STARTERS: readonly Starter[] = [
     desc: '不透明度 0.4，不寫入深度（幽靈、護盾）',
     type: 'standard',
     params: { color: '#9be7ff', roughness: 0.3, transparent: true, opacity: 0.4, depthWrite: false, side: 'double' },
+  },
+  {
+    id: 'toon',
+    name: '卡通',
+    desc: '明暗分成三階，像賽璐珞動畫',
+    type: 'toon',
+    params: { color: '#ff8a5c', steps: 3, shade: 0.45 },
+  },
+  {
+    id: 'flat-color',
+    name: '不受光照',
+    desc: '顏色就是看到的顏色（看板、特效、標記）',
+    type: 'basic',
+    params: { color: '#ffd84d' },
   },
 ];

@@ -8,7 +8,7 @@ export { ShadersKey } from './keys';
 
 /**
  * 著色器外掛：提供 ShaderLibrary（自訂材質與全螢幕效果，TSL 節點）。需先安裝 EcsPlugin。
- * 也讓材質描述可以寫 { shaderGraph: 'shaders/名稱.shader.json' }（著色器編輯器的節點圖檔）。
+ * 也讓材質描述可以寫 { shaderGraph: 'shaders/名稱.shader.json', params: { 參數: 值 } }（著色器編輯器的節點圖檔）。
  * 時間、畫面大小等內建的值（ctx.time、ctx.resolution）由 three.js 每幀自動更新。
  */
 export class ShaderPlugin implements Plugin {
@@ -26,7 +26,9 @@ export class ShaderPlugin implements Plugin {
     const ecs = engine.getPlugin<EcsPlugin>('ecs')!;
     this.world = ecs.world;
     ecs.world.setResource(ShadersKey, this.library);
-    this.offMaterial = registerMaterialType('shaderGraph', (url) => shaderGraphMaterial(this.library, String(url)));
+    this.offMaterial = registerMaterialType('shaderGraph', (url, desc) =>
+      shaderGraphMaterial(this.library, String(url), (desc.params ?? {}) as Record<string, unknown>),
+    );
   }
 
   uninstall(): void {

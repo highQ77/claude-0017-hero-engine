@@ -9,6 +9,7 @@ import type * as THREE from 'three';
 import {
   MATERIAL_FORMAT,
   MATERIAL_PARAMS,
+  materialParamApplies,
   MATERIAL_VERSION,
   checkMaterialFile,
   cleanMaterialParams,
@@ -154,7 +155,7 @@ export async function exportMaterial(m: THREE.Material, textures: TextureExport)
   const params: Record<string, unknown> = {};
   const prefix = safeName(m.name);
   for (const info of MATERIAL_PARAMS) {
-    if (info.physical && type !== 'physical') continue;
+    if (!materialParamApplies(type, info)) continue;
     const v = src[info.key];
     if (info.kind === 'texture') {
       if (v && (v as THREE.Texture).isTexture) {

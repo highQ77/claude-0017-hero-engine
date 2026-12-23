@@ -398,3 +398,56 @@ describe('專案裡的生成設定檔', () => {
     });
   }
 });
+
+describe('style 的材質檔', () => {
+  const cases: [string, Record<string, unknown>, Record<string, string>][] = [
+    [
+      'track',
+      { ground: true, gantry: true },
+      {
+        roadMaterial: 'road',
+        grassMaterial: 'shoulder',
+        groundMaterial: 'ground',
+        curbMaterial: 'curb',
+        wallMaterial: 'walls',
+        gantryMaterial: 'gantry-beam',
+      },
+    ],
+    [
+      'dungeon',
+      { doors: 1, lockBoss: false },
+      { floorMaterial: 'floor', wallMaterial: 'walls', topMaterial: 'wall-tops', doorMaterial: 'door-1' },
+    ],
+    [
+      'city',
+      {},
+      {
+        roadMaterial: 'asphalt',
+        groundMaterial: 'outskirts',
+        sidewalkMaterial: 'sidewalks-',
+        lotMaterial: 'ground-',
+        buildingMaterial: 'buildings-',
+        windowMaterial: 'windows-',
+      },
+    ],
+  ];
+  test.each(cases)('%s：選了的部分引用材質檔，貼圖要用的座標也有', (generator, params, map) => {
+    const plain = createProcgenLevel(procgen(generator, { params }));
+    const all = Object.fromEntries(Object.keys(map).map((k) => [k, `materials/${k}.material.json`]));
+    const level = createProcgenLevel(procgen(generator, { params, style: all }));
+    expect(level.scene.entities.length).toBe(plain.scene.entities.length);
+    for (const [key, id] of Object.entries(map)) {
+      const e = level.scene.entities.find((x) => x.id === id || (id.endsWith('-') && x.id.startsWith(id)))!;
+      const mr = e?.components?.MeshRenderer as { material: unknown; geometry: { mesh?: string } };
+      expect(mr?.material, key).toEqual({ material: `materials/${key}.material.json` });
+      if (mr.geometry.mesh) expect(meshFileData(mr.geometry.mesh)?.uvs?.length, key).toBeGreaterThan(0);
+    }
+    expect(JSON.stringify(plain.scene)).not.toContain('.material.json');
+    expect(checkProcgenFile(procgen(generator, { style: all })).filter((i) => i.path.startsWith('style'))).toEqual([]);
+  });
+
+  test('烘焙的預製物件存網址（之後改材質檔不用重新烘焙）', () => {
+    const baked = bakeProcgen(procgen('track', { style: { roadMaterial: 'materials/asphalt.material.json' } }), 'x');
+    expect(String(baked.files[0].data)).toContain('material="materials/asphalt.material.json"');
+  });
+});

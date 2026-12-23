@@ -23,6 +23,8 @@ interface MeshSlot {
   geometryKey: string | null;
   materialSource: unknown;
   materialKey: string | null;
+  /** 取得材質時 resources 的 materialVersion（材質檔換了種類時要重新取得） */
+  materialVersion: number;
 }
 
 /** 網格：幾何、材質可以是 three.js 物件或描述（描述由 resources 建立與共用） */
@@ -33,7 +35,13 @@ export function createMeshSpec(resources: RenderResources): BindingSpec<MeshRend
     if (!slot)
       slots.set(
         mesh,
-        (slot = { geometrySource: undefined, geometryKey: null, materialSource: undefined, materialKey: null }),
+        (slot = {
+          geometrySource: undefined,
+          geometryKey: null,
+          materialSource: undefined,
+          materialKey: null,
+          materialVersion: 0,
+        }),
       );
     return slot;
   };
@@ -61,8 +69,12 @@ export function createMeshSpec(resources: RenderResources): BindingSpec<MeshRend
         else if (isMaterialDesc(d.material)) {
           const r = resources.acquireMaterial(d.material);
           slot.materialKey = r.key;
+          slot.materialVersion = resources.materialVersion;
           mesh.material = r.value;
         } else mesh.material = d.material as THREE.Material | THREE.Material[];
+      } else if (slot.materialKey && slot.materialVersion !== resources.materialVersion) {
+        slot.materialVersion = resources.materialVersion;
+        mesh.material = resources.material(slot.materialKey) ?? mesh.material;
       }
       // 幾何、材質為 null 時給空的，避免繪製報錯
       mesh.visible = d.visible && d.geometry !== null && d.material !== null;

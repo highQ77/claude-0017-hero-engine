@@ -6,10 +6,12 @@
  * - 同一個網址的描述共用同一個材質（繪製模組依描述共用）
  * - 開發時在著色器編輯器存檔：開著的遊戲、3D 場景編輯器裡用到那個檔案的材質會自動更新
  */
+import { Color } from 'three';
 import type * as THREE from 'three';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
 import { createLogger } from '../../core/Logger';
 import type { ShaderLibrary } from '../ShaderLibrary';
+import { GRAPH_UNIFORMS } from './compile';
 import { loadShaderGraph } from './file';
 
 const log = createLogger('shaders');
@@ -19,6 +21,10 @@ interface GraphMaterialState {
   url: string;
   /** 目前填進來的材質（ShaderLibrary 建立的；換內容時釋放） */
   inner: THREE.Material | null;
+  /** 改過的開放參數（沒寫的用節點圖裡的值） */
+  params: Readonly<Record<string, unknown>>;
+  /** 節點圖裡的值（拿掉參數時恢復） */
+  defaults: Map<string, number | THREE.Color>;
   /** 第幾次載入（舊的載入晚到時不套用） */
   version: number;
 }
@@ -27,7 +33,11 @@ interface GraphMaterialState {
  * 節點圖材質（節點材質；載入完成前不顯示）。
  * 一律是標準材質：節點圖不受光時關掉 lights（和 unlit 一樣，顏色就是最後的顏色），受光時打開
  */
-type GraphMaterial = MeshStandardNodeMaterial & { uniforms?: Record<string, unknown> };
+type GraphMaterial = MeshStandardNodeMaterial & {
+  uniforms?: Record<string, unknown>;
+  /** 換一組開放參數（沒寫的恢復成節點圖裡的值；不用重新編譯） */
+  setGraphParams?(params: Readonly<Record<string, unknown>>): void;
+};
 
 const states = new WeakMap<GraphMaterial, GraphMaterialState>();
 /** 網址 → 用到它的材質（存檔後重新載入） */
@@ -35,6 +45,22 @@ const byUrl = new Map<string, Set<GraphMaterial>>();
 
 /** 網址整理成相對於 public 的寫法（shaders/lava.shader.json） */
 const normalize = (url: string) => url.replace(/^\.?\//, '');
+
+/** 把開放參數寫進 uniform；節點圖沒有這個參數、種類不對的忽略 */
+function applyParams(material: GraphMaterial, st: GraphMaterialState): void {
+  const uniforms = material.uniforms as Record<string, { value: unknown }> | undefined;
+  if (!uniforms) return;
+  for (const [name, def] of st.defaults) {
+    const u = uniforms[name];
+    const given = st.params[name];
+    if (typeof def === 'number') u.value = typeof given === 'number' ? given : def;
+    else {
+      const color = u.value as THREE.Color;
+      if (typeof given === 'string') color.set(given);
+      else color.copy(def);
+    }
+  }
+}
 
 async function fill(material: GraphMaterial): Promise<void> {
   const st = states.get(material);
@@ -56,6 +82,13 @@ async function fill(material: GraphMaterial): Promise<void> {
     material.blending = inner.blending;
     material.alphaTest = inner.alphaTest;
     material.uniforms = inner.uniforms;
+    st.defaults.clear();
+    for (const [name, value] of Object.entries(def.uniforms ?? {})) {
+      if ((GRAPH_UNIFORMS as readonly string[]).includes(name)) continue;
+      if (typeof value === 'number') st.defaults.set(name, value);
+      else if (value instanceof Color) st.defaults.set(name, value.clone());
+    }
+    applyParams(material, st);
     material.transparent = inner.transparent;
     material.depthWrite = inner.depthWrite;
     material.side = inner.side;
@@ -72,13 +105,26 @@ async function fill(material: GraphMaterial): Promise<void> {
 /**
  * 用節點圖檔建立材質（材質描述 { shaderGraph: 網址 } 用這個；一般程式用 loadShaderGraph + shaders.createMaterial）。
  * 回傳的材質立刻可以用，節點圖載入完成前不顯示。
+ * @param library 著色器庫
+ * @param url 節點圖檔的網址
+ * @param params 改過的開放參數（Parameter、Color Parameter 節點的名稱 → 數字、'#rrggbb'）
  */
-export function shaderGraphMaterial(library: ShaderLibrary, url: string): THREE.Material {
+export function shaderGraphMaterial(
+  library: ShaderLibrary,
+  url: string,
+  params: Readonly<Record<string, unknown>> = {},
+): THREE.Material {
   const path = normalize(url);
   const material: GraphMaterial = new MeshStandardNodeMaterial({ visible: false });
   material.lights = false;
   Object.assign(material, { shaderName: path });
-  states.set(material, { library, url: path, inner: null, version: 0 });
+  states.set(material, { library, url: path, inner: null, params, defaults: new Map(), version: 0 });
+  material.setGraphParams = (next) => {
+    const st = states.get(material);
+    if (!st) return;
+    st.params = next;
+    applyParams(material, st);
+  };
   let set = byUrl.get(path);
   if (!set) byUrl.set(path, (set = new Set()));
   set.add(material);

@@ -56,6 +56,8 @@ interface FileInfo {
 
 let files: FileInfo[] = [];
 let prefabs: string[] = [];
+/** 專案的材質檔（materials/x.material.json） */
+let materials: string[] = [];
 /** public 裡的地形檔案（terrain 參數的選單） */
 let terrains: string[] = [];
 /** 載入好的地形（目前的生成設定用的） */
@@ -291,6 +293,9 @@ async function loadFiles(): Promise<void> {
 
 async function loadPrefabs(): Promise<void> {
   prefabs = await request<string[]>('/__procgen/prefabs').catch(() => []);
+  materials = (await request<{ name: string }[]>('/__material/files').catch(() => [])).map(
+    (f) => `materials/${f.name}`,
+  );
 }
 
 function setDoc(name: string | null, file: ProcgenFile, saved = true): void {
@@ -588,6 +593,32 @@ function control(
       s.title = terrains.length ? '' : '專案裡還沒有地形：先用地形編輯器做一個';
       s.addEventListener('change', () => onCommit(s.value));
       box.append(s);
+      break;
+    }
+    case 'material': {
+      const s = h('select');
+      const none = h('option', '', '（用上面的顏色）');
+      none.value = '';
+      s.append(none);
+      const list = [...materials];
+      if (value && !list.includes(String(value))) list.unshift(String(value));
+      const short = (p: string) => p.replace(/^materials\//, '').replace(/\.material\.json$/, '');
+      for (const p of list) {
+        const o = h('option', '', short(p));
+        o.value = p;
+        s.append(o);
+      }
+      s.value = String(value ?? '');
+      s.title = materials.length ? '' : '專案裡還沒有材質檔：先用材質編輯器做一個';
+      s.style.minWidth = '0';
+      s.addEventListener('change', () => onCommit(s.value));
+      const edit = h('button', '', '↗');
+      edit.title = '在材質編輯器打開；存檔後預覽與烘焙好的場景都跟著變，不用重新烘焙';
+      edit.addEventListener('click', () => {
+        const file = s.value ? `?file=${encodeURIComponent(short(s.value))}` : '';
+        window.open(`/material-editor.html${file}`, 'hero-material-editor');
+      });
+      box.append(s, edit);
       break;
     }
     case 'prefab': {

@@ -67,8 +67,14 @@ export function createMesh(
 ): THREE.Mesh {
   const g = geometry instanceof THREE.BufferGeometry ? geometry : createGeometry(geometry);
   const m =
-    material instanceof THREE.Material || Array.isArray(material) ? material : createMaterial(material as MaterialDesc);
-  const mesh = place(new THREE.Mesh(g, m), options);
+    material instanceof THREE.Material || Array.isArray(material)
+      ? material
+      : createMaterial(material as MaterialDesc, undefined, (next, old) => {
+          // 材質檔換了種類（或載入後才知道種類）：換掉網格的材質
+          if (mesh.material === old) mesh.material = next;
+          old.dispose();
+        });
+  const mesh: THREE.Mesh = place(new THREE.Mesh(g, m), options);
   if (options.castShadow) mesh.castShadow = true;
   if (options.receiveShadow) mesh.receiveShadow = true;
   return mesh;

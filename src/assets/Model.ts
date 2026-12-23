@@ -62,6 +62,8 @@ interface Tracked {
   originals: Map<Mesh, Material | Material[]>;
   /** 向 RenderResources 借的材質（換掉或移除時歸還） */
   acquired: string[];
+  /** 借材質時 RenderResources 的 materialVersion（材質檔換了種類時要重新借） */
+  materialVersion: number;
 }
 
 /** 鍵的順序不影響結果的 JSON（材質描述有沒有改） */
@@ -116,7 +118,10 @@ export class ModelController {
       } else if (t.object) {
         if (model.castShadow !== t.castShadow || model.receiveShadow !== t.receiveShadow) this.applyShadows(t, model);
         const key = materialsKeyOf(model.materials);
-        if (key !== t.materialsKey) this.applyMaterials(t, model, key);
+        // 材質檔換了種類（標準 → 卡通…）時，共用的材質物件換了：重新套用
+        const version = t.acquired.length ? this.world.getResource(RenderKey)?.resources.materialVersion : undefined;
+        if (key !== t.materialsKey || (version !== undefined && version !== t.materialVersion))
+          this.applyMaterials(t, model, key);
       }
     }
   }
@@ -140,6 +145,7 @@ export class ModelController {
       materialsKey: '',
       originals: new Map(),
       acquired: [],
+      materialVersion: 0,
     };
     this.tracked.set(e, t);
     model.error = null;
@@ -202,6 +208,7 @@ export class ModelController {
     if (!key || !t.object) return;
     const resources = this.world.getResource(RenderKey)?.resources;
     if (!resources) return; // 沒有繪製模組（伺服器、測試）：不用換
+    t.materialVersion = resources.materialVersion;
     const shared = new Map<string, Material>();
     const replace = (m: Material): Material => {
       const name = nameOf(m);

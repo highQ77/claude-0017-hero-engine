@@ -23,6 +23,7 @@ import {
   loadMaterialFile,
   normalizeMaterialUrl,
   onMaterialFileChanged,
+  withMaterialOverrides,
 } from './materialFile';
 import { meshFileData } from './meshFile';
 
@@ -332,7 +333,7 @@ export type MaterialParams<P> = Omit<P, 'side' | 'blending' | 'normalScale' | 'c
  * - toon：卡通風格（一階一階的明暗）
  * - normal：依表面方向上色（不需要燈光，除錯、示範用）
  * - material：材質編輯器的材質檔網址，例如 { material: 'materials/brick.material.json' }（檔案載入前物件不顯示；
- *   場景檔用到的會先下載）
+ *   場景檔用到的會先下載）；只改幾個參數時加 params：{ material: '…', params: { color: '#cc3322' } }
  * - shaderGraph：著色器編輯器的節點圖檔網址，例如 { shaderGraph: 'shaders/lava.shader.json' }（需要安裝 ShaderPlugin；
  *   節點圖載入前物件不顯示）
  * - 也可以直接寫顏色字串或數字：'#ffb347' 等於 { standard: { color: '#ffb347' } }
@@ -362,7 +363,12 @@ export type MaterialDesc =
     }
   | {
       /** 卡通風格：明暗一階一階的 */
-      readonly toon: MaterialParams<THREE.MeshToonMaterialParameters>;
+      readonly toon: MaterialParams<THREE.MeshToonMaterialParameters> & {
+        /** 明暗分幾階（2～8，預設 2：一明一暗） */
+        readonly steps?: number;
+        /** 最暗那一階的亮度（0～1，預設 0.7） */
+        readonly shade?: number;
+      };
     }
   | {
       /** 依表面方向上色（不需要燈光；除錯、示範用） */
@@ -371,13 +377,20 @@ export type MaterialDesc =
   | {
       /** 著色器編輯器的節點圖檔網址，例如 'shaders/lava.shader.json'（需要安裝 ShaderPlugin；載入前物件不顯示） */
       readonly shaderGraph: string;
+      /** 改節點圖的開放參數（Parameter、Color Parameter 節點的名稱）：數字或 '#rrggbb'；沒寫的用節點圖裡的值 */
+      readonly params?: Readonly<Record<string, unknown>>;
     }
   | {
-      /** 材質編輯器的材質檔網址，例如 'materials/brick.material.json'（一律建立成 MeshPhysicalMaterial） */
+      /** 材質編輯器的材質檔網址，例如 'materials/brick.material.json' */
       readonly material: string;
+      /** 這個物件自己的參數（名稱和材質檔一樣）：只寫要改的，其他的跟著材質檔，例如 { color: '#cc3322' } */
+      readonly params?: Readonly<Record<string, unknown>>;
     };
 
-/** 描述對應的材質類別（create.material({ standard: … }) 回傳 MeshStandardMaterial） */
+/**
+ * 描述對應的材質類別（create.material({ standard: … }) 回傳 MeshStandardMaterial）。
+ * 材質檔是 basic、toon、節點圖的實例時，實際的類別不是 MeshPhysicalMaterial（先 await loadMaterialFile 再建立）
+ */
 export type MaterialOf<D> = D extends { readonly shaderGraph: unknown }
   ? THREE.Material
   : D extends { readonly material: unknown }
@@ -467,6 +480,34 @@ function vector2(v: unknown): unknown {
   return v;
 }
 
+/** 每個 toon 材質自己的階梯貼圖（改階數、亮度時直接改內容，不用重新編譯） */
+const toonRamps = new WeakMap<THREE.Material, THREE.DataTexture>();
+const RAMP_SIZE = 128;
+
+/** 設定 toon 的明暗階數與最暗的亮度（都是預設值時用 three.js 內建的一明一暗） */
+function setToonRamp(m: THREE.MeshToonMaterial, steps = 2, shade = 0.7): void {
+  let tex = toonRamps.get(m);
+  if (steps === 2 && shade === 0.7) {
+    if (tex && m.gradientMap === tex) m.gradientMap = null;
+    return;
+  }
+  if (!tex) {
+    tex = new THREE.DataTexture(new Uint8Array(RAMP_SIZE), RAMP_SIZE, 1, THREE.RedFormat);
+    toonRamps.set(m, tex);
+    m.addEventListener('dispose', () => toonRamps.get(m)?.dispose());
+  }
+  const n = Math.min(8, Math.max(2, Math.round(steps)));
+  const data = tex.image.data as Uint8Array;
+  for (let i = 0; i < RAMP_SIZE; i++) {
+    // 橫軸是「法線與光的夾角」-1～1：背光的一半都是最暗的，向光的一半分成 n 階
+    const t = Math.max(0, ((i + 0.5) / RAMP_SIZE) * 2 - 1);
+    const level = Math.min(n - 1, Math.floor(t * n)) / (n - 1);
+    data[i] = Math.round((shade + (1 - shade) * level) * 255);
+  }
+  tex.needsUpdate = true;
+  m.gradientMap = tex;
+}
+
 function params<P extends object>(p: MaterialParams<P>, textures: TextureSource): P {
   const { side, blending, repeat, wrap, offset, rotation, ormMap, ...rest } = p as MaterialParams<P> &
     Record<string, unknown>;
@@ -501,49 +542,75 @@ function params<P extends object>(p: MaterialParams<P>, textures: TextureSource)
 
 // ───────── 材質檔 { material: 網址 } ─────────
 
-/** 材質檔建立的材質：記住網址、取得貼圖的方式、上次設定了哪些參數 */
-interface FileMaterialState {
-  url: string;
-  textures: TextureSource;
+type FileParams = Pick<MaterialFile, 'params'> & Partial<Pick<MaterialFile, 'type'>>;
+
+/** 套用過材質檔的材質：上次設定了哪些參數 */
+interface AppliedState {
   /** 上次設定的參數名稱（換內容時，這次沒寫的恢復成預設值） */
   keys: Set<string>;
   /** 會影響著色器的設定（變了才重新編譯） */
   shape: string;
 }
-const fileStates = new WeakMap<THREE.Material, FileMaterialState>();
-/** 網址 → 用到它的材質 */
-const fileMaterials = new Map<string, Set<THREE.MeshPhysicalMaterial>>();
-let fileDefaults: THREE.MeshPhysicalMaterial | null = null;
-/** 已經在聽材質檔的變更（第一次建立材質檔的材質時開始，之後一直聽） */
-let listeningFiles = false;
+const appliedStates = new WeakMap<THREE.Material, AppliedState>();
+
+/** 材質檔的種類對應的 three.js 材質（standard 也用 MeshPhysicalMaterial：兩種互換不用換物件） */
+const FILE_CLASSES = {
+  pbr: THREE.MeshPhysicalMaterial,
+  basic: THREE.MeshBasicMaterial,
+  toon: THREE.MeshToonMaterial,
+} as const;
+type FileClass = keyof typeof FILE_CLASSES;
+const classOf = (type: string | undefined): FileClass => (type === 'basic' || type === 'toon' ? type : 'pbr');
+const fileDefaults = new Map<string, THREE.Material>();
 
 /** 影響著色器的設定：用哪些貼圖、透明、雙面、混合、鏤空、平面著色、頂點顏色 */
-function materialShape(m: THREE.MeshPhysicalMaterial): string {
+function materialShape(material: THREE.Material): string {
+  const m = material as THREE.MeshPhysicalMaterial & { gradientMap?: THREE.Texture | null };
   // 換一張貼圖也重新建立（綁定的貼圖跟著換）
   const maps = TEXTURE_KEYS.map((k) => (m as unknown as Record<string, THREE.Texture | null>)[k]?.uuid ?? '').join(',');
-  return [maps, m.transparent, m.side, m.blending, m.alphaTest > 0, m.flatShading, m.vertexColors, m.depthWrite].join(
-    '|',
-  );
+  return [
+    maps,
+    m.gradientMap?.uuid ?? '',
+    m.transparent,
+    m.side,
+    m.blending,
+    m.alphaTest > 0,
+    m.flatShading,
+    m.vertexColors,
+    m.depthWrite,
+  ].join('|');
 }
 
 /**
- * 把材質檔的內容套到一個 MeshPhysicalMaterial（材質描述 { material } 與材質編輯器的預覽用）：
+ * 建立可以套用這個種類材質檔的空材質（shaderGraph 以外）
+ * @param type 材質檔的種類
+ */
+export const blankFileMaterial = (type?: string): THREE.Material => new FILE_CLASSES[classOf(type)]();
+
+/**
+ * 把材質檔的內容套到一個材質（材質描述 { material } 與材質編輯器的預覽用；shaderGraph 以外的種類）：
  * 上次有、這次沒寫的參數恢復成預設值；只有影響著色器的設定變了才 needsUpdate（拖滑桿時不會重新編譯）。
- * @param material 要套用的材質
+ * @param material 要套用的材質（類別要對：standard、physical 用 MeshPhysicalMaterial，見 blankFileMaterial）
  * @param file 材質檔（null：恢復成預設值）
  * @param textures 取得貼圖的方式
  */
 export function applyMaterialFile(
-  material: THREE.MeshPhysicalMaterial,
-  file: Pick<MaterialFile, 'params'> | null,
+  material: THREE.Material,
+  file: FileParams | null,
   textures: TextureSource = loadTexture,
 ): void {
-  let st = fileStates.get(material);
-  if (!st) fileStates.set(material, (st = { url: '', textures, keys: new Set(), shape: materialShape(material) }));
-  fileDefaults ??= new THREE.MeshPhysicalMaterial();
-  const values = file ? params(file.params as MaterialParams<THREE.MeshPhysicalMaterialParameters>, textures) : {};
+  let st = appliedStates.get(material);
+  if (!st) appliedStates.set(material, (st = { keys: new Set(), shape: materialShape(material) }));
+  let defaultMaterial = fileDefaults.get(material.type);
+  if (!defaultMaterial)
+    fileDefaults.set(material.type, (defaultMaterial = new (material.constructor as new () => THREE.Material)()));
+  const { steps, shade, ...given } = (file?.params ?? {}) as Record<string, unknown>;
+  const values = params(given as MaterialParams<THREE.MeshPhysicalMaterialParameters>, textures) as Record<
+    string,
+    unknown
+  >;
   const target = material as unknown as Record<string, unknown>;
-  const defaults = fileDefaults as unknown as Record<string, unknown>;
+  const defaults = defaultMaterial as unknown as Record<string, unknown>;
   for (const key of st.keys) {
     if (key in values) continue;
     const def = defaults[key];
@@ -554,7 +621,9 @@ export function applyMaterialFile(
   }
   // 貼圖的參數名稱（offset 這些已經併進貼圖，不是材質的屬性）
   st.keys = new Set(Object.keys(values));
-  material.setValues(values as THREE.MeshPhysicalMaterialParameters);
+  material.setValues(values as THREE.MaterialParameters);
+  if (material instanceof THREE.MeshToonMaterial)
+    setToonRamp(material, steps as number | undefined, shade as number | undefined);
   const shape = materialShape(material);
   if (shape !== st.shape) {
     st.shape = shape;
@@ -562,48 +631,144 @@ export function applyMaterialFile(
   }
 }
 
-function fileMaterial(url: string, textures: TextureSource): THREE.MeshPhysicalMaterial {
-  const path = normalizeMaterialUrl(url);
-  const m = new THREE.MeshPhysicalMaterial();
-  m.name = path;
-  fileStates.set(m, { url: path, textures, keys: new Set(), shape: materialShape(m) });
-  let set = fileMaterials.get(path);
-  if (!set) fileMaterials.set(path, (set = new Set()));
-  set.add(m);
-  m.addEventListener('dispose', () => {
-    fileMaterials.get(path)?.delete(m);
-    fileStates.delete(m);
-  });
-  if (!listeningFiles) {
-    listeningFiles = true;
-    onMaterialFileChanged((changed, file, error) => {
-      for (const fm of fileMaterials.get(changed) ?? []) fillFileMaterial(fm, file, error);
-    });
-  }
-  const ready = materialFileData(path);
-  if (ready) applyMaterialFile(m, ready, textures);
-  else {
-    m.visible = false; // 載入前不顯示
-    loadMaterialFile(path).then(
-      (file) => fillFileMaterial(m, file, null),
-      (error: Error) => fillFileMaterial(m, null, error),
-    );
-  }
-  return m;
+/** 材質物件換掉時的通知：新的、舊的（舊的由收到通知的人釋放） */
+export type MaterialReplaced = (next: THREE.Material, old: THREE.Material) => void;
+
+/** 可以改開放參數的材質（ShaderPlugin 的節點圖材質） */
+interface ParamMaterial extends THREE.Material {
+  setGraphParams?(params: Readonly<Record<string, unknown>>): void;
 }
 
-function fillFileMaterial(m: THREE.MeshPhysicalMaterial, file: MaterialFile | null, error: Error | null): void {
-  const st = fileStates.get(m);
-  if (!st) return; // 已經釋放
-  if (file) {
-    applyMaterialFile(m, file, st.textures);
-    m.visible = true;
-    return;
+/** 網址 → 用到它的材質 */
+const fileMaterials = new Map<string, Set<FileMaterial>>();
+/** 已經在聽材質檔的變更（第一次建立材質檔的材質時開始，之後一直聽） */
+let listeningFiles = false;
+
+/**
+ * 一個 { material: 網址 } 描述的材質。材質檔的內容改了直接套用；換了種類（basic、toon、節點圖…）要換成另一種材質物件，
+ * 這時用 onReplace 通知（網格、模型由 RenderResources 重新取用；create.mesh 換掉網格的材質）。
+ */
+class FileMaterial {
+  material: THREE.Material;
+  /** 目前的材質物件是哪一種：pbr、basic、toon，或 'graph:網址' */
+  private kind: string;
+  private readonly onDispose = () => {
+    fileMaterials.get(this.url)?.delete(this);
+  };
+
+  constructor(
+    private readonly url: string,
+    private readonly textures: TextureSource,
+    private readonly overrides: Readonly<Record<string, unknown>> | undefined,
+    private readonly onReplace: MaterialReplaced | undefined,
+  ) {
+    const ready = materialFileData(url);
+    const file = ready && withMaterialOverrides(ready, overrides);
+    this.kind = file ? FileMaterial.kindOf(file) : 'pbr';
+    this.material = this.build(file ?? null) ?? this.fallback();
+    this.track();
+    if (file) this.apply(file);
+    else this.material.visible = false; // 載入前不顯示
   }
-  // 讀不到：洋紅色（一看就知道少了材質），不要整個不見
-  log.warn(error?.message ?? `材質檔 ${st.url} 讀不到`);
-  applyMaterialFile(m, { params: { color: '#ff00ff', roughness: 0.6 } }, st.textures);
-  m.visible = true;
+
+  private static kindOf(file: MaterialFile): string {
+    return file.type === 'shaderGraph' ? `graph:${normalizeMaterialUrl(file.shader ?? '')}` : classOf(file.type);
+  }
+
+  /** 依種類建立材質；節點圖但沒有安裝 ShaderPlugin 時是 null */
+  private build(file: MaterialFile | null): THREE.Material | null {
+    if (file?.type !== 'shaderGraph') return blankFileMaterial(file?.type);
+    const factory = materialFactories.get('shaderGraph');
+    if (factory) return factory(file.shader, { shaderGraph: file.shader, params: file.params });
+    log.warn(`材質檔 ${this.url} 是節點圖材質，需要先安裝 ShaderPlugin（@engine/shaders）`);
+    return null;
+  }
+
+  /** 洋紅色（一看就知道少了材質），不要整個不見 */
+  private fallback(): THREE.Material {
+    this.kind = 'error';
+    const m = new THREE.MeshPhysicalMaterial();
+    applyMaterialFile(m, { params: { color: '#ff00ff', roughness: 0.6 } }, this.textures);
+    return m;
+  }
+
+  private track(): void {
+    this.material.name = this.url;
+    this.material.addEventListener('dispose', this.onDispose);
+  }
+
+  private apply(file: MaterialFile): void {
+    if (this.kind === 'error') return;
+    // 節點圖材質自己決定什麼時候顯示（節點圖載入後）
+    if (this.kind.startsWith('graph:')) (this.material as ParamMaterial).setGraphParams?.(file.params);
+    else {
+      applyMaterialFile(this.material, file, this.textures);
+      this.material.visible = true;
+    }
+  }
+
+  private swap(next: THREE.Material): void {
+    const old = this.material;
+    old.removeEventListener('dispose', this.onDispose);
+    this.material = next;
+    this.track();
+    this.onReplace!(next, old);
+  }
+
+  /** 材質檔載入或改了 */
+  update(data: MaterialFile | null, error: Error | null): void {
+    if (!fileMaterials.get(this.url)?.has(this)) return; // 已經釋放
+    if (!data) {
+      log.warn(error?.message ?? `材質檔 ${this.url} 讀不到`);
+      if (this.kind === 'pbr') {
+        applyMaterialFile(this.material, { params: { color: '#ff00ff', roughness: 0.6 } }, this.textures);
+        this.material.visible = true;
+      } else if (this.onReplace && this.kind !== 'error') this.swap(this.fallback());
+      return;
+    }
+    const file = withMaterialOverrides(data, this.overrides);
+    const kind = FileMaterial.kindOf(file);
+    if (kind !== this.kind) {
+      if (this.onReplace) {
+        this.kind = kind;
+        const next = this.build(file) ?? this.fallback();
+        // 先套好再通知（換上去就是正確的樣子）
+        const old = this.material;
+        this.material = next;
+        this.apply(file);
+        this.material = old;
+        this.swap(next);
+        return;
+      }
+      // create.material 直接拿到的材質換不了物件：用最接近的樣子顯示，並說明怎麼做
+      log.warn(
+        `材質檔 ${this.url} 的種類是 ${file.type}，已經建立的材質不能換種類：請先 await loadMaterialFile('${this.url}') 再 create.material`,
+      );
+      if (file.type === 'shaderGraph' || !(this.kind in FILE_CLASSES)) {
+        this.material.visible = true;
+        return;
+      }
+    }
+    this.apply(file);
+  }
+
+  /** 開始聽材質檔的變更；還沒載入時下載 */
+  start(): void {
+    let set = fileMaterials.get(this.url);
+    if (!set) fileMaterials.set(this.url, (set = new Set()));
+    set.add(this);
+    if (!listeningFiles) {
+      listeningFiles = true;
+      onMaterialFileChanged((changed, file, error) => {
+        for (const fm of [...(fileMaterials.get(changed) ?? [])]) fm.update(file, error);
+      });
+    }
+    if (!materialFileData(this.url))
+      loadMaterialFile(this.url).then(
+        (file) => this.update(file, null),
+        (error: Error) => this.update(null, error),
+      );
+  }
 }
 
 /** 自訂的材質描述：描述裡這個鍵的值 → 材質（例如 ShaderPlugin 登記的 { shaderGraph: '網址' }） */
@@ -628,24 +793,40 @@ export function registerMaterialType(key: string, factory: MaterialFactory): () 
 /**
  * @param desc 材質描述，例如 '#f80'、{ standard: { color: '#f80', roughness: 0.4 } }
  * @param textures 載入貼圖的方式（測試可替換）
+ * @param onReplace 材質檔換了種類、要換成另一種材質物件時呼叫（{ material } 描述才會；省略時只能維持原本的物件）
  */
-export function createMaterial<D extends MaterialDesc>(desc: D, textures: TextureSource = loadTexture): MaterialOf<D> {
+export function createMaterial<D extends MaterialDesc>(
+  desc: D,
+  textures: TextureSource = loadTexture,
+  onReplace?: MaterialReplaced,
+): MaterialOf<D> {
   const d = desc as MaterialDesc;
   let m: THREE.Material;
+  /** params 以外的鍵（材質檔、節點圖可以加 params） */
+  const keys = typeof d === 'object' ? Object.keys(d).filter((k) => k !== 'params') : [];
+  const own = typeof d === 'object' ? (d as { params?: unknown }).params : undefined;
+  if (own !== undefined && (typeof own !== 'object' || own === null || Array.isArray(own)))
+    throw new Error(`材質 ${JSON.stringify(desc)}：params 要是物件，例如 { color: '#cc3322' }`);
   if (typeof d === 'string' || typeof d === 'number') m = new THREE.MeshStandardMaterial({ color: d });
   else if ('standard' in d) m = new THREE.MeshStandardMaterial(params(d.standard, textures));
   else if ('physical' in d) m = new THREE.MeshPhysicalMaterial(params(d.physical, textures));
   else if ('basic' in d) m = new THREE.MeshBasicMaterial(params(d.basic, textures));
   else if ('lambert' in d) m = new THREE.MeshLambertMaterial(params(d.lambert, textures));
   else if ('phong' in d) m = new THREE.MeshPhongMaterial(params(d.phong, textures));
-  else if ('toon' in d) m = new THREE.MeshToonMaterial(params(d.toon, textures));
-  else if ('normal' in d) m = new THREE.MeshNormalMaterial(params(d.normal, textures));
-  else if ('material' in d && Object.keys(d).length === 1) {
+  else if ('toon' in d) {
+    const { steps, shade, ...rest } = d.toon;
+    const toon = new THREE.MeshToonMaterial(params(rest as MaterialParams<THREE.MeshToonMaterialParameters>, textures));
+    if (steps !== undefined || shade !== undefined) setToonRamp(toon, steps, shade);
+    m = toon;
+  } else if ('normal' in d) m = new THREE.MeshNormalMaterial(params(d.normal, textures));
+  else if ('material' in d && keys.length === 1) {
     if (typeof d.material !== 'string' || !d.material)
       throw new Error(`材質 ${JSON.stringify(desc)}：material 要是材質檔的網址，例如 'materials/brick.material.json'`);
-    m = fileMaterial(d.material, textures);
-  } else if (Object.keys(d).length === 1 && materialFactories.has(Object.keys(d)[0])) {
-    const key = Object.keys(d)[0];
+    const fm = new FileMaterial(normalizeMaterialUrl(d.material), textures, d.params, onReplace);
+    fm.start();
+    m = fm.material;
+  } else if (keys.length === 1 && materialFactories.has(keys[0])) {
+    const key = keys[0];
     m = materialFactories.get(key)!((d as Record<string, unknown>)[key], d as Record<string, unknown>);
   } else if ('shaderGraph' in d)
     throw new Error(`材質 ${JSON.stringify(desc)} 是節點圖，需要先安裝 ShaderPlugin（@engine/shaders）`);
@@ -689,6 +870,20 @@ export class RenderResources {
   private readonly geometries = new Map<string, Entry<THREE.BufferGeometry>>();
   private readonly materials = new Map<string, Entry<THREE.Material>>();
   private readonly textures = new Map<string, Entry<THREE.Texture>>();
+  private _materialVersion = 0;
+
+  /** 材質物件被換掉的次數（材質檔換了種類時加一）：借用的人看到它變了，用 material(鍵) 重新取得 */
+  get materialVersion(): number {
+    return this._materialVersion;
+  }
+
+  /**
+   * 目前的材質物件（借用中的；不會增加參考次數）
+   * @param key acquireMaterial 時拿到的鍵
+   */
+  material(key: string): THREE.Material | undefined {
+    return this.materials.get(key)?.value;
+  }
 
   /**
    * 載入貼圖的方式（測試可替換）
@@ -716,12 +911,21 @@ export class RenderResources {
       return { key, value: found.value };
     }
     const used: string[] = [];
-    const value = createMaterial(desc, (url, options) => {
-      const t = this.acquire(this.textures, `t${stableKey({ url, ...options })}`, () => this.load(url, options));
-      used.push(t.key);
-      return t.value;
-    });
-    this.materials.set(key, { value, refs: 1, textures: used });
+    const value: THREE.Material = createMaterial(
+      desc,
+      (url, options) => {
+        const t = this.acquire(this.textures, `t${stableKey({ url, ...options })}`, () => this.load(url, options));
+        used.push(t.key);
+        return t.value;
+      },
+      (next, old) => {
+        entry.value = next;
+        this._materialVersion++;
+        old.dispose();
+      },
+    );
+    const entry: Entry<THREE.Material> = { value, refs: 1, textures: used };
+    this.materials.set(key, entry);
     return { key, value };
   }
 

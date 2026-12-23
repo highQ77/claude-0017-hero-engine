@@ -123,6 +123,20 @@ const key = spawned.entities.get('key-1');             // 烘焙的實體 id：s
 <h2>自訂生成器</h2>
 <p><code>registerGenerator</code> 登記自己的生成器（參數、配置、檢查、建造網格），之後 <code>createProcgenLevel</code>、<code>bakeProcgen</code> 都能用；網格用 <code>MeshBuilder</code> 組。目前程序生成工具只列出內建的三個生成器。範例見 API 參考的 <code>registerGenerator</code>。</p>
 
+<h2>外觀用材質檔</h2>
+<p>「外觀」的「材質檔」分組可以替每個部分選<a href="#/material-editor">材質檔</a>：選了就不用上面的顏色與貼圖。烘焙的預製物件只記材質檔的網址，<b>之後改材質檔，烘焙好的場景也跟著變，不用重新烘焙</b>；「↗」打開材質編輯器，拖滑桿時 3D 預覽馬上更新。</p>
+<table>
+  <tr><th>生成器</th><th>可以選材質檔的部分</th></tr>
+  <tr><td>賽道</td><td><code>roadMaterial</code> 路面、<code>grassMaterial</code> 路邊草地、<code>groundMaterial</code> 地面、<code>curbMaterial</code> 路肩、<code>wallMaterial</code> 護欄、<code>gantryMaterial</code> 門架</td></tr>
+  <tr><td>地城</td><td><code>floorMaterial</code> 地板、<code>wallMaterial</code> 牆、<code>topMaterial</code> 牆頂、<code>doorMaterial</code> 門（上鎖的維持金色）</td></tr>
+  <tr><td>城市</td><td><code>roadMaterial</code> 柏油、<code>sidewalkMaterial</code> 人行道、<code>lotMaterial</code> 公園與廣場、<code>buildingMaterial</code> 建築、<code>windowMaterial</code> 窗戶、<code>groundMaterial</code> 城外地面</td></tr>
+</table>
+<ul>
+  <li>貼圖座標大多以公尺為單位：材質檔的「重複」寫 0.25 就是每 4 公尺重複一次。例外：路面、路邊草地、路肩（u 是寬度、v 每 6 公尺一次），地城的地板與牆（每格一次），門與門架（每一面一次）。</li>
+  <li>紅白路肩、護欄的兩色、每棟建築的顏色存在頂點顏色裡：想保留就在材質檔打開「頂點顏色」，會和材質的顏色相乘。</li>
+  <li>第一次選材質檔（或拿掉）要重新烘焙一次，之後改材質檔就不用。</li>
+</ul>
+
 <h2>設定檔</h2>
 <script type="text/plain" class="example" data-lang="json" data-run="false" data-title="public/procgen/crypt.procgen.json">
 {

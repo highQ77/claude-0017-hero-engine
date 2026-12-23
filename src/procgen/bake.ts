@@ -9,6 +9,7 @@
  *         烘焙結果有 ground（整平的要求）：編輯器另外寫一份讓路後的地形（<網格資料夾>/terrain.terrain.json），
  *         預製物件裡的 Terrain 實體引用它；原本的地形檔案不會改。
  */
+import { loadMaterialFile, materialFilesOf } from '../render/materialFile';
 import { encodeMeshFile, forgetMeshFile, registerMeshData } from '../render/meshFile';
 import type { MeshData } from '../render/meshFile';
 import type { SceneFileData, SceneFileEntity } from '../scene/SceneFile';
@@ -334,12 +335,15 @@ export function createProcgenLevel(input: ProcgenFile, options: ProcgenLevelOpti
 }
 
 /**
- * 下載生成設定檔並在執行時生成
+ * 下載生成設定檔並在執行時生成（style 選的材質檔也先下載）
  * @param url 網址，例如 'procgen/crypt.procgen.json'
  * @param options 種子、覆蓋的參數
  */
 export async function loadProcgen(url: string, options: ProcgenLevelOptions = {}): Promise<ProcgenLevel> {
   const r = await fetch(url);
   if (!r.ok) throw new Error(`下載生成設定檔 ${url} 失敗（${r.status}）`);
-  return createProcgenLevel(parseProcgenFile(await r.json()), options);
+  const level = createProcgenLevel(parseProcgenFile(await r.json()), options);
+  // 讀不到的材質檔顯示成洋紅色，不影響生成
+  await Promise.all(materialFilesOf(level.scene).map((u) => loadMaterialFile(u).catch(() => {})));
+  return level;
 }

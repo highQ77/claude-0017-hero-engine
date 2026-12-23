@@ -174,10 +174,10 @@ console.log(resolveParams([spec], { height: 80 }));
 ```
 
 ## ParamKind
-參數的種類：number、int、range、bool、choice、color、text、prefab、points、terrain（地形檔案）。
+參數的種類：number、int、range、bool、choice、color、text、prefab、points、terrain（地形檔案）、material（材質檔）。
 
 ```ts
-const kinds: ParamKind[] = ['number', 'int', 'range', 'bool', 'choice', 'color', 'text', 'prefab', 'points', 'terrain'];
+const kinds: ParamKind[] = ['number', 'int', 'range', 'bool', 'choice', 'color', 'text', 'prefab', 'points', 'terrain', 'material'];
 console.log(kinds.join('、'));
 ```
 
@@ -418,6 +418,14 @@ const options: MeshBuilderOptions = { uvs: true };
 const m = new MeshBuilder(options);
 m.polygon([[0, 0], [4, 0], [4, 4], [0, 4]], 0, 0.5);
 console.log(m.build().uvs?.length);
+```
+
+貼圖座標用 `'world'`：依位置自動算，1 單位是 1 公尺（水平的面用 x、z，牆用沿著牆的距離與高度）。
+
+```ts
+const wall = new MeshBuilder({ uvs: 'world' });
+wall.box(0, 1, 0, 4, 2, 0.2);
+console.log(Array.from(wall.build().uvs ?? []).slice(0, 8));
 ```
 
 ## rgb
@@ -687,6 +695,14 @@ console.log(new RoadGraph(data).route(0, 0, 50, 50));
 ```ts
 const block: P2[] = [[0, 0], [40, 0], [40, 30], [0, 30]];
 console.log(insetPolygon(block, 3), insetPolygon(block, [3, 0, 3, 0]), insetPolygon(block, 20));
+```
+
+## styleMaterial
+生成器的 `build` 用：style 選了材質檔時回傳 `{ material: 網址 }`，沒選時用自己的材質。烘焙結果只記網址，之後改材質檔不用重新烘焙。
+
+```ts
+const own = { standard: { color: '#8a7d70' } };
+console.log(styleMaterial('', own), styleMaterial('materials/brick.material.json', own));
 ```
 
 ## terrainParam

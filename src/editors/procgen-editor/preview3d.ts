@@ -3,6 +3,8 @@
  * 有地形時，地形也照烘焙的方式讓路（整平、清掉路上的植被），只放在記憶體裡。
  */
 import * as THREE from 'three';
+import { ShaderPlugin } from '../../shaders';
+import { listenMaterialLive } from '../shared/materialLiveClient';
 import { AssetPlugin } from '../../assets';
 import { Engine } from '../../core';
 import { EcsPlugin, type Entity, type World } from '../../ecs';
@@ -39,7 +41,14 @@ export class Preview3D {
   constructor(container: HTMLElement) {
     const ecs = new EcsPlugin();
     this.render = new RenderPlugin({ container, background: VIEWPORT_BG, shadows: true });
-    this.engine.use(ecs).use(new ScenePlugin()).use(this.render).use(new AssetPlugin()).use(new TerrainPlugin());
+    this.engine
+      .use(ecs)
+      .use(new ScenePlugin())
+      .use(this.render)
+      .use(new AssetPlugin())
+      .use(new TerrainPlugin())
+      .use(new ShaderPlugin());
+    listenMaterialLive();
     this.world = ecs.world;
     this.camera = this.world.spawn(
       Camera.with({ fov: 50, near: 0.1, far: 6000, priority: EDITOR_CAMERA_PRIORITY }),

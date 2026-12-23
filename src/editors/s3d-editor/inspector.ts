@@ -26,7 +26,7 @@ import {
   type Field,
 } from './fields';
 import type { MaterialTarget } from './materialPanel';
-import { meshFields } from './mesh';
+import { materialFileOf, meshFields, ownParamsOf } from './mesh';
 import {
   NEW_COMPONENT,
   componentLabel,
@@ -800,12 +800,7 @@ export class Inspector {
     const ORIGINAL = '';
     const OTHER = '\u0000other';
     let last = '';
-    const fileOf = (d: unknown) => {
-      if (!d || typeof d !== 'object' || Array.isArray(d)) return null;
-      const keys = Object.keys(d);
-      const url = (d as { material?: unknown }).material;
-      return keys.length === 1 && typeof url === 'string' ? url : null;
-    };
+    const fileOf = materialFileOf;
     const build = () => {
       const table = (given.materials ?? {}) as Record<string, unknown>;
       const loaded = this.hooks.modelMaterials(id);
@@ -852,6 +847,18 @@ export class Inspector {
           if (file) this.hooks.editMaterialFile(file, target);
           else if (own) this.hooks.editInlineMaterial(target);
         });
+        // 只改這個物件的幾個參數（其他跟著材質檔）
+        const changed = ownParamsOf(desc);
+        const only = h(
+          'button',
+          'btn',
+          changed.length ? `只改這個（${changed.length}）` : '只改這個',
+        ) as HTMLButtonElement;
+        only.title = changed.length
+          ? `這個物件改過：${changed.join('、')}；其他的跟著材質檔`
+          : '改幾個參數，只影響這個物件；沒改的繼續跟著材質檔';
+        only.hidden = !file;
+        only.addEventListener('click', () => this.hooks.editInlineMaterial(target));
         const label = h('span', 'model-mat-name', name === '*' ? '其他全部（*）' : name || '（沒有名稱）');
         label.title =
           name === '*'
@@ -865,7 +872,7 @@ export class Inspector {
         label.style.cssText = 'flex:0 0 40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
         sel.style.flex = '1';
         sel.style.minWidth = '0';
-        r.append(label, sel, edit);
+        r.append(label, sel, edit, only);
         rows.push(r);
       }
       if (!loaded.length) rows.push(h('div', 'comp-note', '模型載入後列出裡面的材質名稱。'));

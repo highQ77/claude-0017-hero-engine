@@ -6,14 +6,8 @@
  * - 編輯物件自己的材質（材質描述）：修改送回來，寫進場景（可以復原）；場景那邊改了（復原、屬性面板）再送過去。
  * iframe 只建立一次，之後換材質只送訊息，不重新載入。
  */
-import { registerMaterialFile, reloadMaterialFile } from '../../render/materialFile';
-import {
-  type EmbedEnvelope,
-  type EmbedReply,
-  type EmbedRequest,
-  MATERIAL_LIVE_CHANNEL,
-  type MaterialLiveMessage,
-} from '../shared/materialLive';
+import type { EmbedEnvelope, EmbedReply, EmbedRequest } from '../shared/materialLive';
+import { listenMaterialLive } from '../shared/materialLiveClient';
 import { FloatingPanel } from './floatingPanel';
 
 /** 哪個物件的哪個材質：網格的材質，或模型裡某個 glTF 材質（name；'*' 是其他全部） */
@@ -52,7 +46,6 @@ export class MaterialPanel extends FloatingPanel {
   private lastInline = '';
   private lastUsers = '';
   private closing: (() => void) | null = null;
-  private readonly live: BroadcastChannel | null;
 
   /**
    * @param host 放面板的元素（畫面區域）
@@ -75,12 +68,7 @@ export class MaterialPanel extends FloatingPanel {
     });
 
     // 材質編輯器（這個面板裡的，或另一個分頁的）編輯中的內容：暫時取代那個材質檔
-    this.live = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(MATERIAL_LIVE_CHANNEL);
-    this.live?.addEventListener('message', (e: MessageEvent<MaterialLiveMessage>) => {
-      const m = e.data;
-      if (m?.type === 'preview') registerMaterialFile(m.url, m.file);
-      else if (m?.type === 'revert') void reloadMaterialFile(m.url);
-    });
+    listenMaterialLive();
   }
 
   /**

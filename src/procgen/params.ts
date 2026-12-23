@@ -13,7 +13,8 @@ export type ParamKind =
   | 'text'
   | 'prefab'
   | 'points'
-  | 'terrain';
+  | 'terrain'
+  | 'material';
 
 /** 一個參數 */
 export interface ParamSpec {
@@ -23,7 +24,8 @@ export interface ParamSpec {
   label: string;
   /**
    * 種類：number 數字、int 整數、range [最小, 最大]、bool 開關、choice 選項、color 顏色、text 文字、prefab 預製物件、
-   * points 控制點、terrain 地形檔案（public 裡的 .terrain.json；呼叫的人載入後用 ground 傳給生成器）
+   * points 控制點、terrain 地形檔案（public 裡的 .terrain.json；呼叫的人載入後用 ground 傳給生成器）、
+   * material 材質檔（public 裡的 .material.json；空字串代表用生成器自己的顏色、貼圖）
    */
   kind: ParamKind;
   /** 預設值 */
@@ -79,6 +81,7 @@ function coerce(spec: ParamSpec, value: unknown): unknown {
     case 'text':
     case 'prefab':
     case 'terrain':
+    case 'material':
       return typeof value === 'string' ? value : spec.default;
     case 'points':
       return Array.isArray(value) &&
@@ -150,6 +153,34 @@ export function paramVisible(spec: ParamSpec, values: Readonly<ParamValues>): bo
   if (!spec.when) return true;
   return Object.entries(spec.when).every(([k, v]) => values[k] === v);
 }
+
+/**
+ * style 選的材質檔 → 材質描述（生成器的 build 用）；沒選時用 fallback。
+ * 烘焙的預製物件只存材質檔的網址，之後改材質檔，烘焙好的場景也跟著變（不用重新烘焙）。
+ * @param url style 裡的值
+ * @param fallback 沒選材質檔時的材質
+ */
+export function styleMaterial(url: unknown, fallback: Record<string, unknown>): Record<string, unknown> {
+  return typeof url === 'string' && url.trim() ? { material: url.trim() } : fallback;
+}
+
+/** 材質檔參數的共同說明 */
+const MATERIAL_HINT = '選了材質檔就不用上面的顏色與貼圖；之後改材質檔，烘焙好的場景也跟著變';
+
+/**
+ * style 的材質檔參數（放在「材質檔」分組）
+ * @param key 鍵
+ * @param label 名稱
+ * @param hint 另外的說明（貼圖座標怎麼算…）
+ */
+export const materialSpec = (key: string, label: string, hint = '貼圖座標的單位是公尺'): ParamSpec => ({
+  key,
+  label,
+  kind: 'material',
+  default: '',
+  group: '材質檔',
+  hint: `${MATERIAL_HINT}。${hint}（用材質檔的「重複」調整大小）`,
+});
 
 /**
  * 參數裡指定的地形檔案（第一個 terrain 參數的值；沒有或空的時候 null）：呼叫的人要先載入它，用 ground 傳給生成器

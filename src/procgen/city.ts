@@ -12,8 +12,9 @@
 import type { Random } from '../math/Random';
 import type { SceneFileEntity } from '../scene/SceneFile';
 import { type Draw2DOptions, type GeneratorDef, type ProcgenIssue, forkRandom } from './generator';
-import { MeshBuilder, type P2, rgb, shade, signedArea } from './meshBuilder';
+import { circlePoints, MeshBuilder, type P2, rgb, shade, signedArea } from './meshBuilder';
 import type { ParamSpec, ParamValues } from './params';
+import { materialSpec, styleMaterial } from './params';
 
 /** 地塊的用途 */
 export type LotKind = 'building' | 'park' | 'plaza';
@@ -176,6 +177,20 @@ const CITY_STYLE: ParamSpec[] = [
   { key: 'windowColor', label: '窗戶', kind: 'color', default: '#26313f', group: '外觀' },
   { key: 'markingColor', label: '標線', kind: 'color', default: '#e9e4d4', group: '外觀' },
   { key: 'groundColor', label: '城外地面', kind: 'color', default: '#6f8f55', group: '外觀' },
+  materialSpec('roadMaterial', '柏油'),
+  materialSpec('sidewalkMaterial', '人行道'),
+  materialSpec(
+    'lotMaterial',
+    '公園與廣場',
+    '貼圖座標的單位是公尺；公園、廣場的顏色在頂點顏色裡，要保留就打開材質檔的「頂點顏色」',
+  ),
+  materialSpec(
+    'buildingMaterial',
+    '建築',
+    '貼圖座標的單位是公尺；每棟的顏色在頂點顏色裡，要保留就打開材質檔的「頂點顏色」',
+  ),
+  materialSpec('windowMaterial', '窗戶'),
+  materialSpec('groundMaterial', '城外地面'),
 ];
 
 type CityParams = {
@@ -620,18 +635,24 @@ function cityBuild(l: CityLayout, values: ParamValues, style: ParamValues) {
   const chunkOf = (x: number, z: number) => `${Math.floor((x + half) / p.chunk)}_${Math.floor((z + half) / p.chunk)}`;
   /** 每個區塊的網格：種類 → MeshBuilder */
   const chunks = new Map<string, Map<string, MeshBuilder>>();
-  const builder = (chunk: string, kind: string, options: { colors?: boolean; uvs?: boolean } = { colors: true }) => {
+  const builder = (
+    chunk: string,
+    kind: string,
+    options: { colors?: boolean; uvs?: 'world' | false } = { colors: true },
+  ) => {
     let m = chunks.get(chunk);
     if (!m) chunks.set(chunk, (m = new Map()));
     let b = m.get(kind);
     if (!b) m.set(kind, (b = new MeshBuilder(options)));
     return b;
   };
+  /** 選了材質檔才輸出貼圖座標（沒選時網格和以前一樣） */
+  const worldUvs = (material: string) => (material ? ('world' as const) : false);
   const CURB = 0.15;
   // 人行道
   for (const walk of l.blocks) {
     const [cx, cz] = centroid(walk);
-    const b = builder(chunkOf(cx, cz), 'sidewalks', {});
+    const b = builder(chunkOf(cx, cz), 'sidewalks', { uvs: worldUvs(s.sidewalkMaterial) });
     b.extrude(walk, 0, CURB);
   }
   // 地塊
@@ -639,13 +660,13 @@ function cityBuild(l: CityLayout, values: ParamValues, style: ParamValues) {
     const [cx, cz] = centroid(lot.poly);
     const chunk = chunkOf(cx, cz);
     if (lot.kind === 'park' || lot.kind === 'plaza') {
-      const b = builder(chunk, 'ground');
+      const b = builder(chunk, 'ground', { colors: true, uvs: worldUvs(s.lotMaterial) });
       b.color = rgb(lot.kind === 'park' ? s.parkColor : s.plazaColor);
       b.polygon(lot.poly, CURB + 0.01);
       continue;
     }
     if (!lot.footprint || !lot.height) continue;
-    const b = builder(chunk, 'buildings');
+    const b = builder(chunk, 'buildings', { colors: true, uvs: worldUvs(s.buildingMaterial) });
     const base = palette[(lot.color ?? 0) % palette.length];
     const top = CURB + lot.height;
     b.color = base;
@@ -670,7 +691,7 @@ function cityBuild(l: CityLayout, values: ParamValues, style: ParamValues) {
     }
     // 窗戶：每層一條深色的帶子（稍微凸出牆面）
     if (p.windows && lot.floors) {
-      const w = builder(chunk, 'windows');
+      const w = builder(chunk, 'windows', { colors: true, uvs: worldUvs(s.windowMaterial) });
       w.color = windowColor;
       const poly = signedArea(lot.footprint) > 0 ? lot.footprint : [...lot.footprint].reverse();
       for (let i = 0; i < poly.length; i++) {
@@ -758,10 +779,10 @@ function cityBuild(l: CityLayout, values: ParamValues, style: ParamValues) {
   const entities: SceneFileEntity[] = [];
   const mat = (o: Record<string, unknown>) => ({ standard: o });
   const materials: Record<string, Record<string, unknown>> = {
-    sidewalks: mat({ color: s.sidewalkColor, roughness: 0.95 }),
-    ground: mat({ roughness: 1, vertexColors: true }),
-    buildings: mat({ roughness: 0.85, vertexColors: true }),
-    windows: mat({ roughness: 0.25, metalness: 0.3, vertexColors: true }),
+    sidewalks: styleMaterial(s.sidewalkMaterial, mat({ color: s.sidewalkColor, roughness: 0.95 })),
+    ground: styleMaterial(s.lotMaterial, mat({ roughness: 1, vertexColors: true })),
+    buildings: styleMaterial(s.buildingMaterial, mat({ roughness: 0.85, vertexColors: true })),
+    windows: styleMaterial(s.windowMaterial, mat({ roughness: 0.25, metalness: 0.3, vertexColors: true })),
     details: mat({ roughness: 0.8, vertexColors: true }),
     markings: mat({ roughness: 0.8, vertexColors: true }),
   };
@@ -773,14 +794,29 @@ function cityBuild(l: CityLayout, values: ParamValues, style: ParamValues) {
     details: '路燈與樹',
     markings: '標線',
   };
+  // 選了材質檔的大片地面：用貼圖座標是公尺的網格（平面、圓形幾何的貼圖座標是整片 0~1）
+  const flat = (key: string, poly: readonly P2[]) => {
+    const m = new MeshBuilder({ uvs: 'world' });
+    m.polygon(poly, 0);
+    meshes[key] = m.build();
+    return { mesh: `@${key}` };
+  };
+  const side = (l.size + p.mainWidth) / 2;
   entities.push({
     id: 'asphalt',
     name: '柏油路面',
     components: {
       Transform: {},
       MeshRenderer: {
-        geometry: { plane: [l.size + p.mainWidth, l.size + p.mainWidth], rotation: [-Math.PI / 2, 0, 0] },
-        material: mat({ color: s.roadColor, roughness: 0.92 }),
+        geometry: s.roadMaterial
+          ? flat('asphalt', [
+              [-side, -side],
+              [side, -side],
+              [side, side],
+              [-side, side],
+            ])
+          : { plane: [l.size + p.mainWidth, l.size + p.mainWidth], rotation: [-Math.PI / 2, 0, 0] },
+        material: styleMaterial(s.roadMaterial, mat({ color: s.roadColor, roughness: 0.92 })),
         receiveShadow: true,
       },
     },
@@ -791,8 +827,10 @@ function cityBuild(l: CityLayout, values: ParamValues, style: ParamValues) {
     components: {
       Transform: { position: [0, -0.03, 0] },
       MeshRenderer: {
-        geometry: { circle: [Math.round(l.size * 1.5), 64], rotation: [-Math.PI / 2, 0, 0] },
-        material: mat({ color: s.groundColor, roughness: 1 }),
+        geometry: s.groundMaterial
+          ? flat('outskirts', circlePoints(Math.round(l.size * 1.5)))
+          : { circle: [Math.round(l.size * 1.5), 64], rotation: [-Math.PI / 2, 0, 0] },
+        material: styleMaterial(s.groundMaterial, mat({ color: s.groundColor, roughness: 1 })),
         receiveShadow: true,
       },
     },

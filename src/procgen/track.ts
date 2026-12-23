@@ -16,8 +16,9 @@ import type { Random } from '../math/Random';
 import type { SceneFileEntity } from '../scene/SceneFile';
 import { type Draw2DOptions, type GeneratorDef, type ProcgenContext, type ProcgenIssue, forkRandom } from './generator';
 import { type GroundEdit, type ProcgenGround, groundWeight } from './ground';
-import { MeshBuilder, type P3, type RGB, rgb } from './meshBuilder';
+import { circlePoints, MeshBuilder, type P3, type RGB, rgb } from './meshBuilder';
 import type { ParamSpec, ParamValues } from './params';
+import { materialSpec, styleMaterial } from './params';
 
 /** 車子在賽道上的位置 */
 export interface TrackPoint {
@@ -740,6 +741,16 @@ const TRACK_STYLE: ParamSpec[] = [
     group: '外觀',
     hint: '省略時用內建的低多邊形樹（合成一個網格）',
   },
+  materialSpec('roadMaterial', '路面', '貼圖的 u 是路寬、v 每 6 公尺一次'),
+  materialSpec('grassMaterial', '路邊草地', '貼圖的 u 是草地的寬、v 每 6 公尺一次'),
+  materialSpec('groundMaterial', '地面'),
+  materialSpec(
+    'curbMaterial',
+    '路肩',
+    '貼圖的 u 是路肩的寬、v 每 6 公尺一次；紅白相間在頂點顏色裡，要保留就打開材質檔的「頂點顏色」',
+  ),
+  materialSpec('wallMaterial', '護欄', '貼圖座標的單位是公尺；兩色相間在頂點顏色裡，要保留就打開材質檔的「頂點顏色」'),
+  materialSpec('gantryMaterial', '門架', '柱子與橫樑的每一面貼一次貼圖'),
 ];
 
 type TrackParams = {
@@ -1212,7 +1223,10 @@ function trackBuild(layout: TrackLayout, values: ParamValues, style: ParamValues
       'shoulder',
       '路邊草地',
       'shoulder',
-      standard({ color: s.grassColor, roughness: 1, ...tex(s.grassTexture, [0.25, 0.65]) }),
+      styleMaterial(
+        s.grassMaterial,
+        standard({ color: s.grassColor, roughness: 1, ...tex(s.grassTexture, [0.25, 0.65]) }),
+      ),
     ),
   );
   // 路面（u 是路寬、v 每 6 公尺一次）
@@ -1220,7 +1234,12 @@ function trackBuild(layout: TrackLayout, values: ParamValues, style: ParamValues
   strip(road, path, -p.road, p.road, 0.02);
   meshes.road = road.build();
   entities.push(
-    meshEntity('road', '路面', 'road', standard({ color: s.roadColor, roughness: 0.9, ...tex(s.roadTexture, [2, 1]) })),
+    meshEntity(
+      'road',
+      '路面',
+      'road',
+      styleMaterial(s.roadMaterial, standard({ color: s.roadColor, roughness: 0.9, ...tex(s.roadTexture, [2, 1]) })),
+    ),
   );
   // 中間的白色虛線（每 8 公尺一段，長 4 公尺）
   const dash = new MeshBuilder();
@@ -1244,12 +1263,19 @@ function trackBuild(layout: TrackLayout, values: ParamValues, style: ParamValues
   // 紅白路肩（每 3 公尺換色）
   if (p.curb > 0) {
     const curbColor = rgb(s.curbColor);
-    const curb = new MeshBuilder({ colors: true });
+    const curb = new MeshBuilder({ colors: true, uvs: !!s.curbMaterial });
     const color = (i: number) => (Math.floor(path.dist[i] / 3) % 2 === 0 ? curbColor : WHITE);
     strip(curb, path, -p.road - p.curb, -p.road, 0.04, color);
     strip(curb, path, p.road, p.road + p.curb, 0.04, color);
     meshes.curb = curb.build();
-    entities.push(meshEntity('curb', '路肩', 'curb', standard({ roughness: 0.65, vertexColors: true })));
+    entities.push(
+      meshEntity(
+        'curb',
+        '路肩',
+        'curb',
+        styleMaterial(s.curbMaterial, standard({ roughness: 0.65, vertexColors: true })),
+      ),
+    );
   }
   // 起跑線（單程的還有終點線）：黑白棋盤格兩排
   const checker = (m: MeshBuilder, s0: number) => {
@@ -1288,7 +1314,7 @@ function trackBuild(layout: TrackLayout, values: ParamValues, style: ParamValues
     const c1 = rgb(s.wallColor);
     const c2 = rgb(s.wallColor2);
     const color = (i: number) => (Math.floor(path.dist[i] / 4) % 2 === 0 ? c1 : c2);
-    const walls = new MeshBuilder({ colors: true });
+    const walls = new MeshBuilder({ colors: true, uvs: s.wallMaterial ? 'world' : false });
     const thick = WALL_THICK;
     for (const side of [1, -1]) {
       const inner = p.wall * side;
@@ -1331,7 +1357,7 @@ function trackBuild(layout: TrackLayout, values: ParamValues, style: ParamValues
         'walls',
         '護欄',
         'walls',
-        standard({ roughness: 0.45, metalness: 0.05, vertexColors: true }),
+        styleMaterial(s.wallMaterial, standard({ roughness: 0.45, metalness: 0.05, vertexColors: true })),
         { cast: true, receive: true },
         p.colliders ? { Collider: { shape: 'trimesh' } } : {},
       ),
@@ -1375,14 +1401,23 @@ function trackBuild(layout: TrackLayout, values: ParamValues, style: ParamValues
     const cx = (x0 + x1) / 2;
     const cz = (z0 + z1) / 2;
     const radius = Math.round(Math.hypot(x1 - x0, z1 - z0) / 2 + p.treeMargin + 200);
+    // 選了材質檔：用貼圖座標是公尺的網格（圓形幾何的貼圖座標是整個圓 0~1）
+    if (s.groundMaterial) {
+      const ground = new MeshBuilder({ uvs: 'world' });
+      ground.polygon(circlePoints(radius), 0);
+      meshes.ground = ground.build();
+    }
     entities.push({
       id: 'ground',
       name: '地面',
       components: {
         Transform: { position: [round2(cx), -0.02, round2(cz)] },
         MeshRenderer: {
-          geometry: { circle: [radius, 64], rotation: [-Math.PI / 2, 0, 0] },
-          material: standard({ color: s.groundColor, roughness: 1, ...tex(s.grassTexture, Math.round(radius / 4.67)) }),
+          geometry: s.groundMaterial ? { mesh: '@ground' } : { circle: [radius, 64], rotation: [-Math.PI / 2, 0, 0] },
+          material: styleMaterial(
+            s.groundMaterial,
+            standard({ color: s.groundColor, roughness: 1, ...tex(s.grassTexture, Math.round(radius / 4.67)) }),
+          ),
           receiveShadow: true,
         },
       },
@@ -1412,7 +1447,7 @@ function trackBuild(layout: TrackLayout, values: ParamValues, style: ParamValues
           Transform: { position: [span * side, 3, 0] },
           MeshRenderer: {
             geometry: { box: [0.5, 6, 0.5] },
-            material: standard({ color: '#30343a', roughness: 0.4, metalness: 0.7 }),
+            material: styleMaterial(s.gantryMaterial, standard({ color: '#30343a', roughness: 0.4, metalness: 0.7 })),
             castShadow: true,
             receiveShadow: true,
           },
@@ -1426,7 +1461,10 @@ function trackBuild(layout: TrackLayout, values: ParamValues, style: ParamValues
         Transform: { position: [0, 6, 0] },
         MeshRenderer: {
           geometry: { box: [span * 2 + 0.5, 1.2, 0.6] },
-          material: standard({ color: s.gantryColor, emissive: s.gantryColor, emissiveIntensity: 0.2, roughness: 0.5 }),
+          material: styleMaterial(
+            s.gantryMaterial,
+            standard({ color: s.gantryColor, emissive: s.gantryColor, emissiveIntensity: 0.2, roughness: 0.5 }),
+          ),
           castShadow: true,
         },
       },

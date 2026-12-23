@@ -1,6 +1,6 @@
 <!-- group: 核心 -->
 <h1>材質編輯器</h1>
-<p class="lead">材質編輯器是開發時使用的網頁工具，用來做<b>不需要節點圖</b>的材質：顏色、粗糙度、金屬度、發光、透明、貼圖，以及玻璃、車漆、布料這些進階的效果。做好的材質存成<b>材質檔</b> <code>public/materials/名稱.material.json</code>，場景與程式用材質描述 <code>{ material: 'materials/名稱.material.json' }</code> 引用，很多物件共用同一個材質檔，改一次全部跟著變。預覽用引擎本身繪製，看到的就是遊戲裡的樣子。它只在 <code>node hero dev</code> 時提供。</p>
+<p class="lead">材質編輯器是開發時使用的網頁工具，用來做<b>不需要自己連節點</b>的材質：顏色、粗糙度、金屬度、發光、透明、貼圖，玻璃、車漆、布料這些進階的效果，以及不受光照、卡通風格；也可以把著色器編輯器做好的節點圖拿來調參數，存成很多種變化。做好的材質存成<b>材質檔</b> <code>public/materials/名稱.material.json</code>，場景與程式用材質描述 <code>{ material: 'materials/名稱.material.json' }</code> 引用，很多物件共用同一個材質檔，改一次全部跟著變。預覽用引擎本身繪製，看到的就是遊戲裡的樣子。它只在 <code>node hero dev</code> 時提供。</p>
 
 <h2>什麼時候用材質編輯器、什麼時候用著色器編輯器</h2>
 <table>
@@ -23,16 +23,30 @@
 </ul>
 
 <h2>新增：從內建的起點開始</h2>
-<p>「新增」列出常見的材質，數值照真實世界調好：空白、金、鋼、拉絲金屬、亮面塑膠、霧面塑膠、橡膠、木頭、陶瓷、車漆、玻璃、霧面玻璃、水、布、肥皂泡、發光、半透明。選一個再改，比從空白開始快。</p>
+<p>「新增」列出常見的材質，數值照真實世界調好：空白、金、鋼、拉絲金屬、亮面塑膠、霧面塑膠、橡膠、木頭、陶瓷、車漆、玻璃、霧面玻璃、水、布、肥皂泡、發光、半透明、卡通、不受光照；專案裡的節點圖材質也列在後面（「節點圖：…」）。選一個再改，比從空白開始快。</p>
 
-<h2>類型：standard 與 physical</h2>
+<h2>類型</h2>
 <ul>
   <li><b>standard</b>：一般的 PBR（three.js 的 <code>MeshStandardMaterial</code>），大部分的東西用它就好。</li>
   <li><b>physical</b>：多了清漆（車漆、上漆的木頭）、透射（玻璃、水，光會穿過去並折射）、光澤（sheen，布料、絨毛）、薄膜干涉（肥皂泡、油膜）、高光、各向異性（拉絲金屬）。比較貴，只在需要時用。</li>
+  <li><b>basic</b>：不受光照，顏色就是看到的顏色（看板、特效、標記）。</li>
+  <li><b>toon</b>：卡通風格，明暗一階一階的。「明暗分幾階」2～8，「暗部亮度」是最暗那一階的亮度。只看燈光（太陽、點光源、環境光），沒有天空的反射。</li>
+  <li><b>節點圖</b>（檔案裡是 <code>shaderGraph</code>）：<a href="#/shader-editor">著色器編輯器</a>的節點圖的<b>實例</b>，見下面。</li>
+</ul>
+<p>換類型時，新的類型沒有的參數會拿掉並告訴你（可以復原）。開著的遊戲、3D 場景編輯器也會跟著換。</p>
+
+<h2>節點圖材質的實例</h2>
+<p>一個節點圖常常要好幾種變化：紅色的熔岩、藍色的熔岩、流得比較慢的熔岩。不用複製節點圖：類型選「節點圖」、選節點圖檔，下面就列出它<b>開放的參數</b>（節點圖裡的 Parameter、Color Parameter 節點），改了存成材質檔。</p>
+<ul>
+  <li>材質檔只記改過的參數，沒改的用節點圖裡的值；節點圖改了邏輯，所有實例一起變。</li>
+  <li>拖滑桿不會重新編譯。節點圖裡沒有寫參數的範圍，滑桿的範圍依預設值決定，數字框可以輸入超過的值。</li>
+  <li>節點圖沒有開放的參數時，按「在著色器編輯器打開 ↗」加上 Parameter 節點，存檔後就會出現。參數改名或拿掉後，材質檔裡多出來的會提醒，可以清掉。</li>
+  <li>遊戲要安裝 <code>ShaderPlugin</code>（和 <code>{ shaderGraph }</code> 一樣），沒有安裝時顯示成洋紅色。</li>
 </ul>
 <p>從 physical 換成 standard 時，physical 才有的參數會拿掉（可以復原）。遊戲裡材質檔一律建立成 <code>MeshPhysicalMaterial</code>，standard 的材質檔只是沒有用到那些參數，沒有額外的成本（three.js 只在用到時才把清漆、透射放進著色器）。</p>
 
 <h2>參數</h2>
+<p>只列出目前的類型有的參數：basic 有顏色、顏色與透明貼圖、UV、透明；toon 另外有明暗、法線、凹凸、AO、發光；粗糙度、金屬度與反射只有 standard、physical 有。</p>
 <table>
   <tr><th>分組</th><th>參數</th></tr>
   <tr><td>基本</td><td>顏色、粗糙度（0 像鏡子，1 完全霧面）、金屬度（金屬 1、其他 0）、反射強度（環境的反射與環境光乘上的倍數）、平面著色、頂點顏色</td></tr>
@@ -40,6 +54,7 @@
   <tr><td>UV</td><td>重複、位移、旋轉、超出範圍（重複、鏡像重複、延伸邊緣）：套用在這個材質的所有貼圖上</td></tr>
   <tr><td>發光</td><td>發光顏色、強度（大於 1 時配合後製的光暈會發亮）、發光貼圖</td></tr>
   <tr><td>透明</td><td>半透明、不透明度、鏤空門檻（alphaTest：樹葉、鐵絲網，不用半透明、陰影也跟著鏤空）、畫哪一面、寫入深度、混合方式</td></tr>
+  <tr><td>卡通明暗</td><td>（toon）明暗分幾階、暗部亮度</td></tr>
   <tr><td>physical</td><td>清漆、透射（厚度、折射率、吸收顏色與距離、色散）、光澤、薄膜干涉、高光、各向異性</td></tr>
   <tr><td>其他</td><td>受霧影響、色調映射</td></tr>
 </table>
@@ -97,7 +112,22 @@ await loadMaterialFile('materials/gold.material.json');
 const desc = materialFileToDesc(await loadMaterialFile('materials/gold.material.json'));
 spawn.mesh(world, { geometry: { sphere: 0.5 }, material: { standard: { ...desc.standard, color: '#c0c0c0' } } });
 </script>
-<div class="note"><p>同一個材質檔在遊戲裡是<b>同一個材質</b>：不要在執行中直接改它的顏色（會影響所有用到的物件）。要個別變化時，用 <code>materialFileToDesc</code> 轉成一般的描述再改，或用 <code>create.material</code> 建立自己的一份。</p></div>
+<div class="note"><p>同一個材質檔在遊戲裡是<b>同一個材質</b>：不要在執行中直接改它的顏色（會影響所有用到的物件）。要個別變化時，加 <code>params</code>（見下一節），或用 <code>create.material</code> 建立自己的一份。<code>create.material</code> 前先 <code>await loadMaterialFile(網址)</code>：材質檔是 basic、toon、節點圖時，要先知道類型才能建立對的材質。</p></div>
+
+<h2>只改某個物件的幾個參數</h2>
+<p>很多物件共用一個材質檔，其中一個要紅一點：材質描述加上 <code>params</code>，只寫要改的，<b>其他的繼續跟著材質檔</b>（之後改材質檔的粗糙度，這個物件也會變）。節點圖也可以：<code>{ shaderGraph: 網址, params: { … } }</code>。</p>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="覆蓋參數">
+spawn.mesh(world, {
+  geometry: { box: 1 },
+  material: { material: 'materials/crate.material.json', params: { color: '#cc3322' } },
+});
+</script>
+<ul>
+  <li>場景檔：<code>&lt;material material="materials/crate.material.json"&gt;&lt;params color="#cc3322"/&gt;&lt;/material&gt;</code>；模型的 <code>materials</code> 裡也能用。</li>
+  <li>在 <a href="#/scene-editor">3D 場景編輯器</a>按「只改這個物件…」就能調，不用自己寫。</li>
+  <li><code>null</code> 代表拿掉貼圖，例如 <code>params: { map: null }</code>。材質檔換了類型後，新的類型沒有的參數會忽略。</li>
+  <li>每一組不同的 <code>params</code> 是一個材質；一樣的共用。幾百個物件各自不同的顏色，用<a href="#/render">頂點顏色或實例</a>比較省。</li>
+</ul>
 
 <h2>材質檔的格式</h2>
 <script type="text/plain" class="example" data-lang="json" data-run="false" data-title="public/materials/crate.material.json">
@@ -119,7 +149,8 @@ spawn.mesh(world, { geometry: { sphere: 0.5 }, material: { standard: { ...desc.s
 }
 </script>
 <ul>
-  <li><code>type</code>：<code>standard</code> 或 <code>physical</code>。</li>
+  <li><code>type</code>：<code>standard</code>、<code>physical</code>、<code>basic</code>、<code>toon</code> 或 <code>shaderGraph</code>。</li>
+  <li>節點圖的實例多一個 <code>shader</code>，<code>params</code> 是改過的開放參數（數字或 <code>"#rrggbb"</code>）：<code>{ "format": "hero-material", "version": 1, "type": "shaderGraph", "shader": "shaders/lava.shader.json", "params": { "speed": 0.5, "tint": "#3366ff" } }</code>。</li>
   <li><code>params</code>：和材質描述 <code>{ standard: … }</code> 裡的寫法一樣：顏色寫 <code>"#rrggbb"</code>、貼圖寫相對於 <code>public</code> 的網址、<code>side</code>／<code>blending</code>／<code>wrap</code> 寫名稱、<code>repeat</code> 與 <code>normalScale</code> 可以寫一個數字或 <code>[x, y]</code>、<code>rotation</code> 是弧度。<code>attenuationDistance</code> 寫 0 代表不吸收（JSON 不能寫無限大）。</li>
   <li><code>editor</code>：編輯器的預覽設定，遊戲不看。</li>
 </ul>

@@ -401,6 +401,7 @@ function apiGuides() {
       if (!i.guides.length) missing.push(`${m.importPath} ${i.name}`);
       i.guides.forEach((g, k) =>
         list.push({
+          name: i.name,
           label: `${m.importPath} ${i.name}${i.guides.length > 1 ? ` #${k + 1}` : ''}`,
           code: g.code,
           console: g.console,
@@ -420,7 +421,7 @@ function apiGuides() {
     .find((a) => a.startsWith('--api-name='))
     ?.split('=')[1]
     .split(',');
-  if (names) return { list: pick.filter((g) => names.includes(g.label.split(' ').pop())), missing, total: seen.size };
+  if (names) return { list: pick.filter((g) => names.includes(g.name)), missing, total: seen.size };
   return { list: pick, missing, total: seen.size };
 }
 

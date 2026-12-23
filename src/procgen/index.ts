@@ -41,7 +41,7 @@ export {
   groundWeight,
 } from './ground';
 export type { GroundChannels, GroundEdit, GroundGrid, GroundHeights, ProcgenGround } from './ground';
-export { resolveParams, checkParams, changedParams, paramVisible, terrainParam } from './params';
+export { resolveParams, checkParams, changedParams, paramVisible, styleMaterial, terrainParam } from './params';
 export type { ParamSpec, ParamKind, ParamValues } from './params';
 export { MeshBuilder, rgb, shade, signedArea } from './meshBuilder';
 export type { MeshBuilderOptions, RGB, P2, P3 } from './meshBuilder';

@@ -7,6 +7,7 @@ import {
   createMaterialFile,
   loadMaterialFile,
   type MaterialFile,
+  type MaterialFileType,
   MATERIAL_PARAMS,
   materialFileFromDesc,
   materialFilesOf,
@@ -17,7 +18,7 @@ import {
   stringifyMaterialFile,
 } from '../src/render/materialFile';
 
-const file = (type: 'standard' | 'physical', params: Record<string, unknown>): MaterialFile => ({
+const file = (type: MaterialFileType, params: Record<string, unknown>): MaterialFile => ({
   format: 'hero-material',
   version: 1,
   type,
@@ -61,9 +62,14 @@ describe('材質檔：格式', () => {
     expect(() => parseMaterialFile('{')).toThrow(/JSON/);
   });
 
-  test('每個參數的預設值和 three.js 一樣（只存和預設不同的才對得上）', () => {
-    const m = new THREE.MeshPhysicalMaterial() as unknown as Record<string, unknown>;
+  test.each([
+    ['physical', new THREE.MeshPhysicalMaterial()],
+    ['basic', new THREE.MeshBasicMaterial()],
+    ['toon', new THREE.MeshToonMaterial()],
+  ] as const)('%s 每個參數的預設值和 three.js 一樣（只存和預設不同的才對得上）', (type, material) => {
+    const m = material as unknown as Record<string, unknown>;
     for (const info of MATERIAL_PARAMS) {
+      if (!info.types.includes(type) || ['steps', 'shade'].includes(info.key)) continue;
       if (['repeat', 'offset', 'rotation', 'wrap', 'attenuationDistance', 'ormMap'].includes(info.key)) continue;
       const actual = m[info.key];
       const expected =
@@ -104,7 +110,19 @@ describe('材質檔：格式', () => {
     expect(materialFileToDesc(file('standard', { color: '#123456' }))).toEqual({ standard: { color: '#123456' } });
     expect(materialFileFromDesc('#abcdef')?.params).toEqual({ color: '#abcdef' });
     expect(materialFileFromDesc({ physical: { clearcoat: 1, roughness: 1 } })?.params).toEqual({ clearcoat: 1 });
-    expect(materialFileFromDesc({ toon: { color: '#fff' } })).toBeNull();
+    expect(materialFileFromDesc({ toon: { color: '#ffaa00', steps: 3 } })).toMatchObject({
+      type: 'toon',
+      params: { color: '#ffaa00', steps: 3 },
+    });
+    expect(materialFileFromDesc({ lambert: { color: '#fff' } })).toBeNull();
+    expect(materialFileFromDesc({ material: 'materials/a.material.json' })).toBeNull();
+    // 這個種類沒有的參數不會默默丟掉
+    expect(materialFileFromDesc({ standard: { clearcoat: 1 } })).toBeNull();
+    const graph = { shaderGraph: 'shaders/lava.shader.json', params: { speed: 2 } };
+    expect(materialFileToDesc(materialFileFromDesc(graph)!)).toEqual(graph);
+    expect(materialFileToDesc(materialFileFromDesc({ shaderGraph: 'shaders/lava.shader.json' })!)).toEqual({
+      shaderGraph: 'shaders/lava.shader.json',
+    });
     expect(materialFileFromDesc({ standard: { roughness: 5 } })).toBeNull();
     expect(createMaterialFile().type).toBe('standard');
   });
@@ -380,6 +398,12 @@ describe('Model.materials：模型換材質', () => {
     expect(meshes(e2)[0].material).toBe(red);
     expect((meshes(e2)[1].material as THREE.Material[])[1]).toBe(red);
 
+    // 材質檔換了種類：模型上的也換
+    registerMaterialFile('test:red', file('toon', { color: '#ff0000' }));
+    await frame();
+    expect(a.material).toBeInstanceOf(THREE.MeshToonMaterial);
+    expect(meshes(e2)[0].material).toBe(a.material);
+
     world.get(e, Model)!.materials = { Glass: '#00ff00' };
     await frame();
     expect(a.material).toBe(body);
@@ -471,5 +495,155 @@ describe('從模型匯出材質', () => {
     await expect(exportMaterial(basic, textures)).rejects.toThrow(/standard／physical/);
     expect(safeName('Car Body')).toBe('car-body');
     expect(safeName('車體')).toBe('material');
+  });
+});
+
+describe('basic、toon 與節點圖的材質檔', () => {
+  const graph = (params: Record<string, unknown>, shader = 'shaders/lava.shader.json'): MaterialFile => ({
+    ...file('shaderGraph', params),
+    shader,
+  });
+
+  test('檢查：每種類型只能寫自己有的參數；節點圖要有 shader、參數是數字或顏色', () => {
+    expect(checkMaterialFile(file('toon', { color: '#ff0000', steps: 4, shade: 0.2, normalMap: 'n.png' }))).toEqual([]);
+    expect(checkMaterialFile(file('toon', { steps: 2.5 }))[0]).toMatch(/整數/);
+    expect(checkMaterialFile(file('toon', { roughness: 0.5 }))[0]).toMatch(/roughness.*standard/);
+    expect(checkMaterialFile(file('standard', { steps: 3 }))[0]).toMatch(/toon/);
+    expect(checkMaterialFile(file('basic', { emissive: '#ffffff' }))[0]).toMatch(/emissive/);
+    expect(checkMaterialFile(graph({ speed: 0.5, tint: '#ff0000' }))).toEqual([]);
+    expect(checkMaterialFile(graph({ speed: 'fast', 'a-b': 1 }))).toHaveLength(2);
+    expect(checkMaterialFile(file('shaderGraph', {}))[0]).toMatch(/shader/);
+    expect(checkMaterialFile({ ...file('standard', {}), shader: 'a.shader.json' })[0]).toMatch(/shaderGraph/);
+    expect(parseMaterialFile(stringifyMaterialFile(graph({ tint: '#FF0000' })))).toMatchObject({
+      type: 'shaderGraph',
+      shader: 'shaders/lava.shader.json',
+      params: { tint: '#ff0000' },
+    });
+  });
+
+  test('先載入的 basic、toon 直接是對應的類別；明暗階數改了不重新編譯，回到預設用內建的', () => {
+    registerMaterialFile('test:basic', file('basic', { color: '#ff0000', opacity: 0.5, transparent: true }));
+    const basic = createMaterial({ material: 'test:basic' }) as unknown as THREE.MeshBasicMaterial;
+    expect(basic).toBeInstanceOf(THREE.MeshBasicMaterial);
+    expect(basic.opacity).toBe(0.5);
+
+    registerMaterialFile('test:toon', file('toon', { steps: 3, shade: 0.4 }));
+    const toon = createMaterial({ material: 'test:toon' }) as unknown as THREE.MeshToonMaterial;
+    expect(toon).toBeInstanceOf(THREE.MeshToonMaterial);
+    const levels = () => [...new Set((toon.gradientMap as THREE.DataTexture).image.data as Uint8Array)];
+    expect(levels()).toEqual([102, 179, 255]);
+    const version = toon.version;
+    registerMaterialFile('test:toon', file('toon', { steps: 5, shade: 0 }));
+    expect(levels()).toHaveLength(5);
+    expect(toon.version).toBe(version);
+    registerMaterialFile('test:toon', file('toon', {}));
+    expect(toon.gradientMap).toBeNull();
+    expect((createMaterial({ toon: { steps: 4 } }) as THREE.MeshToonMaterial).gradientMap).toBeTruthy();
+  });
+
+  test('換了種類：RenderResources 換掉共用的材質物件，釋放舊的', () => {
+    registerMaterialFile('test:swap', file('standard', { color: '#ff0000' }));
+    const res = new RenderResources(() => new THREE.Texture());
+    const { key, value } = res.acquireMaterial({ material: 'test:swap' });
+    const disposed = vi.fn();
+    value.addEventListener('dispose', disposed);
+    const version = res.materialVersion;
+    registerMaterialFile('test:swap', file('physical', { color: '#00ff00' }));
+    expect(res.material(key)).toBe(value); // standard、physical 不用換
+    expect(res.materialVersion).toBe(version);
+    registerMaterialFile('test:swap', file('toon', { color: '#0000ff' }));
+    const toon = res.material(key) as THREE.MeshToonMaterial;
+    expect(toon).toBeInstanceOf(THREE.MeshToonMaterial);
+    expect(toon.color.getHexString()).toBe('0000ff');
+    expect(res.materialVersion).toBe(version + 1);
+    expect(disposed).toHaveBeenCalledTimes(1);
+    // 釋放後不再跟著更新
+    res.release(key);
+    res.sweep();
+    registerMaterialFile('test:swap', file('basic', {}));
+    expect(res.materialVersion).toBe(version + 1);
+  });
+
+  test('create.mesh：載入後才知道是 toon 也會換掉網格的材質；create.material 換不了時說明', async () => {
+    const { createMesh } = await import('../src/render/objects');
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify(file('toon', { color: '#00ff00' }))));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const mesh = createMesh({ box: 1 }, { material: 'materials/late-toon.material.json' });
+    const alone = createMaterial({ material: 'materials/late-toon.material.json' });
+    await flush();
+    await flush();
+    expect(mesh.material).toBeInstanceOf(THREE.MeshToonMaterial);
+    expect(alone.visible).toBe(true);
+    expect(alone.color.getHexString()).toBe('00ff00');
+    expect(warn.mock.calls.flat().join(' ')).toMatch(/loadMaterialFile/);
+    warn.mockRestore();
+  });
+
+  test('節點圖沒有安裝 ShaderPlugin：洋紅色並說明', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    registerMaterialFile('test:graph', graph({}));
+    const m = createMaterial({ material: 'test:graph' });
+    expect(m.color.getHexString()).toBe('ff00ff');
+    expect(warn.mock.calls.flat().join(' ')).toMatch(/ShaderPlugin/);
+    warn.mockRestore();
+  });
+});
+
+describe('物件覆蓋材質檔的參數 { material, params }', () => {
+  test('只有寫的參數不同，其他跟著材質檔；沒覆蓋的共用原本的材質', () => {
+    registerMaterialFile('test:o1', file('standard', { color: '#ff0000', roughness: 0.2, map: 'a.png' }));
+    const res = new RenderResources(() => new THREE.Texture());
+    const base = res.acquireMaterial({ material: 'test:o1' }).value as THREE.MeshPhysicalMaterial;
+    const own = res.acquireMaterial({ material: 'test:o1', params: { color: '#0000ff', roughness: 1, map: null } })
+      .value as THREE.MeshPhysicalMaterial;
+    expect(own).not.toBe(base);
+    expect(own.color.getHexString()).toBe('0000ff');
+    expect(own.roughness).toBe(1); // 覆蓋成預設值也算
+    expect(own.map).toBeNull();
+    expect(base.color.getHexString()).toBe('ff0000');
+    registerMaterialFile('test:o1', file('standard', { color: '#00ff00', metalness: 0.7 }));
+    expect(base.color.getHexString()).toBe('00ff00');
+    expect(own.color.getHexString()).toBe('0000ff');
+    expect(own.metalness).toBe(0.7);
+  });
+
+  test('這個種類沒有的、值不對的忽略；params 不是物件時說明', () => {
+    registerMaterialFile('test:o2', file('basic', { color: '#ff0000' }));
+    const m = createMaterial({ material: 'test:o2', params: { roughness: 0.1, color: 'red', opacity: 0.3 } });
+    expect(m.color.getHexString()).toBe('ff0000');
+    expect(m.opacity).toBe(0.3);
+    expect(() => createMaterial({ material: 'test:o2', params: 3 as never })).toThrow(/params/);
+  });
+
+  test('場景檔 XML：<material material="…"><params …/></material>，存讀一樣，也會先下載', async () => {
+    const { parseSceneFile } = await import('../src/scene/SceneFile');
+    const { stringifySceneXml } = await import('../src/scene/SceneXml');
+    const { meshRendererCodec } = await import('../src/render');
+    const material = { material: 'materials/crate.material.json', params: { color: '#cc3322', repeat: [2, 1] } };
+    const text = stringifySceneXml({
+      format: 'hero-scene',
+      version: 1,
+      entities: [{ id: 'a', components: { MeshRenderer: { geometry: { box: 1 }, material } } }],
+    });
+    const data = parseSceneFile(text);
+    const mr = data.entities[0].components!.MeshRenderer;
+    expect((mr as { material: unknown }).material).toEqual(material);
+    expect(meshRendererCodec.read(mr as never, { warn() {} } as never).material).toEqual(material);
+    expect(materialFilesOf(data)).toEqual(['materials/crate.material.json']);
+  });
+
+  test('MeshRenderer 的材質檔換了種類，網格跟著換', async () => {
+    const { createMeshSpec } = await import('../src/render/bindings');
+    registerMaterialFile('test:o3', file('standard', { color: '#ff0000' }));
+    const res = new RenderResources(() => new THREE.Texture());
+    const spec = createMeshSpec(res);
+    const flags = { visible: true, castShadow: false, receiveShadow: false, renderOrder: 0 };
+    const d = { ...flags, geometry: { box: 1 }, material: { material: 'test:o3' } } as never;
+    const mesh = spec.create(d, 0 as never) as THREE.Mesh;
+    spec.update!(mesh, d, 0 as never);
+    expect(mesh.material).toBeInstanceOf(THREE.MeshPhysicalMaterial);
+    registerMaterialFile('test:o3', file('toon', {}));
+    spec.update!(mesh, d, 0 as never);
+    expect(mesh.material).toBeInstanceOf(THREE.MeshToonMaterial);
   });
 });

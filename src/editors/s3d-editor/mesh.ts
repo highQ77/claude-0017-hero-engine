@@ -1,6 +1,7 @@
 /**
  * 屬性面板的「網格」區塊：形狀與尺寸、材質、陰影等。
- * 形狀用幾何描述（{ box: [1, 2, 1] }），材質用顏色、standard 材質、材質檔（{ material: 網址 }）或節點圖（{ shaderGraph: 網址 }）；
+ * 形狀用幾何描述（{ box: [1, 2, 1] }），材質用顏色、standard／basic／toon 材質、材質檔（{ material: 網址 }）或節點圖（{ shaderGraph: 網址 }）；
+ * 材質檔、節點圖可以只改這個物件的幾個參數（加 params）；
  * 其他寫法切換到 JSON 編輯。
  */
 import { checkField, colorField, numberField, row, selectField, h, type Field } from './fields';
@@ -187,18 +188,36 @@ export function writeMaterial(v: NonNullable<ReturnType<typeof readMaterial>>): 
   return Object.keys(params).length === 1 ? v.color : { standard: params };
 }
 
-/** 節點圖材質的網址；不是節點圖時是 null */
-export function graphOf(m: unknown): string | null {
-  if (!m || typeof m !== 'object' || Array.isArray(m) || Object.keys(m).length !== 1) return null;
-  const url = (m as { shaderGraph?: unknown }).shaderGraph;
+/** { [key]: 網址, params?: {…} } 的網址；其他寫法是 null */
+function urlOf(m: unknown, key: 'shaderGraph' | 'material'): string | null {
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
+  const { [key]: url, params, ...rest } = m as Json;
+  if (Object.keys(rest).length || (params !== undefined && (!params || typeof params !== 'object'))) return null;
   return typeof url === 'string' ? url : null;
 }
 
+/** 節點圖材質的網址；不是節點圖時是 null */
+export const graphOf = (m: unknown): string | null => urlOf(m, 'shaderGraph');
+
 /** 材質檔的網址；不是材質檔時是 null */
-export function materialFileOf(m: unknown): string | null {
+export const materialFileOf = (m: unknown): string | null => urlOf(m, 'material');
+
+/** 這個物件自己改過的參數（材質檔、節點圖的 params）的名稱 */
+export function ownParamsOf(m: unknown): string[] {
+  if (materialFileOf(m) === null && graphOf(m) === null) return [];
+  return Object.keys((m as { params?: object }).params ?? {});
+}
+
+/** basic、toon 材質的參數（只有這兩種；顏色不是 '#rrggbb' 時回傳 null，改用 JSON） */
+function flatOf(m: unknown): { type: 'basic' | 'toon'; params: Json; color: string } | null {
   if (!m || typeof m !== 'object' || Array.isArray(m) || Object.keys(m).length !== 1) return null;
-  const url = (m as { material?: unknown }).material;
-  return typeof url === 'string' ? url : null;
+  const type = 'basic' in m ? 'basic' : 'toon' in m ? 'toon' : null;
+  if (!type) return null;
+  const params = (m as Json)[type];
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return null;
+  const { color = '#ffffff' } = params as Json;
+  if (typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) return null;
+  return { type, params: params as Json, color: color.toLowerCase() };
 }
 
 /** 網格欄位需要編輯器提供的東西（節點圖、材質檔用） */
@@ -221,9 +240,9 @@ export interface MeshFieldHooks {
   canEditInline?(material: unknown): boolean;
 }
 
-type MaterialKind = 'standard' | 'file' | 'graph';
+type MaterialKind = 'standard' | 'basic' | 'toon' | 'file' | 'graph';
 const kindOf = (m: unknown): MaterialKind =>
-  graphOf(m) !== null ? 'graph' : materialFileOf(m) !== null ? 'file' : 'standard';
+  graphOf(m) !== null ? 'graph' : materialFileOf(m) !== null ? 'file' : (flatOf(m)?.type ?? 'standard');
 
 /**
  * 建立網格區塊的欄位。回傳 null 代表資料是看不懂的寫法，要改用 JSON 編輯。
@@ -272,6 +291,8 @@ export function meshFields(
     kind,
     [
       ['standard', '一般'],
+      ['basic', '不受光照（basic）'],
+      ['toon', '卡通（toon）'],
       ['file', '材質檔（材質編輯器）'],
       ['graph', '節點圖（著色器編輯器）'],
     ] as const,
@@ -292,7 +313,11 @@ export function meshFields(
           return;
         }
         change({ ...current, material: { material: first } }, true, 'material.kind');
-      } else change({ ...current, material: '#ffffff' }, true, 'material.kind');
+      } else {
+        // 一般、不受光照、卡通之間換：顏色留著
+        const color = flatOf(current.material)?.color ?? readMaterial(current.material)?.color ?? '#ffffff';
+        change({ ...current, material: k === 'standard' ? color : { [k]: { color } } }, true, 'material.kind');
+      }
     },
   );
   el.append(row('材質', kindSel.el));
@@ -307,6 +332,31 @@ export function meshFields(
     wrap.append(select.el, edit);
     el.append(row(label, wrap));
   };
+  /** 這個物件自己改過的參數：編輯、清除 */
+  const ownRow = (label: string, title: string) => {
+    if (!hooks?.editInlineMaterial) return;
+    const wrap = h('div', 'f-inline mat-own');
+    wrap.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap';
+    const edit = h('button', 'btn', label);
+    edit.title = title;
+    edit.addEventListener('click', () => hooks.editInlineMaterial?.());
+    const clear = h('button', 'btn', '還原');
+    clear.title = '拿掉這個物件改過的參數（可以復原）';
+    clear.addEventListener('click', () => {
+      const { params: _own, ...rest } = current.material as Json;
+      change({ ...current, material: rest }, true, 'material.params');
+    });
+    const info = h('span', 'comp-note');
+    const show = (d: Json) => {
+      const keys = ownParamsOf(d.material);
+      info.textContent = keys.length ? `改過：${keys.join('、')}` : '';
+      clear.hidden = keys.length === 0;
+    };
+    show(current);
+    updaters.push(show);
+    wrap.append(edit, clear, info);
+    el.append(row('', wrap));
+  };
   let graphSel: Field<string> | null = null;
   if (graph !== null) {
     const list = [...new Set([graph, ...(hooks?.shaderGraphs() ?? [])])];
@@ -318,6 +368,7 @@ export function meshFields(
     pickRow('節點圖', graphSel, '在著色器編輯器打開這個節點圖（另一個分頁）；存檔後這裡會自動更新', () =>
       hooks?.openShader(graphOf(current.material) ?? ''),
     );
+    ownRow('改參數…', '在畫面上的浮動面板改節點圖開放的參數（只影響這個物件；節點圖不變）');
   }
   let fileSel: Field<string> | null = null;
   /** 選單裡有的材質檔（換成選單裡沒有的，例如剛存的新檔：重建） */
@@ -339,6 +390,7 @@ export function meshFields(
       panel.addEventListener('click', () => hooks.editMaterialFile?.(materialFileOf(current.material) ?? ''));
       el.append(row('', panel));
     }
+    ownRow('只改這個物件…', '在畫面上的浮動面板改幾個參數，只影響這個物件；沒改的繼續跟著材質檔');
   }
 
   // 材質
@@ -356,8 +408,20 @@ export function meshFields(
     max: 1,
   });
   const emissive = colorField(m.emissive, (v, done) => setMat({ emissive: v }, done, 'emissive'));
-  if (kind === 'standard') {
+  if (kind === 'basic' || kind === 'toon') {
+    const flatColor = colorField(flatOf(current.material)!.color, (v, done) =>
+      change(
+        { ...current, material: { [kind]: { ...flatOf(current.material)!.params, color: v } } },
+        done,
+        'material.color',
+      ),
+    );
+    updaters.push((d) => flatColor.set(flatOf(d.material)!.color));
+    el.append(row('顏色', flatColor.el));
+  }
+  if (kind === 'standard')
     el.append(row('顏色', color.el), row('粗糙度', rough.el), row('金屬感', metal.el), row('發光', emissive.el));
+  if (kind === 'standard' || kind === 'basic' || kind === 'toon') {
     const actions = h('div', 'f-inline');
     actions.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap';
     if (hooks?.editInlineMaterial) {

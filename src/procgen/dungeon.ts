@@ -16,6 +16,7 @@ import type { SceneFileEntity } from '../scene/SceneFile';
 import { type Draw2DOptions, type GeneratorDef, type ProcgenIssue, forkRandom } from './generator';
 import { MeshBuilder, type RGB } from './meshBuilder';
 import type { ParamSpec, ParamValues } from './params';
+import { materialSpec, styleMaterial } from './params';
 
 /** 格子的種類 */
 export const DungeonCell = {
@@ -162,6 +163,10 @@ const DUNGEON_STYLE: ParamSpec[] = [
   { key: 'lightColor', label: '燈光', kind: 'color', default: '#ffb36b', group: '外觀' },
   { key: 'floorTexture', label: '地板貼圖', kind: 'text', default: '', group: '外觀', hint: '每格重複一次' },
   { key: 'wallTexture', label: '牆貼圖', kind: 'text', default: '', group: '外觀' },
+  materialSpec('floorMaterial', '地板', '每格貼一次貼圖；每種房間的明暗在頂點顏色裡，要保留就打開材質檔的「頂點顏色」'),
+  materialSpec('wallMaterial', '牆', '每格寬貼一次貼圖'),
+  materialSpec('topMaterial', '牆頂'),
+  materialSpec('doorMaterial', '門', '每一面貼一次貼圖；上鎖的門維持金色'),
   {
     key: 'floorPrefab',
     label: '地板（預製物件）',
@@ -741,12 +746,15 @@ function dungeonBuild(l: DungeonLayout, values: ParamValues, style: ParamValues)
         Transform: {},
         MeshRenderer: {
           geometry: { mesh: '@floor' },
-          material: mat({
-            color: s.floorColor,
-            roughness: 0.95,
-            vertexColors: true,
-            ...(s.floorTexture ? { map: s.floorTexture } : {}),
-          }),
+          material: styleMaterial(
+            s.floorMaterial,
+            mat({
+              color: s.floorColor,
+              roughness: 0.95,
+              vertexColors: true,
+              ...(s.floorTexture ? { map: s.floorTexture } : {}),
+            }),
+          ),
           receiveShadow: true,
         },
       },
@@ -805,7 +813,7 @@ function dungeonBuild(l: DungeonLayout, values: ParamValues, style: ParamValues)
           walls.quad([xb, 0, za], [xb, 0, zb], [xb, h, zb], [xb, h, za], [0, 0, 1, 0, 1, v, 0, v]);
       }
     meshes.walls = walls.build();
-    const tops = new MeshBuilder();
+    const tops = new MeshBuilder({ uvs: s.topMaterial ? 'world' : false });
     for (let r = 0; r < l.rows; r++)
       for (let c = 0; c < l.cols; c++) {
         if (floorAt(c, r)) continue;
@@ -825,7 +833,10 @@ function dungeonBuild(l: DungeonLayout, values: ParamValues, style: ParamValues)
         Transform: {},
         MeshRenderer: {
           geometry: { mesh: '@walls' },
-          material: mat({ color: s.wallColor, roughness: 0.9, ...(s.wallTexture ? { map: s.wallTexture } : {}) }),
+          material: styleMaterial(
+            s.wallMaterial,
+            mat({ color: s.wallColor, roughness: 0.9, ...(s.wallTexture ? { map: s.wallTexture } : {}) }),
+          ),
           castShadow: true,
           receiveShadow: true,
         },
@@ -837,7 +848,10 @@ function dungeonBuild(l: DungeonLayout, values: ParamValues, style: ParamValues)
       name: '牆頂',
       components: {
         Transform: {},
-        MeshRenderer: { geometry: { mesh: '@tops' }, material: mat({ color: s.topColor, roughness: 1 }) },
+        MeshRenderer: {
+          geometry: { mesh: '@tops' },
+          material: styleMaterial(s.topMaterial, mat({ color: s.topColor, roughness: 1 })),
+        },
       },
     });
   }
@@ -880,11 +894,9 @@ function dungeonBuild(l: DungeonLayout, values: ParamValues, style: ParamValues)
           Transform: { ...base, position: [round2(x), Math.min(h, 2.6) / 2, round2(z)] },
           MeshRenderer: {
             geometry: { box: [width, Math.min(h, 2.6), 0.2] },
-            material: mat({
-              color: d.locked ? '#b8902c' : s.doorColor,
-              roughness: 0.7,
-              ...(d.locked ? { metalness: 0.4 } : {}),
-            }),
+            material: d.locked
+              ? mat({ color: '#b8902c', roughness: 0.7, metalness: 0.4 })
+              : styleMaterial(s.doorMaterial, mat({ color: s.doorColor, roughness: 0.7 })),
             castShadow: true,
             receiveShadow: true,
           },

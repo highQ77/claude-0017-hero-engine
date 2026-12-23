@@ -4,9 +4,11 @@
  *
  * - 左：專案裡的材質檔（縮圖、被幾個場景用到）
  * - 中：用引擎本身畫的預覽（球、方塊…或專案的模型；攝影棚、真實光影、全景圖、外觀預設檔；棋盤格背景看透明）
- * - 右：參數（依 MATERIAL_PARAMS 分組；physical 才有的清漆、透射、光澤…在 type 是 physical 時出現）
+ * - 右：參數（依 MATERIAL_PARAMS 分組；只列出這個類型有的）。類型是節點圖時：選節點圖檔，列出它的開放參數
+ *   （Parameter、Color Parameter 節點），只存改過的
  * 網址參數：?file=brick（或 brick.material.json）打開這個檔案（3D 場景編輯器的「編輯 ↗」用）。
  * ?embed=1：嵌在 3D 場景編輯器的浮動面板（iframe）裡，只顯示參數；也可以直接編輯物件自己的材質（shared/materialLive.ts）。
+ * 嵌入時也可以只改某個物件的幾個參數（材質描述 { material, params }）：沒改的跟著材質檔。
  * 每次修改都用 BroadcastChannel 送出編輯中的內容：開著的 3D 場景編輯器還沒存檔就看得到。
  */
 import { parsePostFxFile } from '../../postfx/postfxFile';
@@ -24,6 +26,9 @@ import {
   cleanMaterialParams,
   materialFileFromDesc,
   materialFileToDesc,
+  materialParamApplies,
+  normalizeMaterialUrl,
+  withMaterialOverrides,
   stringifyMaterialFile,
 } from '../../render/materialFile';
 import {
@@ -33,9 +38,11 @@ import {
   MATERIAL_LIVE_CHANNEL,
   type MaterialLiveMessage,
 } from '../shared/materialLive';
+import { parseShaderGraphFile, shaderGraphKind, shaderGraphParams, type ShaderGraphParam } from '../../shaders/graph';
 import { checkRow, colorRow, selectRow, sliderRow } from '../postfx-editor/controls';
 import { showAlert, showConfirm, showPrompt } from '../shared/dialog';
 import { h } from '../shared/dom';
+import { request } from '../shared/http';
 import { storage } from '../shared/storage';
 import {
   type FileInfo,
@@ -76,10 +83,21 @@ const params = new URLSearchParams(location.search);
 /** 正在編輯的內容（params 只有設定過的；沒寫的是預設值） */
 interface Doc {
   type: MaterialFileType;
+  /** 節點圖檔（type 是 shaderGraph 時） */
+  shader?: string;
   params: Record<string, unknown>;
 }
+const docOf = (file: Pick<MaterialFile, 'type' | 'shader' | 'params'>): Doc => ({
+  type: file.type,
+  ...(file.shader ? { shader: file.shader } : {}),
+  params: { ...file.params },
+});
 
 let doc: Doc = { type: 'standard', params: {} };
+/** 只改某個物件的幾個參數（嵌入時）：doc.params 只有覆蓋的，其他的看材質檔 */
+let override: { url: string; file: MaterialFile } | null = null;
+/** 專案裡的節點圖材質：網址 → 開放參數（讀不懂時是錯誤） */
+const graphs = new Map<string, { params: readonly ShaderGraphParam[]; error: string | null }>();
 let fileName: string | null = null;
 let savedText = '';
 /** 存檔時的內容（按住比較用） */
@@ -110,11 +128,12 @@ const restore = (text: string) => {
 
 /** 目前的內容寫成材質檔 */
 function toFile(withEditor = true): MaterialFile {
+  const full = override ? withMaterialOverrides(override.file, doc.params) : doc;
   const file: MaterialFile = {
     format: MATERIAL_FORMAT,
     version: MATERIAL_VERSION,
-    type: doc.type,
-    params: cleanMaterialParams(doc.type, doc.params),
+    ...docOf(full),
+    params: cleanMaterialParams(full.type, full.params),
   };
   if (withEditor && Object.keys(editorMeta).length) file.editor = editorMeta;
   return file;
@@ -150,13 +169,21 @@ function change(fn: () => void, done = true, rebuild = false): void {
   if (rebuild) renderParams();
 }
 
-/** 設定一個參數（和預設值一樣時拿掉） */
+/** [n, n] 和 n 一樣（重複、法線強度） */
+const plain = (v: unknown) => JSON.stringify(Array.isArray(v) && v.length === 2 && v[0] === v[1] ? v[0] : v);
+
+/** 沒有另外設定時的值：覆蓋物件的參數時是材質檔的值，節點圖是圖裡的值，其他是預設值 */
+function baseOf(key: string): unknown {
+  if (override && key in override.file.params) return override.file.params[key];
+  if (doc.type === 'shaderGraph') return graphs.get(doc.shader ?? '')?.params.find((p) => p.name === key)?.value;
+  return MATERIAL_PARAMS.find((p) => p.key === key)?.default;
+}
+
+/** 設定一個參數（和沒設定時一樣就拿掉；undefined：拿掉、null：沒有貼圖） */
 function setParam(key: string, value: unknown, done = true, rebuild = false): void {
   change(
     () => {
-      const info = MATERIAL_PARAMS.find((p) => p.key === key);
-      if (value === undefined || value === null || (info && JSON.stringify(info.default) === JSON.stringify(value)))
-        delete doc.params[key];
+      if (value === undefined || plain(baseOf(key) ?? null) === plain(value)) delete doc.params[key];
       else doc.params[key] = value;
     },
     done,
@@ -165,11 +192,12 @@ function setParam(key: string, value: unknown, done = true, rebuild = false): vo
 }
 
 /** 參數現在的值（沒寫時是預設值） */
-const valueOf = (info: MaterialParamInfo): unknown => (info.key in doc.params ? doc.params[info.key] : info.default);
+const valueOf = (info: MaterialParamInfo): unknown =>
+  info.key in doc.params ? doc.params[info.key] : baseOf(info.key);
 
 function pushPreview(): void {
   if (comparing && savedFile) preview.setMaterial(savedFile);
-  else preview.setMaterial({ params: cleanMaterialParams(doc.type, doc.params) });
+  else preview.setMaterial(toFile(false));
   sendLive();
 }
 
@@ -218,12 +246,30 @@ function revertLive(): void {
 
 /** 物件自己的材質：目前的內容 → 材質描述（只有顏色時寫成 '#rrggbb'，和 3D 場景編輯器一樣） */
 function inlineDesc(): unknown {
+  if (override)
+    return { material: override.url, ...(Object.keys(doc.params).length ? { params: { ...doc.params } } : {}) };
   const p = cleanMaterialParams(doc.type, doc.params);
   const keys = Object.keys(p);
   if (doc.type === 'standard' && keys.length === 0) return '#ffffff';
   if (doc.type === 'standard' && keys.length === 1 && typeof p.color === 'string') return p.color;
-  return materialFileToDesc({ format: MATERIAL_FORMAT, version: MATERIAL_VERSION, type: doc.type, params: p });
+  return materialFileToDesc(toFile(false));
 }
+
+/** 物件的材質描述 → 編輯的內容；{ material, params } 是覆蓋材質檔的參數。不能編輯時丟出錯誤 */
+async function readInline(
+  desc: unknown,
+): Promise<{ file: MaterialFile; over: { url: string; params: Record<string, unknown> } | null }> {
+  const d = desc as { material?: unknown; params?: Record<string, unknown> } | null;
+  if (d && typeof d === 'object' && typeof d.material === 'string') {
+    const url = normalizeMaterialUrl(d.material);
+    const file = override?.url === url ? override.file : await readMaterialFile(url.replace(/^materials\//, ''));
+    return { file, over: { url: d.material, params: { ...d.params } } };
+  }
+  const file = materialFileFromDesc(desc);
+  if (!file) throw new Error('這個材質的寫法不能在材質編輯器裡編輯');
+  return { file, over: null };
+}
+let inlineToken = 0;
 
 /** 物件自己的材質改了：送回場景（拖曳中每幀最多一次；放開時馬上送，記一步復原） */
 function postInline(done: boolean): void {
@@ -244,7 +290,9 @@ function refreshEmbedBar(): void {
   if (!embedded) return;
   const dirty = isDirty();
   $('embedName').textContent = inline
-    ? `${inline.label}（這個物件自己的材質）`
+    ? override
+      ? `${inline.label}（只改這個物件，其他跟著 ${shortNameOf(override.url.replace(/^\.?\/?materials\//, ''))}）`
+      : `${inline.label}（這個物件自己的材質）`
     : `${fileName ? materialUrlOf(fileName) : '（沒有材質檔）'}${dirty ? ' ●' : ''}`;
   $('embedName').title = inline
     ? '修改直接寫回這個物件（場景的復原可以還原）；按「存成材質檔…」變成可以共用的材質檔'
@@ -281,8 +329,12 @@ async function inlineSaveAs(): Promise<void> {
   });
   if (input === null) return;
   const name = fileNameOf(input)!;
+  const before = inline;
   inline = null;
-  if (!(await saveAs(name))) return;
+  if (!(await saveAs(name))) {
+    inline = before;
+    return;
+  }
   embedTarget = key;
   postParent({ type: 'assign', key, url: materialUrlOf(name) });
   refreshEmbedBar();
@@ -307,6 +359,7 @@ async function copyForTarget(): Promise<void> {
 
 /** 3D 場景編輯器的要求 */
 async function onEmbedRequest(req: EmbedRequest): Promise<void> {
+  if (req.type === 'open-file' || req.type === 'close') inlineToken++;
   if (req.type === 'users') {
     embedUsers = req.users;
     refreshEmbedBar();
@@ -330,20 +383,28 @@ async function onEmbedRequest(req: EmbedRequest): Promise<void> {
       !(await showConfirm('目前的材質檔有還沒存檔的修改，要放棄嗎？', { ok: '放棄修改', danger: true }))
     )
       return;
-    const file = materialFileFromDesc(req.desc);
-    if (!file) return void toast('這個材質的寫法不能在材質編輯器裡編輯', true);
+    const token = ++inlineToken;
+    let read: Awaited<ReturnType<typeof readInline>>;
+    try {
+      read = await readInline(req.desc);
+    } catch (error) {
+      return void toast((error as Error).message, true);
+    }
+    if (token !== inlineToken) return; // 又開了別的
     if (hasChanges()) discardChanges();
     inline = { key: req.key, label: req.label };
     embedTarget = req.key;
-    load(file, null);
+    load(read.file, null, read.over);
   } else if (req.type === 'inline-update') {
     if (inline?.key !== req.key || JSON.stringify(req.desc) === JSON.stringify(inlineDesc())) return;
-    const file = materialFileFromDesc(req.desc);
-    if (!file) return;
-    doc = { type: file.type, params: { ...file.params } };
-    preview.setMaterial({ params: cleanMaterialParams(doc.type, doc.params) });
+    const token = ++inlineToken;
+    const read = await readInline(req.desc).catch(() => null);
+    if (!read || token !== inlineToken || inline?.key !== req.key) return;
+    override = read.over && { url: read.over.url, file: read.file };
+    doc = { ...docOf(read.file), params: { ...(read.over ?? read.file).params } };
+    preview.setMaterial(toFile(false));
     renderParams();
-    updateNotes();
+    refreshHeader();
   } else if (req.type === 'close') {
     if (hasChanges()) {
       const ok = await showConfirm(
@@ -491,11 +552,19 @@ function renderList(): void {
   }
 }
 
-/** 換成這個材質檔的內容 */
-function load(file: MaterialFile, name: string | null): void {
+/**
+ * 換成這個材質檔的內容
+ * @param over 只改某個物件的參數（file 是它引用的材質檔）
+ */
+function load(
+  file: MaterialFile,
+  name: string | null,
+  over: { url: string; params: Record<string, unknown> } | null = null,
+): void {
   revertLive();
   fileName = name;
-  doc = { type: file.type, params: { ...file.params } };
+  override = over && { url: over.url, file };
+  doc = { ...docOf(file), params: { ...(over ?? file).params } };
   editorMeta = { ...(file.editor ?? {}) };
   savedFile = name === null ? null : { ...file, params: cleanMaterialParams(file.type, file.params) };
   savedText = name === null ? '' : contentText();
@@ -526,7 +595,7 @@ async function openFile(name: string): Promise<void> {
       if (await showConfirm(`${name} 有上次沒存檔的修改（自動備份），要恢復嗎？`, { ok: '恢復' })) {
         const restored = JSON.parse(b.text) as MaterialFile;
         undoStack.push(snapshot());
-        doc = { type: restored.type, params: { ...restored.params } };
+        doc = docOf(restored);
         afterHistory();
       } else storage.remove(`${KEY}/backup`);
     }
@@ -578,6 +647,9 @@ async function saveAs(name: string): Promise<boolean> {
     // 存到別的名稱（複製、另存）：原本的檔案沒存的預覽作廢；存回同一個：磁碟上已經是這個內容
     if (liveUrl !== materialUrlOf(name)) revertLive();
     liveUrl = null;
+    // 覆蓋的參數存成新的材質檔：之後編輯的是那個檔案
+    override = null;
+    doc = docOf(file);
     fileName = name;
     savedText = contentText();
     savedFile = toFile(false);
@@ -598,7 +670,7 @@ async function newFile(): Promise<void> {
   if (hasChanges() && !(await showConfirm('目前的修改還沒存檔，要放棄嗎？', { ok: '放棄修改', danger: true }))) return;
   const s = await pickStarter();
   if (!s) return;
-  load({ format: MATERIAL_FORMAT, version: MATERIAL_VERSION, type: s.type, params: { ...s.params } }, null);
+  load({ format: MATERIAL_FORMAT, version: MATERIAL_VERSION, ...docOf(s) }, null);
   toast(`從「${s.name}」開始；按「儲存」取名字存檔`);
 }
 
@@ -762,7 +834,17 @@ function pickStarter(): Promise<Starter | null> {
       back.remove();
       resolve(v);
     };
-    for (const s of STARTERS) {
+    const graphStarters = [...graphs].map(
+      ([url, g]): Starter => ({
+        id: graphName(url),
+        name: `節點圖：${graphName(url)}`,
+        desc: g.params.length ? `可以調：${g.params.map((p) => p.name).join('、')}` : '沒有開放的參數',
+        type: 'shaderGraph',
+        shader: url,
+        params: {},
+      }),
+    );
+    for (const s of [...STARTERS, ...graphStarters]) {
       const b = h('button');
       const sw = h('span', 'sw');
       const color = String(s.params.color ?? (s.params.transmission ? '#d8ecf5' : '#ffffff'));
@@ -1036,46 +1118,16 @@ function renderParams(): void {
   root.textContent = '';
   notes.length = 0;
 
-  // 類型
-  const typeSec = h('div', 'sec');
-  typeSec.append(h('div', 'sec-head', '類型'));
-  typeSec.firstElementChild!.className = 'sec-head';
-  const typeRow = h('div', 'type-row');
-  const typeBtn = (type: MaterialFileType, title: string, desc: string) => {
-    const b = h('button', doc.type === type ? 'on' : '');
-    b.append(h('b', '', title), h('span', '', desc));
-    b.addEventListener('click', () => {
-      if (doc.type === type) return;
-      const dropped =
-        type === 'standard'
-          ? Object.keys(doc.params).filter((k) => MATERIAL_PARAMS.find((p) => p.key === k)?.physical)
-          : [];
-      change(
-        () => {
-          doc.type = type;
-          for (const k of dropped) delete doc.params[k];
-        },
-        true,
-        true,
-      );
-      if (dropped.length) toast(`standard 沒有這些參數，已經拿掉：${dropped.join('、')}（可以復原）`);
-    });
-    return b;
-  };
-  typeRow.append(
-    typeBtn('standard', 'standard', '一般的 PBR：大部分的東西用它就好'),
-    typeBtn('physical', 'physical', '多了清漆、透射（玻璃）、光澤（布）、薄膜干涉；比較貴'),
-  );
-  typeSec.append(typeRow);
-  root.append(typeSec);
+  if (override) root.append(overrideNote());
+  else root.append(typeSection());
 
-  for (const [group, title] of MATERIAL_PARAM_GROUPS) {
-    const list = MATERIAL_PARAMS.filter((p) => p.group === group);
-    const physicalOnly = list.every((p) => p.physical);
-    if (physicalOnly && doc.type !== 'physical') continue;
-    root.append(section(group, title, list));
-  }
-  if (doc.type !== 'physical') {
+  if (doc.type === 'shaderGraph') root.append(graphSection());
+  else
+    for (const [group, title] of MATERIAL_PARAM_GROUPS) {
+      const list = MATERIAL_PARAMS.filter((p) => p.group === group && materialParamApplies(doc.type, p));
+      if (list.length) root.append(section(group, title, list));
+    }
+  if (doc.type === 'standard') {
     const note = h('div', 'hint', 'physical 才有：清漆、透射（玻璃、水）、光澤（布）、薄膜干涉、高光、各向異性。');
     note.style.margin = '10px 0';
     root.append(note);
@@ -1084,6 +1136,153 @@ function renderParams(): void {
   if (errors.length) root.append(h('div', 'errors', errors.join('\n')));
   root.scrollTop = scroll;
   updateNotes();
+}
+
+/** 類型：standard、physical、basic、toon、節點圖 */
+function typeSection(): HTMLElement {
+  const sec = h('div', 'sec');
+  sec.append(h('div', 'sec-head', '類型'));
+  const row = h('div', 'type-row');
+  const button = (type: MaterialFileType, title: string, desc: string) => {
+    const b = h('button', doc.type === type ? 'on' : '');
+    b.dataset.type = type;
+    b.append(h('b', '', title), h('span', '', desc));
+    b.addEventListener('click', () => setType(type));
+    row.append(b);
+  };
+  button('standard', 'standard', '一般的 PBR：大部分的東西用它就好');
+  button('physical', 'physical', '多了清漆、透射（玻璃）、光澤（布）、薄膜干涉；比較貴');
+  button('basic', 'basic', '不受光照：顏色就是看到的顏色');
+  button('toon', 'toon', '卡通：明暗一階一階的');
+  button('shaderGraph', '節點圖', '著色器編輯器的節點圖，只改開放的參數');
+  sec.append(row);
+  return sec;
+}
+
+/** 換類型：新的類型沒有的參數拿掉（可以復原） */
+function setType(type: MaterialFileType): void {
+  if (doc.type === type) return;
+  const first = [...graphs].find(([, g]) => !g.error)?.[0];
+  if (type === 'shaderGraph' && !first)
+    return void toast('專案裡沒有節點圖材質：先在著色器編輯器做一個，存檔後再回來選', true);
+  const graph = type === 'shaderGraph' || doc.type === 'shaderGraph';
+  const dropped = Object.keys(doc.params).filter((k) => {
+    const info = MATERIAL_PARAMS.find((p) => p.key === k);
+    return graph || !info || !materialParamApplies(type, info);
+  });
+  change(
+    () => {
+      const params = { ...doc.params };
+      for (const k of dropped) delete params[k];
+      doc = { type, ...(type === 'shaderGraph' ? { shader: first } : {}), params };
+    },
+    true,
+    true,
+  );
+  if (dropped.length) toast(`${type} 沒有這些參數，已經拿掉：${dropped.join('、')}（可以復原）`);
+}
+
+/** 只改這個物件時，最上面的說明 */
+function overrideNote(): HTMLElement {
+  const box = h('div', 'override-note');
+  const n = Object.keys(doc.params).length;
+  box.append(
+    h('b', '', '只改這個物件'),
+    h('div', 'hint', `改過的參數（${n} 項）只影響這個物件，其他的跟著 ${override!.url}。`),
+  );
+  const clear = h('button', '', '全部跟著材質檔');
+  clear.id = 'clearOverrides';
+  clear.title = '拿掉這個物件改過的參數（可以復原）';
+  clear.disabled = n === 0;
+  clear.addEventListener('click', () => change(() => (doc.params = {}), true, true));
+  box.append(clear);
+  return box;
+}
+
+const graphName = (url: string) => url.replace(/^shaders\//, '').replace(/\.shader\.json$/, '');
+
+/** 節點圖的實例：選節點圖、開放的參數 */
+function graphSection(): HTMLElement {
+  const sec = h('div', 'sec');
+  const url = doc.shader ?? '';
+  const graph = graphs.get(url);
+  sec.append(h('div', 'sec-head', '節點圖'));
+  const body = h('div', 'sec-body');
+  sec.append(body);
+  if (!override) {
+    const options = [...graphs.keys()].map((u) => [u, graphName(u)] as const);
+    if (!graph) options.unshift([url, `${graphName(url)}（找不到）`]);
+    body.append(
+      selectRow('節點圖檔', url, options, (u) =>
+        change(
+          () => {
+            doc.shader = u;
+          },
+          true,
+          true,
+        ),
+      ),
+    );
+  }
+  const open = h('button', '', '在著色器編輯器打開 ↗');
+  open.addEventListener('click', () =>
+    window.open(`/shader-editor.html?file=${encodeURIComponent(graphName(url))}`, 'hero-shader-editor'),
+  );
+  body.append(open);
+  if (graph?.error) body.append(h('div', 'errors', graph.error));
+  for (const p of graph?.params ?? []) {
+    const def = baseOf(p.name);
+    const v = doc.params[p.name] ?? def;
+    if (p.kind === 'color') {
+      body.append(
+        colorRow(p.name, String(v), (hex, done) => setParam(p.name, hex, done), {
+          def: String(def),
+          title: '節點圖的 Color Parameter',
+        }),
+      );
+      continue;
+    }
+    // 節點圖沒有寫範圍：依預設值與現在的值決定（數字框可以輸入超過的）
+    const reach = Math.max(1, Math.abs(Number(def)) * 2, Math.abs(Number(v)));
+    body.append(
+      sliderRow(
+        p.name,
+        Number(v),
+        {
+          min: Number(def) < 0 || Number(v) < 0 ? -reach : 0,
+          max: reach,
+          step: reach > 20 ? 0.1 : 0.01,
+          def: Number(def),
+          title: '節點圖的 Parameter',
+        },
+        (n, done) => setParam(p.name, n, done),
+      ),
+    );
+  }
+  if (graph && !graph.error && !graph.params.length)
+    body.append(
+      h(
+        'div',
+        'hint',
+        '這個節點圖沒有開放的參數：在著色器編輯器加 Parameter 或 Color Parameter 節點，存檔後會出現在這裡。',
+      ),
+    );
+  const unknown =
+    graph && !graph.error ? Object.keys(doc.params).filter((k) => !graph.params.some((p) => p.name === k)) : [];
+  if (unknown.length) {
+    const clear = h('button', '', '清掉');
+    clear.addEventListener('click', () =>
+      change(
+        () => {
+          for (const k of unknown) delete doc.params[k];
+        },
+        true,
+        true,
+      ),
+    );
+    body.append(h('div', 'note warn', `節點圖裡已經沒有這些參數：${unknown.join('、')}`), clear);
+  }
+  return sec;
 }
 
 function section(group: MaterialParamGroup, title: string, list: readonly MaterialParamInfo[]): HTMLElement {
@@ -1114,8 +1313,10 @@ function section(group: MaterialParamGroup, title: string, list: readonly Materi
   });
   const body = h('div', 'sec-body');
   for (const info of list) {
-    if (info.physical && doc.type !== 'physical') continue;
-    body.append(control(info));
+    const el = control(info);
+    // 只改這個物件時，標出改過的參數
+    if (override && info.key in doc.params) el.querySelector('label')?.classList.add('changed');
+    body.append(el);
     const note = noteFor(info);
     if (note) body.append(note);
   }
@@ -1128,6 +1329,7 @@ const fmt = (v: number) => String(Number(v.toFixed(4)));
 function control(info: MaterialParamInfo): HTMLElement {
   const v = valueOf(info);
   const title = info.hint ?? '';
+  const base = baseOf(info.key);
   switch (info.kind) {
     case 'number': {
       if (info.angle) {
@@ -1139,7 +1341,7 @@ function control(info: MaterialParamInfo): HTMLElement {
             min: deg(info.min ?? -Math.PI),
             max: deg(info.max ?? Math.PI),
             step: 1,
-            def: deg(Number(info.default)),
+            def: deg(Number(base)),
             title,
           },
           (d, done) => setParam(info.key, (d * Math.PI) / 180, done),
@@ -1149,13 +1351,13 @@ function control(info: MaterialParamInfo): HTMLElement {
       return sliderRow(
         info.label,
         Number(v),
-        { min: info.min ?? 0, max, step: info.step, def: Number(info.default), title },
+        { min: info.min ?? 0, max, step: info.step, def: Number(base), title },
         (n, done) => setParam(info.key, clamp(info, n), done),
       );
     }
     case 'color':
       return colorRow(info.label, String(v), (hex, done) => setParam(info.key, hex, done), {
-        def: String(info.default),
+        def: String(base),
         title,
       });
     case 'bool':
@@ -1182,7 +1384,7 @@ function vec2Row(info: MaterialParamInfo, v: unknown): HTMLElement {
   lab.classList.toggle('changed', info.key in doc.params);
   const pair = h('div', 'pair');
   const cur = (): [number, number] => {
-    const x = info.key in doc.params ? doc.params[info.key] : info.default;
+    const x = valueOf(info);
     return typeof x === 'number' ? [x, x] : Array.isArray(x) ? [Number(x[0]), Number(x[1])] : [0, 0];
   };
   const [a, b] = typeof v === 'number' ? [v, v] : (v as [number, number]);
@@ -1230,7 +1432,13 @@ function scaleRow(info: MaterialParamInfo, v: unknown): HTMLElement {
     sliderRow(
       info.label,
       x,
-      { min: Math.max(0, info.min ?? 0), max: info.softMax ?? 2, step: info.step, def: 1, title: info.hint },
+      {
+        min: Math.max(0, info.min ?? 0),
+        max: info.softMax ?? 2,
+        step: info.step,
+        def: Number([baseOf(info.key)].flat()[0]),
+        title: info.hint,
+      },
       (n, done) => {
         strength = n;
         setParam(info.key, write(n, flip), done);
@@ -1254,7 +1462,7 @@ function textureRow(info: MaterialParamInfo, value: string | null): HTMLElement 
   const row = h('div', 'row wide tex-row');
   const lab = h('label', '', info.label);
   lab.title = info.hint ?? '';
-  lab.classList.toggle('changed', value !== null);
+  lab.classList.toggle('changed', info.key in doc.params);
   const box = h('div', 'tex');
   const thumb = h('div', 'tthumb');
   if (value) thumb.style.backgroundImage = `url("${value}")`;
@@ -1332,7 +1540,7 @@ function noteFor(info: MaterialParamInfo): HTMLElement | null {
     case 'repeat':
       return make(
         () =>
-          Object.keys(doc.params).some((k) => MATERIAL_PARAMS.find((x) => x.key === k)?.kind === 'texture')
+          MATERIAL_PARAMS.some((x) => x.kind === 'texture' && valueOf(x))
             ? null
             : '重複、位移、旋轉套用在這個材質的所有貼圖上（現在沒有貼圖）',
         false,
@@ -1407,6 +1615,13 @@ viewEl.addEventListener('drop', (e) => {
 
 // ───────── 在遊戲裡使用 ─────────
 
+/** 「只改幾個參數」的範例 */
+function exampleOverride(): string {
+  const p = graphs.get(doc.shader ?? '')?.params[0];
+  if (doc.type !== 'shaderGraph') return "color: '#cc3322'";
+  return p ? `${p.name}: ${p.kind === 'color' ? "'#cc3322'" : 0.5}` : '…';
+}
+
 function showUsage(): void {
   const box = $('usageBox');
   box.textContent = '';
@@ -1426,7 +1641,13 @@ function showUsage(): void {
       `spawn.mesh(world, { geometry: { sphere: 1 }, material: { material: '${url}' } });\n\n// 先下載（場景檔用到的會自動先下載）\nawait loadMaterialFile('${url}');`,
     ),
     h('div', '', '想在程式裡拿來改：'),
-    h('code', '', `const desc = materialFileToDesc(await loadMaterialFile('${url}'));\n// → { ${doc.type}: { … } }`),
+    h(
+      'code',
+      '',
+      `const desc = materialFileToDesc(await loadMaterialFile('${url}'));\n// → { ${doc.type}: ${doc.type === 'shaderGraph' ? `'${doc.shader}', params: { … }` : '{ … }'} }`,
+    ),
+    h('div', '', '某個物件只改幾個參數，其他的跟著材質檔：'),
+    h('code', '', `{ material: '${url}', params: { ${exampleOverride()} } }`),
     h(
       'div',
       'hint',
@@ -1546,7 +1767,17 @@ addEventListener('beforeunload', (e) => {
 if (import.meta.hot) {
   // 別的地方改了材質檔（手動修改、改名）：清單更新；正在編輯的檔案沒有修改時重新讀
   import.meta.hot.on('hero:file-changed', (data: { path: string }) => {
+    if (data.path.endsWith('.shader.json')) return void loadGraphs().then(renderParams);
     if (!data.path.endsWith('.material.json')) return;
+    // 只改某個物件時，材質檔換了內容：沒改的參數跟著變
+    if (override && normalizeMaterialUrl(override.url) === data.path)
+      void readMaterialFile(data.path.replace(/^materials\//, '')).then((file) => {
+        if (!override || normalizeMaterialUrl(override.url) !== data.path) return;
+        override.file = file;
+        doc = { ...docOf(file), params: doc.params };
+        preview.setMaterial(toFile(false));
+        renderParams();
+      });
     void refreshFiles();
     const name = data.path.replace(/^materials\//, '');
     if (name === fileName && !isDirty()) void readMaterialFile(name).then((f) => load(f, name));
@@ -1575,6 +1806,26 @@ async function loadLooks(): Promise<void> {
   );
 }
 
+/** 專案裡的節點圖材質與開放參數（全螢幕效果的節點圖不列） */
+async function loadGraphs(): Promise<void> {
+  const list = await request<{ name: string }[]>('/__shaders/files').catch(() => []);
+  const next = await Promise.all(
+    list.map(async ({ name }) => {
+      const url = `shaders/${name}`;
+      try {
+        const res = await fetch(url, { cache: 'no-store' });
+        const { graph } = parseShaderGraphFile(await res.text());
+        if (shaderGraphKind(graph) === 'effect') return null;
+        return [url, { params: shaderGraphParams(graph), error: null }] as const;
+      } catch (error) {
+        return [url, { params: [], error: `節點圖讀不懂：${(error as Error).message}` }] as const;
+      }
+    }),
+  );
+  graphs.clear();
+  for (const g of next) if (g) graphs.set(g[0], g[1]);
+}
+
 async function start(): Promise<void> {
   await Promise.all([
     refreshFiles(),
@@ -1591,6 +1842,7 @@ async function start(): Promise<void> {
       () => {},
     ),
     loadLooks(),
+    loadGraphs(),
   ]);
   if (!envOptions().some(([v]) => v === view.environment)) view.environment = 'studio';
   if (view.shape === 'model' && !models.some((m) => m.path === view.model)) view = { ...view, shape: 'sphere' };
@@ -1625,5 +1877,9 @@ Object.assign(window, {
       return view;
     },
     setParam,
+    setType,
+    get override() {
+      return override;
+    },
   },
 });

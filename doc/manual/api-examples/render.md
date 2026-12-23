@@ -1032,6 +1032,7 @@ engine.start();
 
 ## MaterialDesc
 材質描述：一個顏色（standard 材質），或 `{ standard / physical / basic / lambert / phong / toon / normal: 參數 }`。內容一樣的會共用。
+材質檔 `{ material: 網址 }`、節點圖 `{ shaderGraph: 網址 }` 可以加 `params`，只改這個物件的幾個參數。
 
 ```ts
 spawn.camera(world, { position: [0, 1.5, 5], target: [0, 0, 0] });
@@ -1042,7 +1043,7 @@ const materials: MaterialDesc[] = [
   { basic: { color: '#ffd166' } },
   { lambert: { color: '#4cc9f0' } },
   { phong: { color: '#9acd32', shininess: 100 } },
-  { toon: { color: '#ffa94f' } },
+  { toon: { color: '#ffa94f', steps: 4, shade: 0.3 } },
   { normal: {} },
 ];
 materials.forEach((material, i) => spawn.mesh(world, { geometry: { sphere: 0.4 }, material, position: [i - 3, 0, 0] }));
@@ -1732,7 +1733,8 @@ console.log(stringifyMaterialFile(file));
 ```
 
 ## materialFileToDesc
-材質檔轉成一般的材質描述（`{ standard: … }` 或 `{ physical: … }`）：想在程式裡拿來再改的時候用。
+材質檔轉成一般的材質描述（`{ standard: … }`、`{ toon: … }`…；節點圖的實例是 `{ shaderGraph, params }`）：想在程式裡拿來再改的時候用。
+只是某個物件要改幾個參數時，用 `{ material: 網址, params: { … } }` 就好（其他的會繼續跟著材質檔）。
 
 ```ts
 spawn.camera(world, { position: [0, 1.5, 3], target: [0, 0, 0] });
@@ -1744,7 +1746,17 @@ engine.start();
 ```
 
 ## registerMaterialFile
-直接登記材質檔的內容（不用下載）：之後材質描述 `{ material: 名稱 }` 就拿得到；登記新的內容時，用到它的材質立刻更新。
+直接登記材質檔的內容（不用下載）：之後材質描述 `{ material: 名稱 }` 就拿得到；登記新的內容時，用到它的材質立刻更新（換了種類也可以）。
+
+```ts
+spawn.camera(world, { position: [0, 1.5, 4], target: [0, 0, 0] });
+spawn.defaultLights(world);
+registerMaterialFile('my:toon', parseMaterialFile({ format: 'hero-material', version: 1, type: 'toon', params: { color: '#ff8a5c', steps: 3, shade: 0.4 } }));
+spawn.mesh(world, { geometry: { sphere: 0.7 }, material: { material: 'my:toon' }, position: [-1, 0, 0] });
+// 只改這個物件的顏色，階數繼續跟著 my:toon
+spawn.mesh(world, { geometry: { sphere: 0.7 }, material: { material: 'my:toon', params: { color: '#4cc9f0' } }, position: [1, 0, 0] });
+engine.start();
+```
 
 ```ts
 spawn.camera(world, { position: [0, 1.5, 3], target: [0, 0, 0] });
@@ -1758,7 +1770,7 @@ setTimeout(() => registerMaterialFile('my:gold', gold(0.8)), 1000); // 一秒後
 ```
 
 ## MaterialFile
-材質檔的內容：`type`（standard 或 physical）、`params`（和材質描述的參數一樣的寫法，只寫和預設值不同的）、`editor`（編輯器用，遊戲不看）。
+材質檔的內容：`type`（種類，見 `MaterialFileType`）、`shader`（節點圖的實例才有）、`params`（和材質描述的參數一樣的寫法，只寫和預設值不同的）、`editor`（編輯器用，遊戲不看）。
 
 ```ts
 const file: MaterialFile = {
@@ -1768,8 +1780,16 @@ const file: MaterialFile = {
 console.log(materialFileToDesc(file));
 ```
 
+## MaterialFileDesc
+`materialFileToDesc` 的結果：可以直接當材質描述用，也可以拿 `desc.standard`、`desc.toon`… 來改。
+
+```ts
+const desc: MaterialFileDesc = materialFileToDesc(parseMaterialFile({ format: 'hero-material', version: 1, type: 'toon', params: { color: '#ff8a5c', steps: 3 } }));
+console.log(desc.toon?.steps, desc.standard);
+```
+
 ## MaterialFileType
-材質檔的種類：`'standard'`（一般的 PBR）或 `'physical'`（多了清漆、透射、光澤、薄膜干涉等）。
+材質檔的種類：`'standard'`（一般的 PBR）、`'physical'`（多了清漆、透射、光澤、薄膜干涉等）、`'basic'`（不受光照）、`'toon'`（卡通）、`'shaderGraph'`（節點圖的實例：`shader` 是節點圖檔，`params` 是改過的開放參數）。
 
 ```ts
 const type: MaterialFileType = 'physical';

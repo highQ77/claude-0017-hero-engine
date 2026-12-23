@@ -37,8 +37,11 @@ export function shade(c: RGB, k: number): RGB {
 export interface MeshBuilderOptions {
   /** 輸出頂點顏色（材質要 vertexColors: true） */
   colors?: boolean;
-  /** 輸出貼圖座標 */
-  uvs?: boolean;
+  /**
+   * 輸出貼圖座標；'world'：依位置自動算，1 單位是 1 公尺（水平的面用 x、z，直立的面用沿著牆的距離與高度），
+   * 加面時給的 uv 不用
+   */
+  uvs?: boolean | 'world';
 }
 
 /**
@@ -59,13 +62,15 @@ export class MeshBuilder {
   private readonly idx: number[] = [];
   private readonly withColors: boolean;
   private readonly withUvs: boolean;
+  private readonly worldUvs: boolean;
 
   /**
    * @param options 要不要輸出頂點顏色、貼圖座標
    */
   constructor(options: MeshBuilderOptions = {}) {
     this.withColors = options.colors ?? false;
-    this.withUvs = options.uvs ?? false;
+    this.withUvs = !!options.uvs;
+    this.worldUvs = options.uvs === 'world';
   }
 
   /** 頂點數 */
@@ -89,7 +94,12 @@ export class MeshBuilder {
     const i = this.v.length / 3;
     this.v.push(p[0], p[1], p[2]);
     this.n.push(normal[0], normal[1], normal[2]);
-    if (this.withUvs) this.t.push(u, v);
+    if (this.worldUvs) {
+      const [nx, ny, nz] = normal;
+      const flat = Math.hypot(nx, nz);
+      if (Math.abs(ny) > 0.7 || flat < 1e-6) this.t.push(p[0], -p[2]);
+      else this.t.push((p[0] * nz - p[2] * nx) / flat, p[1]);
+    } else if (this.withUvs) this.t.push(u, v);
     if (this.withColors) this.c.push(this.color[0], this.color[1], this.color[2]);
     return i;
   }
@@ -276,6 +286,17 @@ export class MeshBuilder {
     return out;
   }
 }
+
+/**
+ * 圓周上的點（地面用；中心在原點）
+ * @param radius 半徑
+ * @param sides 邊數
+ */
+export const circlePoints = (radius: number, sides = 64): P2[] =>
+  Array.from({ length: sides }, (_, i) => {
+    const a = (i / sides) * Math.PI * 2;
+    return [Math.cos(a) * radius, Math.sin(a) * radius];
+  });
 
 /** 三點的法線（(b - a) × (c - a)，單位向量） */
 function normalOf(a: P3, b: P3, c: P3): P3 {

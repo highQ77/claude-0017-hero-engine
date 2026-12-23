@@ -4,7 +4,7 @@
  * - 形狀：球、方塊、平面、圓柱、圓環、環結，或專案的模型（套到模型的所有網格，原本的材質記下來，換模型時恢復）
  * - 環境：攝影棚（漸層天空）、真實光影的時段、專案的全景圖（.hdr）、外觀預設檔（.postfx.json 的 environment）
  * - 背景：天空、深色、棋盤格（看透明：放在物體後面、永遠面向攝影機的棋盤格看板）；地板可開關（接收陰影）
- * - 材質一律是 MeshPhysicalMaterial（和材質描述 { material } 一樣），用 applyMaterialFile 套用：拖滑桿不重新編譯
+ * - 材質和材質描述 { material } 一樣用 applyMaterialFile 套用：拖滑桿不重新編譯；換了種類（基本、卡通、節點圖）才換材質物件
  * - 貼圖：同一個網址＋色彩空間只載入一張，重複／位移／旋轉直接改在那張貼圖上（拖滑桿時不會一直載入新的）
  */
 import * as THREE from 'three';
@@ -12,11 +12,13 @@ import { AssetPlugin, Model } from '../../assets';
 import { Engine } from '../../core';
 import { EcsPlugin, type Entity, type World } from '../../ecs';
 import { Camera, OrbitControl, RenderPlugin, SceneObject } from '../../render';
-import { applyMaterialFile, type TextureOptions } from '../../render/descriptors';
+import { applyMaterialFile, blankFileMaterial, type TextureOptions } from '../../render/descriptors';
 import { setEnvironment } from '../../render/environment';
 import type { EnvironmentSettings } from '../../render/environmentSettings';
 import type { MaterialFile } from '../../render/materialFile';
 import { ScenePlugin, Transform, math } from '../../scene';
+import { ShaderPlugin } from '../../shaders';
+import { shaderGraphMaterial } from '../../shaders/graph/material';
 import { VIEWPORT_BG } from '../shared/viewport';
 
 /** 預覽的形狀 */
@@ -110,7 +112,10 @@ export class MaterialPreview {
   readonly world: World;
   readonly render: RenderPlugin;
   /** 正在編輯的材質 */
-  readonly material = new THREE.MeshPhysicalMaterial();
+  material: THREE.Material = blankFileMaterial();
+  /** 目前的材質物件是哪一種（MeshPhysicalMaterial、MeshToonMaterial… 或節點圖的網址） */
+  private materialKind = 'MeshPhysicalMaterial';
+  private readonly shaders = new ShaderPlugin();
   private readonly camera: Entity;
   private readonly group = new THREE.Group();
   private readonly mesh: THREE.Mesh;
@@ -141,7 +146,7 @@ export class MaterialPreview {
   constructor(container: HTMLElement) {
     const ecs = new EcsPlugin();
     this.render = new RenderPlugin({ container, background: VIEWPORT_BG, shadows: true });
-    this.engine.use(ecs).use(new ScenePlugin()).use(this.render).use(this.assets);
+    this.engine.use(ecs).use(new ScenePlugin()).use(this.render).use(this.assets).use(this.shaders);
     this.world = ecs.world;
 
     this.camera = this.world.spawn(
@@ -242,8 +247,31 @@ export class MaterialPreview {
    * 套用材質檔的內容（只改數值時不重新編譯）
    * @param file 材質檔（params 只有和預設不同的）
    */
-  setMaterial(file: Pick<MaterialFile, 'params'>): void {
+  setMaterial(file: Pick<MaterialFile, 'params' | 'type' | 'shader'>): void {
+    if (file.type === 'shaderGraph') {
+      const url = file.shader ?? '';
+      if (this.materialKind !== url)
+        this.replaceMaterial(shaderGraphMaterial(this.shaders.library, url, file.params), url);
+      else
+        (this.material as { setGraphParams?(p: Readonly<Record<string, unknown>>): void }).setGraphParams?.(
+          file.params,
+        );
+      return;
+    }
+    const blank = blankFileMaterial(file.type);
+    if (this.materialKind === blank.type) blank.dispose();
+    else this.replaceMaterial(blank, blank.type);
     applyMaterialFile(this.material, file, (url, o) => this.texture(url, o));
+  }
+
+  /** 換成另一種材質物件（網格、模型一起換） */
+  private replaceMaterial(next: THREE.Material, kind: string): void {
+    const old = this.material;
+    this.material = next;
+    this.materialKind = kind;
+    this.mesh.material = next;
+    this.applyModelMaterial();
+    old.dispose();
   }
 
   /** 取得貼圖：同一張圖片＋色彩空間只載入一次，重複／位移／旋轉直接改在貼圖上 */
@@ -279,6 +307,9 @@ export class MaterialPreview {
   async texturesLoaded(timeout = 5000): Promise<void> {
     const all = Promise.all([...this.loading]);
     await Promise.race([all, new Promise((r) => setTimeout(r, timeout))]);
+    // 節點圖材質：節點圖載入後才顯示
+    const end = performance.now() + timeout;
+    while (!this.material.visible && performance.now() < end) await new Promise((r) => setTimeout(r, 50));
   }
 
   /** 已經不用的貼圖（貼圖槽換了圖片）在換檔案時釋放 */

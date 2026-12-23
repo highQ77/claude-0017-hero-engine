@@ -2,8 +2,9 @@
 /**
  * 材質編輯器的 UI 檢查：用無畫面的 Chrome 打開材質編輯器，從內建起點新增、拉滑桿、切換類型、每種形狀與環境、
  * 棋盤格背景、模型預覽、貼圖、按住比較，再存成暫時的材質檔（檢查檔案、縮圖、改名、刪除，最後刪掉），
- * 收集錯誤、量畫面速度。最後打開 3D 場景編輯器，檢查浮動的材質面板（直接編輯物件的材質、場景復原，
- * 材質檔的即時預覽與放棄修改；不存場景）。開發伺服器要先開著（node hero dev）。
+ * 基本、卡通、節點圖的實例（用暫時的節點圖檔，最後刪掉），收集錯誤、量畫面速度。
+ * 最後打開 3D 場景編輯器，檢查浮動的材質面板（直接編輯物件的材質、場景復原，材質檔的即時預覽與放棄修改、
+ * 換種類、只改一個物件的參數；不存場景）。開發伺服器要先開著（node hero dev）。
  *
  *   node tools/check-material-editor.mjs                      檢查 http://localhost:5173/material-editor.html
  *   --url=…                                                    換網址（例如 ?file=night.postfx.json）
@@ -367,6 +368,70 @@ async function main() {
     if (await evaluate("!!document.querySelector('.export-list')")) throw new Error('對話框沒有關掉');
   });
 
+  await step('不受光照、卡通（明暗階數不重新編譯）', async () => {
+    const type = () => evaluate('materialEditor.preview.material.type');
+    await click('.type-row button[data-type=basic]');
+    await sleep(400);
+    if ((await type()) !== 'MeshBasicMaterial') throw new Error(`預覽是 ${await type()}`);
+    await click('.type-row button[data-type=toon]');
+    await sleep(400);
+    if ((await type()) !== 'MeshToonMaterial') throw new Error(`預覽是 ${await type()}`);
+    await slide('明暗分幾階', 0.5);
+    await sleep(400);
+    const v0 = await evaluate('materialEditor.preview.material.version');
+    await slide('暗部亮度', 0.2);
+    await sleep(200);
+    if ((await evaluate('materialEditor.preview.material.version')) !== v0) throw new Error('改亮度時重新編譯了');
+    const doc = await evaluate('materialEditor.doc');
+    if (doc.params.steps !== 5 || 'roughness' in doc.params) throw new Error(JSON.stringify(doc));
+    await sleep(300);
+  });
+
+  // 暫時的節點圖：基本色＝tint，發光＝glow
+  const graphFile = {
+    format: 'hero-shader-graph',
+    version: 1,
+    graph: {
+      nodes: [
+        { id: 1, type: 'colorParam', x: 0, y: 0, values: {}, params: { name: 'tint', color: '#33aa55' } },
+        { id: 2, type: 'floatParam', x: 0, y: 200, values: {}, params: { name: 'glow', value: 0.1 } },
+        { id: 3, type: 'output', x: 300, y: 0, values: {}, params: { lighting: 'standard' } },
+      ],
+      links: [
+        { from: 1, fromPort: 'rgb', to: 3, toPort: 'color' },
+        { from: 2, fromPort: 'value', to: 3, toPort: 'emissive' },
+      ],
+    },
+  };
+  const graphApi = new URL(`/__shaders/files/${NAME}.shader.json`, URL_);
+  await step('節點圖的實例：選節點圖、改開放的參數、存檔', async () => {
+    const put = await fetch(graphApi, { method: 'PUT', body: JSON.stringify(graphFile) });
+    if (!put.ok) throw new Error(`存不了節點圖：${await put.text()}`);
+    try {
+      await sleep(800); // 編輯器收到檔案改變，重新列出節點圖
+      await click('.type-row button[data-type=shaderGraph]');
+      await sleep(200);
+      const url = `shaders/${NAME}.shader.json`;
+      if ((await evaluate('materialEditor.doc.shader')) !== url) await pick('#params .sec-body select', url);
+      await waitFor('!!materialEditor.preview.material.uniforms?.tint', '節點圖載入');
+      await slide('glow', 0.8);
+      await evaluate("materialEditor.setParam('tint', '#ff0000', true, true)");
+      await sleep(500);
+      const u = await evaluate(
+        '(()=>{const u=materialEditor.preview.material.uniforms;return {glow:u.glow.value,tint:u.tint.value.getHexString()}})()',
+      );
+      if (Math.abs(u.glow - 0.8) > 0.02 || u.tint !== 'ff0000') throw new Error(JSON.stringify(u));
+      await click('#saveBtn');
+      await sleep(1500);
+      const text = await (await fetch(new URL(`/materials/${NAME}.material.json`, URL_), { cache: 'no-store' })).text();
+      const f = JSON.parse(text);
+      if (f.type !== 'shaderGraph' || f.shader !== url || f.params.tint !== '#ff0000' || 'roughness' in f.params)
+        throw new Error(text);
+    } finally {
+      await fetch(graphApi, { method: 'DELETE' });
+    }
+  });
+
   await step('改名、刪除', async () => {
     await click('#renameBtn');
     await answer(`${NAME}-b`);
@@ -440,6 +505,11 @@ async function main() {
     await evaluate(`${frameJs}.materialEditor.setParam('color', ${JSON.stringify(test)}, true)`);
     await sleep(500);
     if ((await evaluate(color)) !== test.slice(1)) throw new Error('畫面沒有即時更新');
+    // 換種類：場景裡的材質物件也換
+    const type = `(()=>{const ed=window.s3dEditor;return ed.viewport.render.getObject(ed.viewport.sync.entityOf(${JSON.stringify(id)})).material.type})()`;
+    await evaluate(`${frameJs}.materialEditor.setType('toon')`);
+    await sleep(500);
+    if ((await evaluate(type)) !== 'MeshToonMaterial') throw new Error(`換成卡通後場景是 ${await evaluate(type)}`);
     await evaluate("document.querySelector('.mat-panel-head .icon-btn').click()");
     await waitFor(`!!${frameJs}.document.querySelector('.dlg-backdrop')`, '關閉前的確認');
     await evaluate(
@@ -448,6 +518,32 @@ async function main() {
     await waitFor("document.querySelector('.mat-panel').hidden", '面板關掉');
     await sleep(800);
     if ((await evaluate(color)) !== before) throw new Error('放棄修改後沒有恢復');
+  });
+
+  await step('材質面板：只改這個物件的參數', async () => {
+    const id = await findMesh('file');
+    if (!id) return console.log('    （場景裡沒有用材質檔的網格，略過）');
+    const desc = `window.s3dEditor.expanded.entities.find((e)=>e.id===${JSON.stringify(id)}).components.MeshRenderer.material`;
+    await evaluate(`window.s3dEditor.select(${JSON.stringify(id)})`);
+    await sleep(500);
+    const before = await evaluate(`JSON.stringify(${desc})`);
+    await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='只改這個物件…').click()");
+    await waitFor(`!!${frameJs}?.materialEditor?.override`, '覆蓋的面板', 80);
+    await evaluate(`${frameJs}.materialEditor.setParam('color', '#12ab34', true, true)`);
+    await sleep(500);
+    const after = await evaluate(desc);
+    if (after.params?.color !== '#12ab34' || Object.keys(after.params).length !== 1)
+      throw new Error(`寫回的是 ${JSON.stringify(after)}`);
+    const color = await evaluate(
+      `(()=>{const ed=window.s3dEditor;return ed.viewport.render.getObject(ed.viewport.sync.entityOf(${JSON.stringify(id)})).material.color.getHexString()})()`,
+    );
+    if (color !== '12ab34') throw new Error(`畫面是 #${color}`);
+    if (!(await evaluate("document.querySelector('.mat-own')?.textContent.includes('改過：color')")))
+      throw new Error('屬性面板沒有列出改過的參數');
+    await shot('只改這個物件');
+    await evaluate(`${frameJs}.document.getElementById('clearOverrides').click()`);
+    await sleep(400);
+    if ((await evaluate(`JSON.stringify(${desc})`)) !== before) throw new Error('沒有恢復成跟著材質檔');
   });
 
   console.log(failed ? '\n✗ 有問題' : '\n✓ 全部通過');
