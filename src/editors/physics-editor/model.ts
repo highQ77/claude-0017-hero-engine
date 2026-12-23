@@ -113,6 +113,31 @@ export function removeMaterial(doc: SettingsDoc, name: string): void {
   doc.renames.push({ kind: 'material', from: name, to: '' });
 }
 
+/** 和存檔的內容不同的物理材質（新增、修改、刪除） */
+export function changedMaterials(saved: PhysicsSettings, file: PhysicsSettings): string[] {
+  const a = saved.materials ?? {};
+  const b = file.materials ?? {};
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(
+    (n) => JSON.stringify(a[n]) !== JSON.stringify(b[n]),
+  );
+}
+
+/**
+ * 磁碟上的設定被別的地方改了：用它的內容，只套上自己還沒存檔的物理材質修改
+ * @param saved 上次讀到（存檔）的內容
+ * @param mine 編輯中的內容
+ * @param disk 磁碟上的新內容
+ */
+export function mergeMaterials(saved: PhysicsSettings, mine: PhysicsSettings, disk: PhysicsSettings): PhysicsSettings {
+  const out = structuredClone(disk);
+  for (const name of changedMaterials(saved, mine)) {
+    const m = mine.materials?.[name];
+    if (m) out.materials = { ...out.materials, [name]: structuredClone(m) };
+    else delete out.materials?.[name];
+  }
+  return out;
+}
+
 /** 內建的物理材質 */
 export const MATERIAL_PRESETS: readonly { id: string; label: string; value: PhysicsMaterial }[] = [
   { id: 'ice', label: '冰', value: { friction: 0.02, restitution: 0.05, frictionCombine: 'min' } },

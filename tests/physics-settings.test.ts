@@ -160,6 +160,28 @@ describe.each([
     expect(s.y(b)).toBeLessThan(-1);
   });
 
+  test('改地板的物理材質：上面睡著的箱子會醒來滑下去', async () => {
+    const file = (friction: number) => make({ materials: { ground: { friction, frictionCombine: 'min' } } });
+    const s = await setup(file(1));
+    const slope = s.spawnAt(0, 0, 0, Collider.with({ halfExtents: { x: 20, y: 0.5, z: 5 }, material: 'ground' }));
+    s.world.require(slope, Transform).rotation.set(0, 0, Math.sin(-Math.PI / 24), Math.cos(Math.PI / 24));
+    const box = s.spawnAt(
+      0,
+      0.95,
+      0,
+      RigidBody.with({}),
+      Collider.with({ halfExtents: { x: 0.4, y: 0.4, z: 0.4 }, friction: 1 }),
+    );
+    const x = () => s.world.require(box, Transform).position.x;
+    await s.run(4);
+    const rest = x();
+    await s.run(0.5);
+    expect(x()).toBeCloseTo(rest, 3);
+    registerPhysicsSettings(file(0));
+    await s.run(1);
+    expect(x()).toBeGreaterThan(rest + 0.5);
+  });
+
   test('物理材質：蓋過自己的彈性、摩擦；合併規則', async () => {
     const s = await setup(
       make({

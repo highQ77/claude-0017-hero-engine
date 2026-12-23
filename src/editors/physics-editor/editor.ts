@@ -5,6 +5,7 @@
  * - 物理材質：摩擦、彈性、合併規則；在測試場和沒有材質的物體比較
  * - 重力與預設：重力、碰撞體沒有指定時用的層與材質
  * - 布娃娃：從模型自動產生，調整每一段的形狀、質量、關節範圍，直接試摔
+ * ?embed=1：嵌在 3D 場景編輯器的浮動面板（iframe）裡，只編輯一份物理材質（shared/physicsEmbed.ts）。
  * 網址參數：?tab=layers|materials|world|ragdoll、?layer=、?material=、?ragdoll=soldier、?model=models/a.glb。
  */
 import {
@@ -23,6 +24,7 @@ import { type RagdollBone, type RagdollFile, parseRagdollFile, stringifyRagdollF
 import { checkRow, selectRow, sliderRow } from '../postfx-editor/controls';
 import { dialogOpen, showAlert, showConfirm, showPrompt } from '../shared/dialog';
 import { h } from '../shared/dom';
+import type { PhysicsEmbedReply, PhysicsEmbedRequest, PhysicsEnvelope } from '../shared/physicsEmbed';
 import { layerColor } from '../shared/physicsLayers';
 import { storage } from '../shared/storage';
 import {
@@ -43,8 +45,10 @@ import {
   MATERIAL_PRESETS,
   type SettingsDoc,
   addLayer,
+  changedMaterials,
   copyToMirror,
   freeName,
+  mergeMaterials,
   mirrorBone,
   moveLayer,
   nameError,
@@ -62,6 +66,8 @@ import { PhysicsStage } from './stage';
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const KEY = 'hero-physics-editor';
 const params = new URLSearchParams(location.search);
+/** 嵌在 3D 場景編輯器的物理材質面板裡 */
+const embedded = params.get('embed') === '1' && window.parent !== window;
 
 const TABS = [
   ['layers', '碰撞層'],
@@ -103,6 +109,11 @@ class Doc<T> {
     return JSON.stringify(this.value) !== this.saved;
   }
 
+  /** 上次存檔（讀到）的內容 */
+  get savedValue(): T {
+    return JSON.parse(this.saved) as T;
+  }
+
   /** 改內容；done 是 false 代表還在拖曳（放開時才記一步） */
   edit(fn: (v: T) => void, done = true): void {
     this.pending ??= JSON.stringify(this.value);
@@ -136,11 +147,13 @@ class Doc<T> {
 
   markSaved(): void {
     this.saved = JSON.stringify(this.value);
-    storage.remove(this.key);
+    if (!embedded) storage.remove(this.key);
   }
 
   /** 自動備份（瀏覽器關掉、當掉時還找得回來） */
   private backup(): void {
+    // 嵌入時不備份：備份只有一份，會蓋掉完整編輯器的
+    if (embedded) return;
     if (this.dirty) storage.set(this.key, JSON.stringify(this.value));
     else storage.remove(this.key);
   }
@@ -195,6 +208,7 @@ function button(text: string, onClick: () => void, className = '', title = ''): 
 }
 
 function renderHeader(): void {
+  refreshEmbedBar();
   $('modeTabs').replaceChildren(
     ...TABS.map(([id, label]) => {
       const b = button(label, () => setTab(id), id === tab ? 'on' : '');
@@ -224,6 +238,7 @@ function renderHeader(): void {
 function edit(fn: (d: SettingsDoc) => void, done = true, rebuild = true): void {
   settings.edit(fn, done);
   stage?.setSettings(settings.value.file);
+  postSettings();
   if (rebuild) render();
   else if (done) {
     renderHeader();
@@ -249,6 +264,7 @@ function history(redo: boolean): void {
   if (!ok) return;
   fixSelection();
   stage?.setSettings(settings.value.file);
+  postSettings();
   if (tab === 'ragdoll') syncRagdollStage();
   render();
 }
@@ -259,18 +275,18 @@ function fixSelection(): void {
   if (!file.layers.includes(selectedLayer)) selectedLayer = 'default';
   if (selectedPair?.some((n) => !file.layers.includes(n))) selectedPair = null;
   const names = Object.keys(file.materials ?? {});
-  if (!names.includes(selectedMaterial)) selectedMaterial = names[0] ?? '';
+  if (!names.includes(selectedMaterial)) selectedMaterial = embedded ? '' : (names[0] ?? '');
   const bones = ragdoll.value?.file.bones ?? [];
   if (!bones.some((b) => b.bone === selectedBone)) selectedBone = bones[0]?.bone ?? '';
 }
 
 function setTab(next: Tab): void {
   tab = next;
-  storage.set(`${KEY}/tab`, tab);
+  if (!embedded) storage.set(`${KEY}/tab`, tab);
   const stageOn = tab === 'materials' || tab === 'ragdoll';
   $('page').hidden = stageOn;
   if (stage) {
-    stage.setPaused(!stageOn);
+    stage.setPaused(!stageOn || (embedded && !embedPreview));
     if (stageOn) stage.setMode(tab === 'ragdoll' ? 'ragdoll' : 'material');
     stage.setSpeed(tab === 'ragdoll' ? fallOptions.speed : 1);
   }
@@ -624,6 +640,7 @@ function renderMaterials(): void {
   renderBenchBar();
   const p = $('params');
   const m = materials[selectedMaterial];
+  if (!m && embedded) return renderPicker(p, materials);
   if (!m) {
     p.append(
       h('div', 'hint', '在左邊新增或選一個物理材質。碰撞體用名稱指定（Collider 的 material），很多物件共用同一份。'),
@@ -633,8 +650,8 @@ function renderMaterials(): void {
   const name = selectedMaterial;
   const set = (fn: (m: PhysicsMaterial) => void, done: boolean) =>
     edit((d) => fn(d.file.materials![name]), done, false);
+  if (!embedded) p.append(h('h3', '', name));
   p.append(
-    h('h3', '', name),
     sliderRow('摩擦力', m.friction ?? 0.5, { min: 0, max: 2, step: 0.01, title: '0 像冰，1 以上很澀' }, (v, done) =>
       set((x) => (x.friction = Math.max(0, v)), done),
     ),
@@ -667,6 +684,8 @@ function renderMaterials(): void {
         (v, done) => set((x) => (x.density = Math.max(0.0001, v)), done),
       ),
     );
+  // 改名、刪除會改到磁碟上的場景檔：嵌在場景編輯器裡時不提供（按 ↗ 用完整的編輯器）
+  if (embedded) return void p.append(...usageBlock('materials', name));
   const row = h('div', 'buttons');
   const ren = button('改名…', () => void askRenameMaterial(name));
   ren.id = 'renameMaterialBtn';
@@ -1369,15 +1388,14 @@ async function removeRagdoll(): Promise<void> {
 // ───────── 存檔 ─────────
 
 let saving = false;
-async function save(): Promise<void> {
-  if (saving) return;
+/** 回傳有沒有存好 */
+async function save(): Promise<boolean> {
+  if (saving) return false;
   saving = true;
   try {
     if (tab === 'ragdoll') {
-      if (!ragdoll.value) return;
-      if (ragdoll.value.name) await writeCurrentRagdoll(ragdoll.value.name);
-      else await saveRagdollAs();
-      return;
+      if (!ragdoll.value) return false;
+      return await (ragdoll.value.name ? writeCurrentRagdoll(ragdoll.value.name) : saveRagdollAs());
     }
     const doc = settings.value;
     const { updated } = await writeSettings(doc.file, doc.renames);
@@ -1389,11 +1407,14 @@ async function save(): Promise<void> {
     }
     settings.markSaved();
     exists = true;
+    postSettings();
     await refreshUsage();
     toast(updated.length ? `已儲存，也更新了 ${updated.join('、')}` : '已儲存物理設定');
     render();
+    return true;
   } catch (error) {
     toast(`儲存失敗：${(error as Error).message}`, true);
+    return false;
   } finally {
     saving = false;
   }
@@ -1448,8 +1469,11 @@ addEventListener('beforeunload', (e) => {
 if (import.meta.hot)
   import.meta.hot.on('hero:file-changed', async (data: { path: string }) => {
     if (saving) return;
-    if (data.path === 'physics/project.physics.json' && !settings.dirty) await loadSettings();
-    else if (data.path.endsWith('.ragdoll.json')) {
+    if (data.path === 'physics/project.physics.json') {
+      if (!settings.dirty) await loadSettings();
+      else if (embedded) await mergeFromDisk();
+      else return toast('物理設定檔在別的地方改過了：在這裡存檔會蓋掉那些修改', true);
+    } else if (data.path.endsWith('.ragdoll.json')) {
       ragdolls = await listRagdolls().catch(() => ragdolls);
       const doc = ragdoll.value;
       if (doc?.name && ragdollUrlOf(doc.name) === data.path && !ragdoll.dirty) {
@@ -1474,9 +1498,11 @@ async function loadSettings(): Promise<void> {
   if (!same) settings.reset({ file: r.file ?? createPhysicsSettings(), renames: [] });
   fixSelection();
   stage?.setSettings(settings.value.file);
+  postSettings();
 }
 
 async function start(): Promise<void> {
+  if (embedded) return startEmbedded();
   try {
     [ragdolls, models] = await Promise.all([listRagdolls(), listModels(), loadSettings(), refreshUsage()]);
   } catch (error) {
@@ -1513,7 +1539,10 @@ async function start(): Promise<void> {
     params.get('tab') ?? (askedMaterial ? 'materials' : asked ? 'ragdoll' : (storage.get(`${KEY}/tab`) ?? 'layers'));
   tab = TABS.find(([id]) => id === wanted)?.[0] ?? 'layers';
   setTab(tab);
+  await openStage();
+}
 
+async function openStage(): Promise<void> {
   try {
     stage = await PhysicsStage.create($('stage'));
   } catch (error) {
@@ -1528,6 +1557,215 @@ async function start(): Promise<void> {
   setTab(tab);
   setInterval(renderReadout, 200);
 }
+
+// ───────── 嵌在 3D 場景編輯器的浮動面板裡 ─────────
+
+/** 從哪個物件打開的（挑選、新增、複製一份給它用） */
+let embedTarget: string | null = null;
+let embedUsers: string[] = [];
+/** 物件指定的名稱（專案裡可能還沒有這份） */
+let embedWanted = '';
+let embedPreview = embedded && storage.get(`${KEY}/embed-preview`) === '1';
+let stageOpening: Promise<void> | null = null;
+let settingsFrame = 0;
+
+function postParent(msg: PhysicsEmbedReply): void {
+  if (embedded)
+    window.parent.postMessage({ heroPhysics: msg } satisfies PhysicsEnvelope<PhysicsEmbedReply>, location.origin);
+}
+
+/** 編輯中的設定送給場景編輯器（每幀最多一次） */
+function postSettings(): void {
+  if (!embedded || settingsFrame) return;
+  settingsFrame = requestAnimationFrame(sendSettings);
+}
+function sendSettings(): void {
+  cancelAnimationFrame(settingsFrame);
+  settingsFrame = 0;
+  const { dirty, value } = settings;
+  postParent({ type: 'settings', file: dirty || exists ? value.file : null, dirty });
+}
+
+function refreshEmbedBar(): void {
+  if (!embedded) return;
+  const { dirty } = settings;
+  const known = selectedMaterial !== '';
+  const names = dirty ? changedMaterials(settings.savedValue.file, settings.value.file) : [];
+  const users = $('embedUsers');
+  users.hidden = !known || !embedUsers.length;
+  users.textContent = `${embedUsers.length} 個物件用到`;
+  users.title = `這個場景裡用到它的物件（改了都會跟著變）：\n${embedUsers.join('\n')}`;
+  $('embedCopyBtn').hidden = !known || embedTarget === null;
+  $<HTMLButtonElement>('embedUndoBtn').disabled = !settings.undoStack.length;
+  $<HTMLButtonElement>('embedRedoBtn').disabled = !settings.redoStack.length;
+  $<HTMLButtonElement>('embedDiscardBtn').disabled = !dirty;
+  $<HTMLButtonElement>('embedSaveBtn').disabled = !dirty;
+  $('embedSaveBtn').title = `儲存物理設定（⌘/Ctrl+S）${names.length ? `\n改過的材質：${names.join('、')}` : ''}`;
+  const full = $<HTMLButtonElement>('embedOpenBtn');
+  full.disabled = dirty;
+  full.title = dirty
+    ? '先儲存或放棄修改，才能用完整的物理編輯器打開'
+    : '在新分頁用完整的物理編輯器打開（改名、刪除在那裡）';
+}
+
+/** 物件還沒有物理材質：挑現有的，或新增一份 */
+function renderPicker(p: HTMLElement, materials: Record<string, PhysicsMaterial>): void {
+  const names = Object.keys(materials);
+  if (embedTarget === null)
+    return void p.append(h('div', 'hint', '在場景裡選一個有碰撞體的物件，按「編輯物理材質…」。'));
+  const key = embedTarget;
+  if (embedWanted) p.append(h('div', 'problem', `⚠ 專案裡沒有物理材質「${embedWanted}」`));
+  const chips = (title: string, items: HTMLElement[]) => {
+    const box = h('div', 'chips');
+    box.append(...items);
+    p.append(h('h3', '', title), box);
+  };
+  if (names.length)
+    chips(
+      '這個物件用現有的',
+      names.map((n) => {
+        const b = button(n, () => postParent({ type: 'assign', target: key, material: n }), 'small');
+        b.dataset.use = n;
+        return b;
+      }),
+    );
+  chips('新增一份給這個物件', [
+    ...MATERIAL_PRESETS.filter((x) => !names.includes(x.id)).map((x) => {
+      const b = button(x.label, () => void createForTarget(x.id, x.value), 'small');
+      b.dataset.preset = x.id;
+      return b;
+    }),
+    button('自訂…', () => void askNewForTarget('新物理材質的名稱', embedWanted || 'material'), 'small'),
+  ]);
+  p.append(h('div', 'hint', '新增後會直接存進專案的物理設定，其他物件、其他場景也能用。'));
+}
+
+async function askNewForTarget(title: string, base: string, value?: PhysicsMaterial): Promise<void> {
+  const used = Object.keys(settings.value.file.materials ?? {});
+  const name = await showPrompt(`${title}（英數字、-、_）`, freeName(base, used), {
+    ok: '新增',
+    validate: (v) => nameError(v, used),
+  });
+  if (name !== null) await createForTarget(name, value ?? { friction: 0.5, restitution: 0 });
+}
+
+/**
+ * 新增物理材質、存檔，物件改用它。複製時原本那份還沒存的修改留在新的這份，原本的回到存檔的樣子
+ */
+async function createForTarget(name: string, value: PhysicsMaterial): Promise<void> {
+  const key = embedTarget;
+  if (key === null || saving) return;
+  const from = selectedMaterial;
+  const original = settings.savedValue.file.materials?.[from];
+  edit((d) => {
+    d.file.materials = { ...d.file.materials, [name]: structuredClone(value) };
+    if (original) d.file.materials[from] = original;
+  });
+  if (!(await save())) return history(false);
+  // 物件已經用它了：不能再復原到沒有這份材質的時候
+  settings.undoStack.length = settings.redoStack.length = 0;
+  renderHeader();
+  postParent({ type: 'assign', target: key, material: name });
+}
+
+/** 磁碟上的設定被別的地方改了，這裡還有沒存的修改：合在一起 */
+async function mergeFromDisk(): Promise<void> {
+  const { file } = await readSettings().catch(() => ({ file: null }));
+  const saved = settings.savedValue.file;
+  if (!file || JSON.stringify(file) === JSON.stringify(saved)) return;
+  const merged = mergeMaterials(saved, settings.value.file, file);
+  settings.reset({ file, renames: [] });
+  settings.edit((d) => {
+    d.file = merged;
+  });
+  fixSelection();
+  stage?.setSettings(merged);
+  postSettings();
+}
+
+function discardSettings(): void {
+  settings.reset(settings.savedValue);
+  fixSelection();
+  stage?.setSettings(settings.value.file);
+  // 馬上送：關閉後面板會藏起來，不會再有下一幀
+  sendSettings();
+  render();
+}
+
+async function setEmbedPreview(on: boolean): Promise<void> {
+  embedPreview = on;
+  storage.set(`${KEY}/embed-preview`, on ? '1' : '0');
+  $<HTMLInputElement>('embedPreviewCheck').checked = on;
+  document.body.classList.toggle('embed-preview', on);
+  if (on && !stage) await (stageOpening ??= openStage().finally(() => (stageOpening = null)));
+  stage?.setPaused(!embedPreview);
+}
+
+async function onEmbedRequest(req: PhysicsEmbedRequest): Promise<void> {
+  if (req.type === 'users') {
+    embedUsers = req.users;
+    refreshEmbedBar();
+  } else if (req.type === 'open') {
+    embedTarget = req.target;
+    embedUsers = req.users;
+    embedWanted = req.material;
+    selectedMaterial = settings.value.file.materials?.[req.material] ? req.material : '';
+    stage?.setPaused(!embedPreview);
+    stage?.setBench({ material: selectedMaterial });
+    render();
+    await refreshUsage();
+    // 拖滑桿時不重畫參數（會換掉正在拖的滑桿）
+    if (!settings.dirty) render();
+  } else if (req.type === 'close') {
+    if (dialogOpen()) return;
+    if (settings.dirty) {
+      const names = changedMaterials(settings.savedValue.file, settings.value.file).join('、');
+      const ok = await showConfirm(`物理材質${names ? `「${names}」` : ''}有還沒存檔的修改，關掉會放棄。`, {
+        ok: '放棄修改',
+        cancel: '繼續編輯',
+        danger: true,
+      });
+      if (!ok) return;
+      discardSettings();
+    }
+    stage?.setPaused(true);
+    postParent({ type: 'closed' });
+  }
+}
+
+async function startEmbedded(): Promise<void> {
+  document.body.classList.add('embed');
+  $('embedUndoBtn').addEventListener('click', () => history(false));
+  $('embedRedoBtn').addEventListener('click', () => history(true));
+  $('embedSaveBtn').addEventListener('click', () => void save());
+  $('embedDiscardBtn').addEventListener('click', discardSettings);
+  $('embedCopyBtn').addEventListener('click', () => {
+    const m = settings.value.file.materials?.[selectedMaterial];
+    if (m) void askNewForTarget('複製一份給這個物件：新物理材質的名稱', `${selectedMaterial}-copy`, structuredClone(m));
+  });
+  $('embedOpenBtn').addEventListener('click', () => {
+    const q = new URLSearchParams({ tab: 'materials', material: selectedMaterial });
+    window.open(`/physics-editor.html?${q}`, 'hero-physics-editor');
+  });
+  $('embedPreviewCheck').addEventListener('change', () =>
+    setEmbedPreview($<HTMLInputElement>('embedPreviewCheck').checked),
+  );
+  addEventListener('message', (e: MessageEvent) => {
+    if (e.origin !== location.origin || e.source !== window.parent) return;
+    const req = (e.data as Partial<PhysicsEnvelope<PhysicsEmbedRequest>> | null)?.heroPhysics;
+    if (req && typeof req === 'object' && typeof req.type === 'string') void onEmbedRequest(req);
+  });
+  tab = 'materials';
+  try {
+    await Promise.all([loadSettings(), refreshUsage()]);
+  } catch (error) {
+    toast(`讀取專案失敗：${(error as Error).message}`, true);
+  }
+  render();
+  postParent({ type: 'ready' });
+  await setEmbedPreview(embedPreview);
+}
+
 const started = start();
 
 // 開發時看得到的全域變數（除錯、UI 檢查用）

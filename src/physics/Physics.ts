@@ -829,7 +829,7 @@ export class Physics {
       const props = this.propsOf(data);
       if (!sameProps(props, c.props)) {
         c.props = props;
-        applyProps(c.collider, props);
+        applyProps(this.world, c.collider, props);
         this.op({ op: 'props', e, props });
       }
       // 沒有剛體的碰撞體：Transform 變了就跟著搬

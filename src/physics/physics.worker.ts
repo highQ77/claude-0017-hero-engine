@@ -93,7 +93,7 @@ function apply(op: PhysicsOp): void {
     }
     case 'props': {
       const c = colliders.get(op.e);
-      if (c) applyProps(c, op.props);
+      if (c) applyProps(w, c, op.props);
       return;
     }
     case 'colliderPose': {

@@ -7,7 +7,6 @@
  * iframe 只建立一次，之後換材質只送訊息，不重新載入。
  */
 import { registerMaterialFile, reloadMaterialFile } from '../../render/materialFile';
-import { h } from '../shared/dom';
 import {
   type EmbedEnvelope,
   type EmbedReply,
@@ -15,6 +14,7 @@ import {
   MATERIAL_LIVE_CHANNEL,
   type MaterialLiveMessage,
 } from '../shared/materialLive';
+import { FloatingPanel } from './floatingPanel';
 
 /** 哪個物件的哪個材質：網格的材質，或模型裡某個 glTF 材質（name；'*' 是其他全部） */
 export type MaterialTarget =
@@ -38,12 +38,8 @@ export interface MaterialPanelHooks {
 
 const keyOf = (t: MaterialTarget) =>
   t.component === 'MeshRenderer' ? `MeshRenderer|${t.id}` : `Model|${t.id}|${t.name}`;
-const STORE = 'hero-s3d/material-panel';
 
-export class MaterialPanel {
-  private readonly el: HTMLElement;
-  private readonly titleEl: HTMLElement;
-  private iframe: HTMLIFrameElement | null = null;
+export class MaterialPanel extends FloatingPanel {
   private ready = false;
   private readonly queue: EmbedRequest[] = [];
   /** 編輯中的材質檔網址（直接編輯物件自己的材質時 null） */
@@ -63,23 +59,15 @@ export class MaterialPanel {
    * @param hooks 讀寫物件的材質
    */
   constructor(
-    private readonly host: HTMLElement,
+    host: HTMLElement,
     private readonly hooks: MaterialPanelHooks,
   ) {
-    this.el = h('div', 'mat-panel');
-    this.el.hidden = true;
-    const head = h('div', 'mat-panel-head');
-    this.titleEl = h('span', 'mat-panel-title', '材質');
-    const close = h('button', 'icon-btn', '✕');
-    close.title = '關閉（有沒存的修改時會先問）';
-    close.addEventListener('click', () => void this.close());
-    head.append(this.titleEl, close);
-    this.el.append(head);
-    host.append(this.el);
-    this.restoreRect();
-    this.enableDrag(head);
-    new ResizeObserver(() => this.saveRect()).observe(this.el);
-
+    super(host, {
+      store: 'hero-s3d/material-panel',
+      title: '材質',
+      src: '/material-editor.html?embed=1',
+      frameTitle: '材質編輯器',
+    });
     addEventListener('message', (e: MessageEvent) => {
       if (e.origin !== location.origin || !this.iframe || e.source !== this.iframe.contentWindow) return;
       const msg = (e.data as Partial<EmbedEnvelope<EmbedReply>> | null)?.heroMaterial;
@@ -93,11 +81,6 @@ export class MaterialPanel {
       if (m?.type === 'preview') registerMaterialFile(m.url, m.file);
       else if (m?.type === 'revert') void reloadMaterialFile(m.url);
     });
-  }
-
-  /** 面板開著 */
-  get isOpen(): boolean {
-    return !this.el.hidden;
   }
 
   /**
@@ -188,17 +171,6 @@ export class MaterialPanel {
     this.inline = false;
   }
 
-  private show(title: string): void {
-    this.titleEl.textContent = title;
-    this.el.hidden = false;
-    if (!this.iframe) {
-      this.iframe = h('iframe', 'mat-panel-frame') as HTMLIFrameElement;
-      this.iframe.src = '/material-editor.html?embed=1';
-      this.iframe.title = '材質編輯器';
-      this.el.append(this.iframe);
-    }
-  }
-
   private send(req: EmbedRequest): void {
     if (!this.ready || !this.iframe?.contentWindow) {
       // 還沒載入完成：同一種要求只留最後一個
@@ -240,60 +212,5 @@ export class MaterialPanel {
       if (fn) fn();
       else this.hide();
     }
-  }
-
-  // ───────── 位置與大小（記在瀏覽器裡） ─────────
-
-  private restoreRect(): void {
-    const r = JSON.parse(localStorage.getItem(STORE) ?? 'null') as {
-      left: number;
-      top: number;
-      width: number;
-      height: number;
-    } | null;
-    if (!r) return;
-    Object.assign(this.el.style, {
-      left: `${r.left}px`,
-      top: `${r.top}px`,
-      right: 'auto',
-      width: `${r.width}px`,
-      height: `${r.height}px`,
-    });
-  }
-
-  private saveRect(): void {
-    if (this.el.hidden) return;
-    const host = this.host.getBoundingClientRect();
-    const r = this.el.getBoundingClientRect();
-    localStorage.setItem(
-      STORE,
-      JSON.stringify({ left: r.left - host.left, top: r.top - host.top, width: r.width, height: r.height }),
-    );
-  }
-
-  private enableDrag(handle: HTMLElement): void {
-    handle.addEventListener('pointerdown', (e) => {
-      if ((e.target as HTMLElement).closest('button')) return;
-      e.preventDefault();
-      const host = this.host.getBoundingClientRect();
-      const start = this.el.getBoundingClientRect();
-      const dx = e.clientX - start.left;
-      const dy = e.clientY - start.top;
-      // 拖曳時 iframe 不要吃掉滑鼠事件
-      this.el.classList.add('dragging');
-      const move = (ev: PointerEvent) => {
-        const left = Math.min(Math.max(ev.clientX - dx - host.left, 0), host.width - 80);
-        const top = Math.min(Math.max(ev.clientY - dy - host.top, 0), host.height - 40);
-        Object.assign(this.el.style, { left: `${left}px`, top: `${top}px`, right: 'auto' });
-      };
-      const up = () => {
-        removeEventListener('pointermove', move);
-        removeEventListener('pointerup', up);
-        this.el.classList.remove('dragging');
-        this.saveRect();
-      };
-      addEventListener('pointermove', move);
-      addEventListener('pointerup', up);
-    });
   }
 }

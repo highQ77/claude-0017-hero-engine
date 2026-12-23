@@ -2,13 +2,14 @@
 /**
  * 物理編輯器的 UI 檢查：用無畫面的 Chrome 打開物理編輯器，新增、改名、刪除碰撞層，點與拖曳矩陣、套範本，
  * 新增物理材質並看測試場的結果，改重力與預設，用專案裡有骨架的模型自動產生布娃娃、調整、試摔、站回去，
- * 復原全部；布娃娃存成暫時的檔案再刪掉。物理設定只在專案已經有設定檔時測試存檔，最後放回原本的內容。
+ * 復原全部；在 3D 場景編輯器（暫時的場景）用物理材質面板邊試玩邊調、存檔、複製、新增；布娃娃存成暫時的檔案再刪掉。物理設定只在專案已經有設定檔時測試存檔，最後放回原本的內容。
  * 收集錯誤、量畫面速度。開發伺服器要先開著（node hero dev）；專案要有人形的模型（例如 official-demo-011-animodel）。
  *
  *   node tools/check-physics-editor.mjs                       檢查 http://localhost:5173/physics-editor.html
  *   --url=…                                                    換網址
  *   --shots=資料夾                                              每一步存一張截圖
  *   --slow=50                                                   每幀超過幾毫秒算太慢（看第 95 百分位，預設 50）
+ *   --panel-only                                               只檢查 3D 場景編輯器的物理材質面板
  *   --no-gpu                                                    用軟體繪製（沒有 WebGPU）
  *
  * 結束代碼：0 全部通過；1 有錯誤或太慢。
@@ -25,6 +26,7 @@ const arg = (name, def) => {
 const URL_ = arg('url', 'http://localhost:5173/physics-editor.html');
 const SHOTS = arg('shots', '');
 const SLOW = Number(arg('slow', '50'));
+const PANEL_ONLY = process.argv.includes('--panel-only');
 const GPU = !process.argv.includes('--no-gpu');
 const CHROME = [
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -136,6 +138,7 @@ async function main() {
   };
   /** 一個步驟：做完看有沒有新的錯誤、畫面速度 */
   const step = async (name, fn, { timing = false } = {}) => {
+    if (PANEL_ONLY && !name.startsWith('物理材質面板')) return;
     const before = errors.length;
     await evaluate('window.__ft=[]');
     try {
@@ -358,6 +361,150 @@ async function main() {
       if ((await api('/__physics/ragdolls')).some((f) => f.name.startsWith(NAME))) throw new Error('沒有刪掉');
     });
   }
+  // ───────── 3D 場景編輯器的物理材質面板（用暫時的場景） ─────────
+  const sceneUrl = new URL(`/__scenes/files/${NAME}.json`, URL_);
+  const entity = (id, y, material, extra = {}) => ({
+    id,
+    components: {
+      Transform: { position: [0, y, 0], ...(id === 'floor' ? { rotation: [0, 0, -15] } : {}) },
+      Collider: { shape: 'box', halfExtents: id === 'floor' ? [20, 0.5, 5] : [0.5, 0.5, 0.5], material },
+      ...extra,
+    },
+  });
+  if (original) {
+    // 前面的步驟可能改過設定：先放回原本的，再加上測試用的材質
+    const put = (file) =>
+      fetch(new URL('/__physics/settings', URL_), { method: 'PUT', body: JSON.stringify({ file }) });
+    await put({
+      ...original,
+      materials: { ...original.materials, zz_a: { friction: 1.5, frictionCombine: 'min' } },
+    });
+    const made = await fetch(sceneUrl, {
+      method: 'PUT',
+      body: JSON.stringify({
+        format: 'hero-scene',
+        version: 1,
+        entities: [entity('floor', 0, 'zz_a'), entity('box', 1.2, '', { RigidBody: { type: 'dynamic' } })],
+      }),
+    });
+    if (!made.ok) throw new Error(`暫時的場景沒有建立：${await made.text()}`);
+    const frame = "document.querySelector('.phys-panel .mat-panel-frame')?.contentWindow";
+    const inFrame = (selector) =>
+      evaluate(
+        `(()=>{const e=${frame}.document.querySelector(${JSON.stringify(selector)});if(!e)throw new Error('面板裡找不到 ${selector}');e.click();return true})()`,
+      );
+    const drag = (value, done) =>
+      evaluate(
+        `(()=>{const w=${frame};const r=[...w.document.querySelectorAll('#params .row')].find(x=>x.querySelector('label')?.textContent==='摩擦力').querySelector('input[type=range]');r.value='${value}';r.dispatchEvent(new w.Event('input'));if(${done})r.dispatchEvent(new w.Event('change'));return true})()`,
+      );
+    const material = (id) => evaluate(`s3dEditor.doc.get('${id}').components.Collider.material ?? ''`);
+    const openPanel = async (id, text) => {
+      await evaluate(`s3dEditor.select('${id}')`);
+      await sleep(400);
+      await evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent==='${text}').click()`);
+    };
+    const friction = async () => (await api('/__physics/settings')).file.materials.zz_a?.friction;
+    const inDialog = async (text) => {
+      await waitFor(`!!${frame}.document.querySelector('.dlg-backdrop .dlg-actions')`, '面板裡的對話框');
+      await evaluate(
+        `(()=>{const w=${frame};const i=w.document.querySelector('.dlg-backdrop .dlg-input');if(i){i.value=${JSON.stringify(text ?? '')};i.dispatchEvent(new w.Event('input'))}w.document.querySelector('.dlg-backdrop .dlg-actions button.primary, .dlg-backdrop .dlg-actions button.danger-fill').click();return true})()`,
+      );
+      await sleep(500);
+    };
+    await step('物理材質面板：打開', async () => {
+      await send('Page.navigate', { url: new URL('/s3d-editor.html', URL_).href }, s);
+      await waitFor('!!window.s3dEditor?.current', '場景編輯器', 80);
+      await evaluate(
+        `(()=>{const e=document.querySelector('#fileSelect');e.value='scene:${NAME}.json';e.dispatchEvent(new Event('change'));return true})()`,
+      );
+      await waitFor(`s3dEditor.current.name==='${NAME}.json' && !!s3dEditor.doc.get('box')`, '暫時的場景');
+      // 載入完會清掉選取：等它做完
+      await sleep(1000);
+      await openPanel('floor', '編輯物理材質…');
+      await waitFor(`!!${frame}?.document.querySelector('#params input[type=range]')`, '面板的參數', 80);
+      await must(`${frame}.document.querySelector('#embedUsers').textContent==='1 個物件用到'`, '用到的物件數不對');
+      await must(`!${frame}.physicsEditor.stage`, '測試場沒打開時不應該建立 3D 畫面');
+    });
+    await step(
+      '物理材質面板：試玩中拖滑桿，靜止的箱子馬上滑下去；放棄後恢復',
+      async () => {
+        await evaluate("(document.querySelector('#playBtn').click(),true)");
+        const x =
+          "s3dEditor.viewport.engine.getPlugin('physics').physics.bodyOf(s3dEditor.viewport.sync.entityOf('box')).translation().x";
+        await sleep(4000);
+        const rest = await evaluate(x);
+        await sleep(500);
+        if (Math.abs((await evaluate(x)) - rest) > 0.01) throw new Error('箱子沒有停在斜坡上');
+        await drag(0, false);
+        await sleep(1500);
+        const slid = await evaluate(x);
+        if (slid - rest < 0.5) throw new Error(`箱子沒有滑下去：${rest} → ${slid}`);
+        await drag(0, true);
+        if ((await friction()) !== 1.5) throw new Error('還沒存檔就寫進檔案了');
+        await inFrame('#embedDiscardBtn');
+        await sleep(200);
+        await must(
+          "document.querySelector('.phys-panel .mat-panel-title').textContent==='物理材質 zz_a'",
+          '還顯示沒存檔',
+        );
+        await evaluate("(document.querySelector('#playBtn').click(),true)");
+      },
+      { timing: true },
+    );
+    await step('物理材質面板：存檔、別的地方同時改設定不會蓋掉', async () => {
+      await drag(0.8, true);
+      const now = (await api('/__physics/settings')).file;
+      await put({ ...now, gravity: [0, -5, 0] });
+      await waitFor(`${frame}.physicsEditor.settings.value.file.gravity[1]===-5`, '合併磁碟上的修改');
+      await inFrame('#embedSaveBtn');
+      await waitFor(`!${frame}.physicsEditor.settings.dirty`, '存檔');
+      const { file } = await api('/__physics/settings');
+      if (file.materials.zz_a.friction !== 0.8 || file.gravity[1] !== -5) throw new Error(JSON.stringify(file));
+    });
+    await step('物理材質面板：複製一份、給沒有材質的物件挑一份與新增', async () => {
+      await drag(0.3, true);
+      await inFrame('#embedCopyBtn');
+      await inDialog('zz_copy');
+      await waitFor("s3dEditor.doc.get('floor').components.Collider.material==='zz_copy'", '改用複製的那份');
+      const { materials } = (await api('/__physics/settings')).file;
+      if (materials.zz_copy.friction !== 0.3 || materials.zz_a.friction !== 0.8)
+        throw new Error('複製後原本的不應該變');
+      await openPanel('box', '選物理材質…');
+      await waitFor(`!!${frame}.document.querySelector('[data-use=zz_a]')`, '挑選畫面');
+      await shot('物理材質面板_挑選');
+      await inFrame('[data-use=zz_a]');
+      await waitFor(`${frame}.document.querySelector('#embedUsers').textContent==='1 個物件用到'`, '換成挑的那份');
+      if ((await material('box')) !== 'zz_a') throw new Error('沒有寫進場景');
+      await evaluate('s3dEditor.doc.undo()');
+      await waitFor(`!!${frame}.document.querySelector('[data-use=zz_a]')`, '場景復原後面板跟著變');
+      await evaluate(
+        `[...${frame}.document.querySelectorAll('#params .chips button')].find(b=>b.textContent==='自訂…').click()`,
+      );
+      await inDialog('zz_new');
+      await waitFor("s3dEditor.doc.get('box').components.Collider.material==='zz_new'", '用新增的');
+    });
+    await step(
+      '物理材質面板：測試場、關閉前確認',
+      async () => {
+        await inFrame('#embedPreviewCheck');
+        await waitFor(`!!${frame}.physicsEditor.stage`, '測試場', 80);
+        await sleep(1500);
+        await drag(0.1, true);
+        await sleep(300);
+        await shot('物理材質面板_測試場');
+        await click('.phys-panel .mat-panel-head .icon-btn');
+        await inDialog();
+        await waitFor("document.querySelector('.phys-panel').hidden", '關閉');
+        if ((await api('/__physics/settings')).file.materials.zz_new.friction !== 0.5)
+          throw new Error('放棄的修改寫進檔案了');
+        await openPanel('box', '編輯物理材質…');
+        await must("!document.querySelector('.phys-panel').hidden", '沒有再打開');
+      },
+      { timing: true },
+    );
+    await fetch(sceneUrl, { method: 'DELETE' });
+  }
+
   if (original) {
     const res = await fetch(new URL('/__physics/settings', URL_), {
       method: 'PUT',

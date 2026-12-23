@@ -108,20 +108,23 @@ export function describeProps(desc: RAPIER.ColliderDesc, p: ColliderProps): RAPI
     .setRestitutionCombineRule(p.restitutionRule);
 }
 
-/** 套用到已經建立的碰撞體（不重建）；會碰到的東西變了時叫醒剛體（站著的地板變成不碰撞時才會掉下去） */
-export function applyProps(c: RAPIER.Collider, p: ColliderProps): void {
-  const regroup = c.collisionGroups() !== p.groups || c.solverGroups() !== p.solverGroups;
+/**
+ * 套用到已經建立的碰撞體（不重建）；同時叫醒它自己與碰到它的剛體：
+ * 靜止的箱子下面的地板變滑、變成不碰撞時，箱子才會滑走、掉下去
+ */
+export function applyProps(world: RAPIER.World, c: RAPIER.Collider, p: ColliderProps): void {
+  // 先收集再叫醒：contactPairsWith 執行中不能改世界
+  const wake = [c.parent()];
+  world.contactPairsWith(c, (other) => wake.push(other.parent()));
   c.setFriction(p.friction);
   c.setRestitution(p.restitution);
   if (c.density() !== p.density) c.setDensity(p.density);
   c.setSensor(p.sensor);
   c.setFrictionCombineRule(p.frictionRule);
   c.setRestitutionCombineRule(p.restitutionRule);
-  if (!regroup) return;
   c.setCollisionGroups(p.groups);
   c.setSolverGroups(p.solverGroups);
-  const body = c.parent();
-  if (body?.isSleeping()) body.wakeUp();
+  for (const body of wake) if (body?.isSleeping()) body.wakeUp();
 }
 
 type V3 = [number, number, number];

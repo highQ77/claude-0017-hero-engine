@@ -16,7 +16,12 @@
  *        Cmd/Ctrl+D 複製　Cmd/Ctrl+Z 復原　Shift+Cmd/Ctrl+Z 或 Ctrl+Y 重做　Cmd/Ctrl+S 儲存　Esc 取消選取
  *        Cmd/Ctrl+P 試玩／停止（試玩中 Esc 也可以停止）
  */
-import type { PhysicsSettings } from '../../physics/physicsSettings';
+import {
+  PHYSICS_SETTINGS_URL,
+  type PhysicsSettings,
+  onPhysicsSettingsChanged,
+  registerPhysicsSettings,
+} from '../../physics/physicsSettings';
 import { Model } from '../../assets';
 import { AnimationStateMachine } from '../../animation';
 import { Terrain } from '../../terrain';
@@ -37,6 +42,7 @@ import { type BTFile, type NavGridFile, btNodeDef, parseBTFile, registerBTNode }
 import { fitCollider } from './colliders';
 import { ASSET_MIME, AssetPanel, type AssetRef } from './assets';
 import { MaterialPanel, type MaterialTarget } from './materialPanel';
+import { PhysicsPanel } from './physicsPanel';
 import { materialFileFromDesc } from '../../render/materialFile';
 import { fileNameOf as materialFileNameOf, writeMaterialFile as writeMaterialFileApi } from '../material-editor/files';
 import { AssetPreview } from './assetPreview';
@@ -461,6 +467,7 @@ const inspector = new Inspector($('props'), doc, {
     };
   },
   openPhysics: openPhysicsEditor,
+  editPhysicsMaterial: (id) => physicsPanel.open(id),
   physicsMaterial: (name) => physicsSettings?.materials?.[name] ?? null,
   hasPhysicsLayer: (name) => (physicsSettings ? physicsSettings.layers.includes(name) : null),
   pickEntity: (onPick) => viewport.pickEntity(onPick),
@@ -470,27 +477,42 @@ const inspector = new Inspector($('props'), doc, {
 
 /** 專案的物理設定（碰撞層、物理材質）與布娃娃設定檔：屬性面板的選單、線框的顏色 */
 let physicsSettings: PhysicsSettings | null = null;
+/** 物理材質面板裡還沒存檔的內容：先用它，不看磁碟上的 */
+let physicsDraft: PhysicsSettings | null = null;
 let ragdollFiles: string[] = [];
 async function refreshPhysics(): Promise<void> {
   const [settings, ragdolls] = await Promise.all([
     request<{ file: PhysicsSettings | null }>('/__physics/settings').catch(() => ({ file: null })),
     request<{ name: string }[]>('/__physics/ragdolls').catch(() => []),
   ]);
-  physicsSettings = settings.file;
+  physicsSettings = physicsDraft ?? settings.file;
   ragdollFiles = ragdolls.map((r) => `physics/ragdolls/${r.name}`);
   viewport.setPhysicsLayers(physicsSettings);
   inspector.rebuild();
 }
 void refreshPhysics();
 
+/** 物理材質面板的修改：畫面與試玩中的物理馬上套用（屬性面板等拖曳停一下再重畫） */
+let physicsTimer = 0;
+function setPhysicsDraft(file: PhysicsSettings | null, dirty: boolean): void {
+  physicsDraft = dirty ? file : null;
+  physicsSettings = file;
+  registerPhysicsSettings(file);
+  viewport.setPhysicsLayers(file);
+  clearTimeout(physicsTimer);
+  physicsTimer = window.setTimeout(() => inspector.rebuild(), 120);
+}
+// 別的地方存檔時，引擎會重新讀磁碟上的設定：還有沒存檔的內容時換回來
+onPhysicsSettingsChanged((url, file) => {
+  if (physicsDraft && url === PHYSICS_SETTINGS_URL && file !== physicsDraft) registerPhysicsSettings(physicsDraft);
+});
+
 /** 在另一個分頁打開物理編輯器 */
-function openPhysicsEditor(o: { layer?: string; material?: string; ragdoll?: string; model?: string }): void {
+function openPhysicsEditor(o: { layer?: string; ragdoll?: string; model?: string }): void {
   const q = new URLSearchParams();
-  if (o.material !== undefined) q.set('tab', 'materials');
-  else if (o.layer !== undefined) q.set('tab', 'layers');
+  if (o.layer !== undefined) q.set('tab', 'layers');
   else q.set('tab', 'ragdoll');
   if (o.layer) q.set('layer', o.layer);
-  if (o.material) q.set('material', o.material);
   if (o.ragdoll) q.set('ragdoll', o.ragdoll);
   else if (o.model) q.set('model', o.model);
   window.open(`/physics-editor.html?${q}`, 'hero-physics-editor');
@@ -658,6 +680,7 @@ function refreshView(): void {
 doc.onChange((kind) => {
   refreshView();
   materialPanel.refresh();
+  physicsPanel.refresh();
   if (lightBtn.classList.contains('on')) lightingPanel.render();
   if (kind === 'load') select(null);
   else if (selection.some((id) => !entityView(id))) select(selection);
@@ -1052,6 +1075,26 @@ const materialPanel = new MaterialPanel(viewportEl, {
     const name = e?.name ?? t.id;
     return t.component === 'Model' ? `${name}「${t.name === '*' ? '其他全部' : t.name}」` : name;
   },
+});
+
+// ───────── 物理材質面板（畫面上浮動的物理編輯器） ─────────
+
+const physicsPanel = new PhysicsPanel(viewportEl, {
+  read(id) {
+    const c = entityView(id)?.components?.Collider as { material?: string } | undefined;
+    return c && (c.material ?? '');
+  },
+  assign(id, material) {
+    const c = entityView(id)?.components?.Collider as object | undefined;
+    if (c) doc.commit('換物理材質', (d) => writeComponent(d, id, 'Collider', { ...c, material }));
+  },
+  settings: setPhysicsDraft,
+  usersOf: (material) =>
+    material
+      ? expanded.entities
+          .filter((e) => (e.components?.Collider as { material?: string } | undefined)?.material === material)
+          .map((e) => e.name ?? e.id)
+      : [],
 });
 
 /**

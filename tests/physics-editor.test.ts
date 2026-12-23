@@ -6,8 +6,10 @@ import {
   MATERIAL_PRESETS,
   type SettingsDoc,
   addLayer,
+  changedMaterials,
   copyToMirror,
   freeName,
+  mergeMaterials,
   mirrorBone,
   moveLayer,
   nameError,
@@ -196,4 +198,27 @@ test('關節線：點都是有限的、成對的；鉸鏈的軸跟著實體旋�
   const ends = hinge.slice(6, 8);
   expect(ends[0].y).toBeCloseTo(ends[1].y);
   expect(Math.abs(ends[0].x - ends[1].x)).toBeCloseTo(1.2);
+});
+
+describe('物理材質面板', () => {
+  test('改過的材質；磁碟上被別的地方改了：只套上自己的材質修改', () => {
+    const saved = {
+      ...createPhysicsSettings(),
+      materials: { ice: { friction: 0.02 }, wood: { friction: 0.5 }, mud: { friction: 1 } },
+    };
+    const mine = structuredClone(saved) as ReturnType<typeof createPhysicsSettings>;
+    mine.materials = { ice: { friction: 0.1 }, wood: { friction: 0.5 }, gum: { friction: 2 } };
+    expect(changedMaterials(saved, saved)).toEqual([]);
+    expect(changedMaterials(saved, mine)).toEqual(['ice', 'mud', 'gum']);
+
+    const disk = { ...structuredClone(saved), layers: ['default', 'car'], pairs: {} };
+    disk.materials.wood.friction = 0.9;
+    const merged = mergeMaterials(saved, mine, disk);
+    expect(merged.layers).toEqual(['default', 'car']);
+    expect(merged.materials).toEqual({ ice: { friction: 0.1 }, wood: { friction: 0.9 }, gum: { friction: 2 } });
+    // 原本的不動
+    expect(disk.materials.ice.friction).toBe(0.02);
+    // 磁碟上沒有任何材質
+    expect(mergeMaterials(saved, mine, createPhysicsSettings()).materials?.gum).toEqual({ friction: 2 });
+  });
 });

@@ -100,8 +100,10 @@ export interface InspectorHooks {
   openTerrain(src: string): void;
   /** 地形的載入狀態（畫面上的物件；沒有時是 null） */
   terrainState(id: string): { status: string; error: string | null } | null;
-  /** 用物理編輯器打開（層、物理材質、布娃娃） */
-  openPhysics(target: { layer?: string; material?: string; ragdoll?: string; model?: string }): void;
+  /** 用物理編輯器打開（層、布娃娃） */
+  openPhysics(target: { layer?: string; ragdoll?: string; model?: string }): void;
+  /** 在浮動面板編輯物件的碰撞體用的物理材質（沒有指定時：挑一份或新增） */
+  editPhysicsMaterial(id: string): void;
   /** 物理材質的內容（碰撞體選了材質時顯示數值；沒有時 null） */
   physicsMaterial(name: string): PhysicsMaterial | null;
   /** 物理設定有沒有這個碰撞層（沒有設定檔時 null） */
@@ -397,7 +399,7 @@ export class Inspector {
       if (name === 'Brain') section = this.brainSection(id, body, data, change, section);
       if (name === 'AnimationStateMachine') section = this.animSection(id, body, data, section);
       if (name === 'Terrain') section = this.terrainSection(id, body, data, section);
-      if (name === 'Collider') section = this.colliderSection(body, data, section);
+      if (name === 'Collider') section = this.colliderSection(id, body, data, section);
       if (name === 'Joint') section = this.jointSection(id, body, data, change, section);
       if (name === 'Ragdoll') section = this.ragdollSection(id, body, data, section);
       if (name === 'Model') section = this.modelSection(id, body, data, change, section);
@@ -600,8 +602,8 @@ export class Inspector {
     };
   }
 
-  /** 碰撞體：在物理編輯器打開層與材質；選了材質時顯示它的數值；程式設定的 groups */
-  private colliderSection(body: HTMLElement, data: unknown, fields: Section): Section {
+  /** 碰撞體：在物理編輯器打開層、在浮動面板編輯物理材質；選了材質時顯示它的數值；程式設定的 groups */
+  private colliderSection(id: string, body: HTMLElement, data: unknown, fields: Section): Section {
     const tools = h('div', 'insp-actions');
     const note = h('div', 'comp-note');
     body.append(tools, note);
@@ -609,15 +611,16 @@ export class Inspector {
     const layerBtn = h('button', 'small-btn', '碰撞層 ↗');
     layerBtn.title = '在物理編輯器看哪些層會互相碰撞';
     layerBtn.addEventListener('click', () => this.hooks.openPhysics({ layer: String(given.layer ?? '') }));
-    const materialBtn = h('button', 'small-btn', '物理材質 ↗');
-    materialBtn.title = '在物理編輯器編輯物理材質';
-    materialBtn.addEventListener('click', () => this.hooks.openPhysics({ material: String(given.material ?? '') }));
+    const materialBtn = h('button', 'small-btn');
+    materialBtn.title = '在畫面上的浮動面板編輯，試玩中的物件馬上跟著變';
+    materialBtn.addEventListener('click', () => this.hooks.editPhysicsMaterial(id));
     tools.append(layerBtn, materialBtn);
     const update = (d: unknown) => {
       given = (d ?? {}) as Json;
       const lines: string[] = [];
       const layer = String(given.layer ?? '');
       const material = String(given.material ?? '');
+      materialBtn.textContent = material ? '編輯物理材質…' : '選物理材質…';
       const known = this.hooks.hasPhysicsLayer(layer);
       if (layer && known === null) lines.push('⚠ 專案還沒有物理設定檔，碰撞層沒有作用');
       else if (layer && !known) lines.push(`⚠ 物理設定裡沒有碰撞層「${layer}」，會用預設的`);
