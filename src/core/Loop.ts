@@ -11,7 +11,29 @@ export type Phase = (typeof PHASES)[number];
 /** 每個階段呼叫的函式 */
 export type PhaseCallback = (time: Time) => void;
 
+/** 量測每個回呼花的時間（效能分析器用；平常是 null，不花時間） */
+export interface LoopProbe {
+  /** 一幀開始 */
+  begin(): void;
+  /** 執行一次固定步長 */
+  fixedStep(): void;
+  /**
+   * 一個回呼執行完
+   * @param phase 哪個階段
+   * @param name 名稱（系統的名稱；沒有給時是空字串）
+   * @param ms 花了幾毫秒
+   */
+  handler(phase: Phase, name: string, ms: number): void;
+  /**
+   * 一幀結束
+   * @param time 時間（realDelta 是和上一幀的間隔）
+   */
+  end(time: Time): void;
+}
+
 interface Handler {
+  /** 名稱（效能分析器顯示用；系統是系統的名稱） */
+  name: string;
   callback: PhaseCallback;
   priority: number;
   order: number;
@@ -56,6 +78,8 @@ export interface LoopOptions {
 export class Loop {
   /** 時間 */
   readonly time: Time;
+  /** 量測用（效能分析器）；null 時不量 */
+  probe: LoopProbe | null = null;
   private readonly handlers = new Map<Phase, Handler[]>();
   private readonly maxFixedSteps: number;
   private readonly maxDelta: number;
@@ -89,10 +113,11 @@ export class Loop {
    * @param phase 哪個階段：input、fixedUpdate、update、lateUpdate、render
    * @param callback 每幀呼叫的函式
    * @param priority 同階段內的順序：小的先執行
+   * @param name 名稱（效能分析器顯示用）
    */
-  on(phase: Phase, callback: PhaseCallback, priority = 0): () => void {
+  on(phase: Phase, callback: PhaseCallback, priority = 0, name = ''): () => void {
     const list = this.handlers.get(phase)!;
-    const handler: Handler = { callback, priority, order: this.orderCounter++ };
+    const handler: Handler = { name, callback, priority, order: this.orderCounter++ };
     list.push(handler);
     list.sort((a, b) => a.priority - b.priority || a.order - b.order);
     return () => {
@@ -126,6 +151,8 @@ export class Loop {
    */
   step(rawDelta: number): void {
     const time = this.time;
+    const probe = this.probe;
+    probe?.begin();
     time.realDelta = Math.max(rawDelta, 0);
     const delta = Math.min(Math.max(rawDelta, 0), this.maxDelta);
     time._advance(delta);
@@ -136,6 +163,7 @@ export class Loop {
     this.accumulator += time.delta;
     let steps = 0;
     while (this.accumulator >= time.fixedDelta && steps < this.maxFixedSteps) {
+      probe?.fixedStep();
       this.emit('fixedUpdate');
       this.accumulator -= time.fixedDelta;
       steps++;
@@ -149,6 +177,7 @@ export class Loop {
     this.emit('update');
     this.emit('lateUpdate');
     this.emit('render');
+    probe?.end(time);
   }
 
   private tick = (nowMs: number): void => {
@@ -162,6 +191,17 @@ export class Loop {
   private emit(phase: Phase): void {
     const list = this.handlers.get(phase)!;
     // 複製一份，回呼中增刪 handler 不會影響本次迭代
-    for (const h of list.slice()) h.callback(this.time);
+    const probe = this.probe;
+    if (!probe) {
+      for (const h of list.slice()) h.callback(this.time);
+      return;
+    }
+    let from = performance.now();
+    for (const h of list.slice()) {
+      h.callback(this.time);
+      const to = performance.now();
+      probe.handler(phase, h.name, to - from);
+      from = to;
+    }
   }
 }

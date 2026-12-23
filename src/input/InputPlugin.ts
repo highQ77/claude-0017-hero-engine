@@ -70,7 +70,7 @@ export class InputPlugin implements Plugin {
     const world = engine.getPlugin<EcsPlugin>('ecs')!.world;
     this.world = world;
     world.setResource(InputKey, this.input);
-    this.cleanup.push(engine.on('input', () => this.input.update(), INPUT_PRIORITY));
+    this.cleanup.push(engine.on('input', () => this.input.update(), INPUT_PRIORITY, 'input'));
     if (typeof window !== 'undefined') this.attachDom(engine);
   }
 

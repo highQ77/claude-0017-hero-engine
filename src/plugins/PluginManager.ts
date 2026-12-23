@@ -141,7 +141,7 @@ export class PluginContext {
    * @param priority 同階段內的順序：小的先執行
    */
   on(phase: Phase, callback: PhaseCallback, priority = 0): void {
-    this._cleanups.push(this.engine.on(phase, callback, priority));
+    this._cleanups.push(this.engine.on(phase, callback, priority, this.pluginName));
   }
 
   /**

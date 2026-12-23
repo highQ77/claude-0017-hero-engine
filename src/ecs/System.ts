@@ -70,7 +70,7 @@ export class EcsPlugin implements Plugin {
     // 綁定實體的計時器：實體銷毀時自動取消
     this.offTimers = this.world.onDestroy((e) => engine.timers.cancelOwner(e));
     for (const phase of ['input', 'fixedUpdate', 'update', 'lateUpdate', 'render'] as const) {
-      this.flushOffs.push(engine.on(phase, () => this.world.flush(), FLUSH_PRIORITY));
+      this.flushOffs.push(engine.on(phase, () => this.world.flush(), FLUSH_PRIORITY, 'ecs-flush'));
     }
     for (const entry of this.systems.values()) this.attach(entry);
   }
@@ -193,6 +193,7 @@ export class EcsPlugin implements Plugin {
         if (entry.enabled) system.run(this.world, time);
       },
       system.priority ?? 0,
+      system.name,
     );
   }
 }

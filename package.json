@@ -26,7 +26,8 @@
     "check:postfx-editor": "node tools/check-postfx-editor.mjs",
     "check:material-editor": "node tools/check-material-editor.mjs",
     "check:physics-editor": "node tools/check-physics-editor.mjs",
-    "check:runtime-inspector": "node tools/check-runtime-inspector.mjs"
+    "check:runtime-inspector": "node tools/check-runtime-inspector.mjs",
+    "check:profiler": "node tools/check-profiler.mjs"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.14.0",

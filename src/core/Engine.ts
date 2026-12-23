@@ -71,7 +71,7 @@ export class Engine {
       scheduler,
     });
     // 計時器在 update 階段最前面觸發（系統、腳本之前）
-    this.loop.on('update', (t) => this.timers.update(t.delta, t.unscaledDelta), TIMERS_PRIORITY);
+    this.loop.on('update', (t) => this.timers.update(t.delta, t.unscaledDelta), TIMERS_PRIORITY, 'timers');
     // 除錯模式：顯示 debug 等級的記錄
     if (this.config.debug) setLogLevel('debug');
 
@@ -170,10 +170,11 @@ export class Engine {
    * @param phase 哪個階段：input、fixedUpdate、update、lateUpdate、render
    * @param callback 每幀呼叫的函式
    * @param priority 同階段內的順序：小的先執行
+   * @param name 名稱（效能分析器顯示用）
    */
-  on(phase: Phase, callback: PhaseCallback, priority = 0): () => void {
+  on(phase: Phase, callback: PhaseCallback, priority = 0, name = ''): () => void {
     this.assertAlive();
-    return this.loop.on(phase, callback, priority);
+    return this.loop.on(phase, callback, priority, name);
   }
 
   // ───────── 外掛 ─────────

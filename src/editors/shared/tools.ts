@@ -223,6 +223,17 @@ export const TOOLS: readonly ToolInfo[] = [
     icon: '<path d="M3 12.5h3.5l2-6 3.5 11 2.2-7 1.3 2H21"/>',
     colors: ['#f28bb0', '#a8325f'],
   },
+  {
+    id: 'profiler',
+    href: '/profiler.html',
+    target: 'hero-profiler',
+    name: '效能',
+    title: '效能分析器',
+    desc: '每幀各系統的時間、GPU 時間、繪製呼叫、三角形與記憶體的圖表，找出最耗資源的物件與貼圖，給最佳化建議。',
+    category: 'debug',
+    icon: '<path d="M4 20V11M9.3 20V5M14.7 20v-7M20 20V8"/>',
+    colors: ['#f7b25c', '#b85c12'],
+  },
 
   // ───── 專案 ─────
   {

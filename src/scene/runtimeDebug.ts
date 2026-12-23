@@ -14,7 +14,10 @@ import { debugIdOf } from './debugBridge';
 import type { Hierarchy } from './Hierarchy';
 import { isPlainObject } from './json';
 import { SceneCodecsKey, SceneIdsKey } from './keys';
+import type { RenderPlugin } from '../render/RenderPlugin';
 import { Name } from './Name';
+import { type ProfileChunk, Profiler } from './profiler';
+import { type ProfileScene, profileScene, sceneSourceOf } from './profilerScene';
 import { type RuntimeOverlay, createRuntimeOverlay } from './runtimeOverlay';
 import { keepSceneOnSave } from './SceneFile';
 import { type SceneManager, SceneMember } from './SceneManager';
@@ -117,6 +120,10 @@ export interface RuntimeDebugMethods {
   resource: [{ name: string }, DebugValue];
   control: [{ action: 'pause' | 'resume' | 'step' } | { action: 'timeScale'; value: number }, null];
   system: [{ name: string; enabled: boolean }, null];
+  /** 效能分析器：since 之後每一幀的量測（一直來拿才會一直量） */
+  profile: [{ since: number }, ProfileChunk];
+  /** 效能分析器：場景裡每個物件、貼圖、燈光用了多少；沒有繪製外掛時 null */
+  profileScene: [Record<string, never>, ProfileScene | null];
 }
 export type RuntimeDebugMethod = keyof RuntimeDebugMethods;
 
@@ -286,6 +293,7 @@ export function createRuntimeDebug(
   scenes: SceneManager,
   overlay?: RuntimeOverlay,
   picked: (e: Entity | null) => void = () => {},
+  profiler = new Profiler(engine),
 ): Handlers {
   const { world } = ecs;
   /** 移除的元件（還原用）：`實體|元件` → 資料 */
@@ -455,6 +463,11 @@ export function createRuntimeDebug(
       else engine.stepFrame();
       return null;
     },
+    profile: ({ since }) => profiler.read(since),
+    profileScene() {
+      const render = engine.getPlugin('render') as unknown as RenderPlugin | undefined;
+      return render ? profileScene(render.scene, sceneSourceOf(render), world) : null;
+    },
     system({ name, enabled }) {
       ecs.setEnabled(name, enabled);
       return null;
@@ -474,7 +487,16 @@ export function startRuntimeDebug(
   const id = debugIdOf(ecs.world);
   const send = (m: RuntimeDebugMessage) => channel.postMessage(m);
   const overlay = createRuntimeOverlay(engine, ecs.world);
-  const handlers = createRuntimeDebug(engine, ecs, hierarchy, scenes, overlay, (e) => send({ type: 'picked', id, e }));
+  const profiler = new Profiler(engine);
+  const handlers = createRuntimeDebug(
+    engine,
+    ecs,
+    hierarchy,
+    scenes,
+    overlay,
+    (e) => send({ type: 'picked', id, e }),
+    profiler,
+  );
   const hello = () =>
     send({
       type: 'hello',
@@ -501,6 +523,7 @@ export function startRuntimeDebug(
     bye();
     removeEventListener('pagehide', bye);
     overlay.dispose();
+    profiler.stop();
     channel.close();
   };
 }

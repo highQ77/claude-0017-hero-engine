@@ -63,6 +63,7 @@ const EDITORS = [
   'procgen-editor',
   'obone-viewer',
   'runtime-inspector',
+  'profiler',
   'build-editor',
   'portal',
 ] as const;

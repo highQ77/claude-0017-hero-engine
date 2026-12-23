@@ -195,7 +195,7 @@ export class PhysicsPlugin implements Plugin {
     ecs.world.setResource(PhysicsKey, physics);
     this.offCodecs = registerSceneCodecs(ecs.world, physicsCodecs);
 
-    this.offs.push(engine.on('input', () => physics.beginFrame(), -2000));
+    this.offs.push(engine.on('input', () => physics.beginFrame(), -2000, 'physics-begin'));
     ecs.addSystem({
       name: 'physics-step',
       phase: 'fixedUpdate',
