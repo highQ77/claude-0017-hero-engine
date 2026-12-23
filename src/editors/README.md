@@ -18,7 +18,7 @@
 | `atlas-editor/`      | 貼圖／圖集編輯器（`public/atlases/*.atlas.json`）：哪些小圖在發布時打包成圖集、九宮格、中心點、格子圖、影格動畫，試打包與 TexturePacker 匯出                                                        | `atlas-editor/index.html`，開發時在 `/atlas-editor.html`           |
 | `procgen-editor/`    | 程序生成工具（`public/procgen/*.procgen.json`）：賽道、地城、城市街道的生成器，調參數、換種子、2D 配置與 3D 預覽、檢查，烘焙成預製物件與 `.mesh.bin` 網格檔；賽道可以配合地形（地形讓路或跟著起伏） | `procgen-editor/index.html`，開發時在 `/procgen-editor.html`       |
 | `obone-viewer/`      | OpenBone 骨骼動畫預覽器（`.obonb`／`.obon`；UI2D 上層／UI2D／UI2D 下層、3D 場景裡的 UI3D、3D 場景下層五個畫面）                                                                                     | `obone-viewer/index.html`，開發時在 `/obone-viewer.html`           |
-| `runtime-inspector/` | 執行期檢查器：連到執行中的遊戲，看實體、元件的即時數值並直接改、寫回場景檔，在畫面上點選，加／移除元件，暫停、逐幀、時間縮放，開關系統，看外掛與資源                                                | `runtime-inspector/index.html`，開發時在 `/runtime-inspector.html` |
+| `runtime-inspector/` | 執行期檢查器：連到執行中的遊戲，看實體、元件的即時數值並直接改、寫回場景檔，在畫面上點選，加／移除元件，行為樹與動畫狀態機的即時除錯，暫停、逐幀、時間縮放，開關系統，看外掛與資源                  | `runtime-inspector/index.html`，開發時在 `/runtime-inspector.html` |
 | `build-editor/`      | 建置與發布設定（`projects/<專案>/build.json`：App 名稱、版本號、識別碼、圖示、啟動畫面、各平台設定；簽章；直接打包）                                                                                | `build-editor/index.html`，開發時在 `/build-editor.html`           |
 | `portal/`            | 入口頁：列出專案，點一下切換；也能新增、刪除專案（同 `node hero select／create／remove`）                                                                                                           | `portal/index.html`，開發時在 `/portal.html`                       |
 
@@ -66,3 +66,5 @@ UI 編輯器和 3D 場景編輯器開在同一個瀏覽器時會即時同步：U
 編輯器可以引用引擎的任何模組；引擎的模組不能引用編輯器（`tests/module-deps.test.ts` 不檢查 `editors/`，但引擎模組引用這裡會被當成不允許的相依）。
 
 執行期檢查器透過 `BroadcastChannel('hero-runtime-debug')` 和同一個瀏覽器裡的遊戲一問一答；遊戲那端是 `src/scene/runtimeDebug.ts`（`ScenePlugin` 只在開發伺服器時建立，檢查器沒問就沒有工作）。元件的值在那裡轉成可以送出去的樣子（`encodeDebugValue`），改值用 `setDebugValue`：向量、旋轉、顏色改原本的物件，一般物件（材質描述等）換成新的一份，不會改到共用的描述。頁面分成連線 `link.ts`、實體清單 `tree.ts`（不碰畫面，可以測試）、欄位 `values.ts`（形狀沒變時只更新數值）與 `editor.ts`。寫回場景檔：改值時遊戲端比較修改前後用存讀規則寫出來的結果，只回傳變了的欄位（`patchOf`）；`changes.ts` 把它們套用到檔案的資料（預製物件裡的記成覆蓋），`shared/sceneXmlPatch.ts` 只換掉 XML 裡變了的元素（註解、排版保留；改完重新解析比對，對不上才整個重寫並在確認時說明）。存檔前先送 `keep`，遊戲這次不重新載入場景（`keepSceneOnSave`）。實體在哪個檔案、哪個 id 由 `SceneIds.sourceOf` 查。外框與點選在 `src/scene/runtimeOverlay.ts`（蓋在畫布上的 SVG，不放進 3D 場景）。檢查：`npm run check:runtime-inspector`。
+
+行為樹與動畫狀態機的即時除錯：遊戲那端是 `src/ai/btDebug.ts`、`src/animation/animDebug.ts`（共用 `src/scene/debugBridge.ts`：清單、同時只看一個、每秒最多送 10 次；`debugIdOf(world)` 讓三種連線用同一個遊戲代號）。編輯器那端共用 `shared/liveEditor.ts`：`?live=<遊戲>|<實體>` 打開後直接連線，`?embed=1` 是檢查器裡的面板（iframe，預覽引擎停著），檢查器直接呼叫 iframe 的 `window.liveEditor`。檢查：`npm run check:runtime-inspector -- --live --game='/?page=bt'`（demo 006）、`-- --live --scene=bt`（demo 011）。

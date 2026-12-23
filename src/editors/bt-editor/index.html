@@ -159,6 +159,17 @@
         transition: 0.2s var(--ease); max-width: min(640px, 90vw); text-align: center; }
       #toast.show { opacity: 1; transform: translate(-50%, 0); }
       #toast.error { border-color: var(--error); color: var(--error-text); }
+
+      /* ───────── 嵌在執行期檢查器裡（?embed=1）：只看遊戲的即時狀態 ───────── */
+      body.embed header { padding: 5px 10px; }
+      body.embed header .bar-row { margin: 0; padding: 0; border: 0; }
+      body.embed #props .p-desc { display: none; }
+      body.embed header .bar-row:first-child, body.embed header .divider, body.embed .bar-row > button:not(#saveBtn):not(#undoBtn):not(#redoBtn) { display: none; }
+      body.embed #splitter, body.embed .graph-hint, body.embed .bar-row #speedSelect, body.embed #modeSwitch, body.embed #modelSelect { display: none; }
+      /* 預覽移到畫面外（引擎停著）：大小不變成 0 */
+      body.embed #viewWrap { position: fixed; left: -10000px; top: 0; width: 320px; height: 240px; }
+      body.embed main { grid-template-columns: minmax(0, 1fr) 260px; }
+      body.embed aside.left { display: none; }
     </style>
   </head>
   <body>

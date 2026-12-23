@@ -5,6 +5,7 @@ import type { RenderPlugin } from '../render/RenderPlugin';
 import * as THREE from 'three';
 import { AudioKey } from '../audio/keys';
 import { AnimatorController } from './Animator';
+import { AnimDebugBridge } from './animDebug';
 import { AnimationEventsLoader } from './EventsLoader';
 import { updateStateMachines } from './StateMachine';
 import { StateMachineLoader } from './StateMachineLoader';
@@ -37,6 +38,8 @@ export class AnimationPlugin implements Plugin {
   private control: AnimationControl | null = null;
   private loader: StateMachineLoader | null = null;
   private eventsLoader: AnimationEventsLoader | null = null;
+  /** 開發時：讓動畫編輯器看得到這個遊戲裡的狀態機（animDebug.ts） */
+  private debug: AnimDebugBridge | null = null;
   private ecs: EcsPlugin | null = null;
   private world: World | null = null;
 
@@ -68,6 +71,9 @@ export class AnimationPlugin implements Plugin {
     const control = (this.control = createAnimationControl(world));
     world.setResource(AnimationControlKey, control);
     this.offCodecs = registerSceneCodecs(ecs.world, animationCodecs);
+
+    // 只在開發伺服器（有熱更新）時；打包後的遊戲不會連線
+    if (import.meta.hot && typeof BroadcastChannel !== 'undefined') this.debug = new AnimDebugBridge(world);
 
     // 動畫根物件：優先用 SceneObject（模型），否則用網格
     const getRoot = (e: Entity) => world.get(e, SceneObject)?.object ?? render.getObject(e, 'mesh');
@@ -109,7 +115,10 @@ export class AnimationPlugin implements Plugin {
       name: 'animator',
       phase: 'lateUpdate',
       priority: ANIMATOR_PRIORITY,
-      run: (_w, time) => animators.update(time.delta),
+      run: (_w, time) => {
+        animators.update(time.delta);
+        this.debug?.update(time.delta);
+      },
     });
   }
 
@@ -122,6 +131,8 @@ export class AnimationPlugin implements Plugin {
       .removeSystem('animation-state-machine')
       .removeSystem('animation-state-machine-load')
       .removeSystem('tweens');
+    this.debug?.dispose();
+    this.debug = null;
     this.loader?.dispose();
     this.loader = null;
     this.eventsLoader?.dispose();

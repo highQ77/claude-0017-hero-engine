@@ -556,10 +556,13 @@ describe('即時除錯（BroadcastChannel）', () => {
     expect(brains.list).toEqual([{ entity: e, name: '守衛', src: '' }]);
     editor.postMessage({ type: 'watch', game: brains.game, entity: e });
     await new Promise((r) => setTimeout(r, 20));
+    // 開始看時馬上送一次（遊戲暫停時也看得到）；這時樹還沒執行過
+    expect(got.filter((m) => m.type === 'state')).toMatchObject([{ states: [], blackboard: { p: [1, 2, 3] } }]);
     run(0.2);
     bridge.update(0.2);
-    await new Promise((r) => setTimeout(r, 20));
-    const state = got.find((m) => m.type === 'state') as unknown as {
+    // 每秒最多 10 次：太快的那次晚一點補送
+    await vi.waitFor(() => expect(got.filter((m) => m.type === 'state')).toHaveLength(2));
+    const state = got.filter((m) => m.type === 'state').at(-1) as unknown as {
       states: [string, string, boolean][];
       blackboard: Record<string, unknown>;
       path: string[];

@@ -56,6 +56,15 @@
       .switch { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text2); }
       td .why { color: var(--warn-text); font-size: 11.5px; }
 
+      /* ───────── 遊戲下面：行為樹、動畫狀態機的除錯面板 ───────── */
+      #debugPanel { flex: none; height: var(--debug-h, 48%); min-height: 160px; max-height: calc(100% - 120px); display: flex; flex-direction: column; }
+      #debugPanel[hidden] { display: none; }
+      #debugSplit { height: 7px; flex: none; cursor: row-resize; background: var(--panel); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+      #debugSplit:hover { background: var(--raise); }
+      #debugBody { flex: 1; min-height: 0; }
+      #debugBody iframe { width: 100%; height: 100%; border: 0; display: block; }
+      .comp > summary .debug { float: right; font-size: 11.5px; padding: 1px 9px; margin-right: 6px; }
+
       /* ───────── 右：元件 ───────── */
       #entityBar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--separator); }
       #entityBar .src { flex-basis: 100%; font: 11px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
@@ -140,6 +149,16 @@
           </div></div>
           <div id="listPage" class="page" hidden></div>
         </div>
+        <section id="debugPanel" hidden>
+          <div id="debugSplit" title="拖曳調整高度"></div>
+          <div class="panel-head">
+            <span class="title" id="debugTitle"></span>
+            <span class="spacer"></span>
+            <button id="debugWindowBtn" class="ghost" title="用獨立的視窗打開完整的編輯器，連到同一個角色">獨立視窗 ↗</button>
+            <button id="debugCloseBtn" class="icon-btn ghost" title="關閉除錯面板">✕</button>
+          </div>
+          <div id="debugBody"></div>
+        </section>
       </section>
       <aside class="right">
         <div class="panel-head"><span class="title" id="entityTitle">元件</span></div>

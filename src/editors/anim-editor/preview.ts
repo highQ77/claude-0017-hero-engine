@@ -19,6 +19,7 @@ import {
 } from '../../animation';
 import { AudioKey, AudioPlugin } from '../../audio';
 import { checkAnimationStateMachine, type AnimationStateMachineDef } from '../../animation/StateMachine';
+import { type AnimDebugFrame, animDebugFrame } from '../../animation/animDebug';
 import { AssetPlugin, Model } from '../../assets';
 import { Engine } from '../../core';
 import { EcsPlugin, type Entity, type World } from '../../ecs';
@@ -34,16 +35,6 @@ export interface PreviewChange {
   transition: number | null;
   /** 哪一層（0 是基本的狀態） */
   layer: number;
-}
-
-/** 圖層這一幀的狀態 */
-export interface PreviewLayerFrame {
-  name: string;
-  state: string | null;
-  /** 目前片段播到的比例 */
-  progress: number;
-  /** 這一幀的權重 */
-  weight: number;
 }
 
 /** 模型骨架裡的一個節點（遮罩用） */
@@ -66,23 +57,8 @@ export interface PreviewEvent {
   string: string;
 }
 
-/** 每幀的執行狀態 */
-export interface PreviewFrame {
-  state: string | null;
-  /** 目前的片段 */
-  clip: string | null;
-  /** 目前片段的時間、長度（秒） */
-  time: number;
-  duration: number;
-  /** 目前片段播到的比例（循環時取小數部分） */
-  progress: number;
-  /** 輸入的目前值 */
-  params: Record<string, number | boolean>;
-  /** 播放速度（含速度輸入） */
-  speed: number;
-  /** 圖層的狀態 */
-  layers: PreviewLayerFrame[];
-}
+/** 每幀的執行狀態（和連到遊戲時同樣的格式） */
+export type PreviewFrame = AnimDebugFrame;
 
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -375,6 +351,11 @@ export class AnimPreview {
     this.engine.time.timeScale = 0;
   }
 
+  /** 整個預覽停下來、不再繪製（嵌在執行期檢查器裡，只看遊戲的狀態時） */
+  sleep(): void {
+    this.engine.pause();
+  }
+
   /** 暫停中前進一個固定步長（1/60 秒） */
   step(): void {
     if (this.playing) this.pause();
@@ -439,24 +420,6 @@ export class AnimPreview {
     }
     const sm = this.sm;
     const a = this.animator;
-    const progress = a.duration > 0 && a.current ? (a.time / a.duration) % 1 : 0;
-    this.onFrame?.({
-      state: sm.state,
-      clip: a.current,
-      time: a.time,
-      duration: a.duration,
-      progress,
-      params: sm.params,
-      speed: a.speed,
-      layers: sm.layers.map((l, i) => {
-        const al = a.layers[i];
-        return {
-          name: l.name,
-          state: l.state,
-          weight: l.weight,
-          progress: al && al.duration > 0 && al.current ? (al.time / al.duration) % 1 : 0,
-        };
-      }),
-    });
+    this.onFrame?.(animDebugFrame(sm, a));
   }
 }

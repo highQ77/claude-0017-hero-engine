@@ -24,6 +24,14 @@ import { type AnimEventsFile, type AnimationEventDef, stringifyAnimEventsFile } 
 import { type AnimSMFile, checkAnimSMName, stringifyAnimSMFile } from '../../animation/smFile';
 import { dialogOpen, showAlert, showConfirm, showPrompt } from '../shared/dialog';
 import { h } from '../shared/dom';
+import { type LiveTarget, exposeLiveEditor, liveKey, parseLive, setupEmbed } from '../shared/liveEditor';
+import type { DebugListItem } from '../../scene/debugBridge';
+import {
+  ANIM_DEBUG_CHANNEL,
+  type AnimDebugChange,
+  type AnimDebugFrame,
+  type AnimDebugMessage,
+} from '../../animation/animDebug';
 import { storage } from '../shared/storage';
 import {
   type ClipInfo,
@@ -121,7 +129,9 @@ let clips: string[] | null = null;
 /** 上次顯示在左邊控制上的輸入值（變了才更新） */
 let lastParams = '';
 /** 狀態機模式或事件模式 */
-let mode: 'sm' | 'events' = storage.get(MODE_KEY) === 'events' ? 'events' : 'sm';
+/** 嵌在執行期檢查器裡：只看遊戲的狀態（shared/liveEditor.ts） */
+const embedded = setupEmbed();
+let mode: 'sm' | 'events' = embedded ? 'sm' : storage.get(MODE_KEY) === 'events' ? 'events' : 'sm';
 /** 事件模式選取的片段 */
 let clipSel: string | null = null;
 
@@ -639,6 +649,7 @@ function transitionList(indexes: number[], showFrom: boolean): HTMLElement {
 const props = $('props');
 
 function renderProps(): void {
+  document.body.classList.toggle('has-selection', selection !== null);
   props.replaceChildren();
   blendView = null;
   const sel = selection;
@@ -1940,6 +1951,7 @@ function addEventLog(at: number, clip: string, name: string, time: number, str: 
 
 /** 換模式（狀態機／事件） */
 function setMode(next: 'sm' | 'events'): void {
+  if (next === 'events') stopLive();
   if (next === mode) return;
   mode = next;
   storage.set(MODE_KEY, mode);
@@ -2018,7 +2030,7 @@ function renderInputs(): void {
           sliderMax.set(name, v);
           range.max = String(v);
         }
-        preview.setInput(name, v);
+        setInput(name, v);
       };
       range.addEventListener('input', () => {
         num.value = range.value;
@@ -2035,7 +2047,7 @@ function renderInputs(): void {
       const box = h('input');
       box.type = 'checkbox';
       const val = h('span', 'val');
-      box.addEventListener('change', () => preview.setInput(name, box.checked));
+      box.addEventListener('change', () => setInput(name, box.checked));
       const lab = h('label', 'p-check');
       lab.append(box, val);
       ctl.append(lab);
@@ -2048,7 +2060,8 @@ function renderInputs(): void {
       const b = h('button', '', '⚡ 觸發');
       b.title = `play.fireTrigger(sm, '${name}')`;
       b.addEventListener('click', () => {
-        preview.fireTrigger(name);
+        if (live) postDebug({ type: 'trigger', ...live, name });
+        else preview.fireTrigger(name);
         b.classList.add('fired');
         setTimeout(() => b.classList.remove('fired'), 250);
       });
@@ -2142,14 +2155,21 @@ preview.onError = (message) => {
 };
 let fired: number | null = null;
 let firedTimer = 0;
-preview.onChange = ({ time, from, to, transition, layer }) => {
+preview.onChange = (change) => {
+  if (!live) showChange(change);
+};
+/** 換了狀態（預覽的，或連到的遊戲的） */
+function showChange({ time, from, to, transition, layer }: AnimDebugChange): void {
   if (mode !== 'sm') return;
   addLog(time, from, to, transition, layer);
   if (layer !== layerIdx) return;
   fired = transition;
   clearTimeout(firedTimer);
-  firedTimer = window.setTimeout(() => (fired = null), 900);
-};
+  firedTimer = window.setTimeout(() => {
+    fired = null;
+    if (live && lastFrame) showFrame(lastFrame); // 遊戲暫停時不會再送狀態來
+  }, 900);
+}
 preview.onEvent = ({ at, clip, name, time, string }) => {
   addEventLog(at, clip, name, time, string);
   if (mode === 'events' && clip === clipSel) {
@@ -2159,7 +2179,11 @@ preview.onEvent = ({ at, clip, name, time, string }) => {
   }
 };
 const liveState = $('liveState');
-preview.onFrame = ({ state, clip, time, duration, progress, params, speed, layers }) => {
+preview.onFrame = (frame) => {
+  if (!live) showFrame(frame);
+};
+/** 顯示這一刻的狀態（預覽的，或連到的遊戲的） */
+function showFrame({ state, clip, time, duration, progress, params, speed, layers }: AnimDebugFrame): void {
   if (mode === 'events') {
     if (clip && clip === clipSel) {
       playTime = time;
@@ -2187,7 +2211,139 @@ preview.onFrame = ({ state, clip, time, duration, progress, params, speed, layer
     lastParams = key;
     for (const [name, set] of liveControls) set(params[name] as number | boolean | undefined);
   }
-};
+}
+
+// ───────── 連到遊戲（即時除錯） ─────────
+
+/** 每個開著的遊戲：代號 → 裡面的狀態機 */
+const games = new Map<string, { title: string; list: DebugListItem[] }>();
+/** 正在看的角色 */
+let live: LiveTarget | null = null;
+let lastFrame: AnimDebugFrame | null = null;
+/** 要連、但清單裡還沒有的角色（網址的 ?live=、檢查器指定的）：遊戲回報時再連 */
+let wanted = parseLive(new URLSearchParams(location.search).get('live'));
+/** 檔案清單讀好了才能打開角色用的檔案 */
+let started = false;
+const liveSelect = $<HTMLSelectElement>('liveSelect');
+const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(ANIM_DEBUG_CHANNEL) : null;
+const postDebug = (m: AnimDebugMessage) => channel?.postMessage(m);
+
+/** 左邊的控制：連到遊戲時改遊戲裡的值 */
+function setInput(name: string, value: number | boolean): void {
+  if (live) postDebug({ type: 'input', ...live, name, value });
+  else preview.setInput(name, value);
+}
+
+function renderLiveSelect(): void {
+  const none = h('option', '', live ? '■ 中斷連線（回到預覽）' : '連到遊戲…');
+  none.value = '';
+  liveSelect.replaceChildren(none);
+  let count = 0;
+  for (const [game, info] of games) {
+    if (!info.list.length) continue;
+    const group = h('optgroup');
+    group.label = info.title || '遊戲';
+    for (const m of info.list) {
+      const o = h('option', '', `${m.name || '（沒有名稱）'} #${m.entity}　${m.src || '（程式設定的狀態機）'}`);
+      o.value = liveKey({ game, entity: m.entity });
+      group.append(o);
+      count++;
+    }
+    liveSelect.append(group);
+  }
+  if (!count) {
+    const o = h('option', '', '（沒有開著的遊戲：在同一個瀏覽器打開遊戲）');
+    o.disabled = true;
+    liveSelect.append(o);
+  }
+  liveSelect.value = live ? liveKey(live) : '';
+  liveSelect.classList.toggle('on', live !== null);
+  $('graph').classList.toggle('live', live !== null);
+  for (const id of ['playBtn', 'stepBtn', 'restartBtn']) $<HTMLButtonElement>(id).disabled = live !== null;
+}
+
+function stopLive(message?: string): void {
+  if (!live) return;
+  live = lastFrame = null;
+  postDebug({ type: 'unwatch' });
+  fired = null;
+  lastParams = '';
+  graph.setLive(null, null, 0);
+  liveState.textContent = '';
+  if (!embedded) preview.play();
+  updatePlayBtn();
+  renderLiveSelect();
+  if (message) toast(message);
+}
+
+async function startLive(game: string, entity: number): Promise<void> {
+  const info = games.get(game)?.list.find((m) => m.entity === entity);
+  if (!info || !started) {
+    wanted = { game, entity };
+    postDebug({ type: 'hello' });
+    return;
+  }
+  wanted = null;
+  // 角色用的是狀態機檔案：打開那個檔案；不是檔案時遊戲會把定義送過來（definition）
+  const name = /^\/?anims\/([^/]+)\.animsm\.json$/.exec(info.src)?.[1];
+  if (name !== docName || !name) {
+    if (!(await confirmDiscard())) return renderLiveSelect();
+    if (name) {
+      await openFile(name);
+      if (docName !== name) return renderLiveSelect(); // 讀不到
+    }
+  }
+  if (info.src && !name) toast(`${info.src} 不在 public/anims 裡，圖上只顯示對得上的狀態`, true);
+  if (mode !== 'sm') setMode('sm');
+  preview.pause();
+  updatePlayBtn();
+  live = { game, entity };
+  lastFrame = null;
+  fired = null;
+  lastParams = '';
+  logEl.replaceChildren();
+  graph.setLive(null, null, 0);
+  postDebug({ type: 'watch', game, entity });
+  renderLiveSelect();
+  if (!embedded) toast(`已連到 ${info.name || `#${entity}`}：左邊的輸入改的是遊戲裡的值`);
+}
+
+if (channel) {
+  channel.onmessage = (ev: MessageEvent<AnimDebugMessage>) => {
+    const msg = ev.data;
+    if (msg.type === 'machines') {
+      if (msg.url === location.pathname) return; // 動畫編輯器自己的預覽
+      games.set(msg.game, { title: msg.title, list: msg.list });
+      if (live?.game === msg.game && !msg.list.some((m) => m.entity === live!.entity)) stopLive('連線的角色已經不在了');
+      renderLiveSelect();
+      if (wanted?.game === msg.game && msg.list.some((m) => m.entity === wanted!.entity))
+        void startLive(wanted.game, wanted.entity);
+      return;
+    }
+    if (msg.type === 'bye') {
+      games.delete(msg.game);
+      if (live?.game === msg.game) stopLive('遊戲關掉或重新整理了');
+      return renderLiveSelect();
+    }
+    if (!('game' in msg) || !live || msg.game !== live.game || msg.entity !== live.entity) return;
+    if (msg.type === 'state') {
+      lastFrame = msg.frame;
+      showFrame(msg.frame);
+    } else if (msg.type === 'change') showChange(msg.change);
+    else if (msg.type === 'definition') {
+      // 程式寫的狀態機：當成還沒存的新檔案顯示
+      loadDoc({ ...newFile(), editor: undefined, ...msg.definition, inputs: msg.definition.inputs ?? {} }, null, null);
+      smOnDisk = false;
+    }
+  };
+  window.addEventListener('beforeunload', () => live && postDebug({ type: 'unwatch' }));
+}
+liveSelect.addEventListener('mousedown', () => postDebug({ type: 'hello' }));
+liveSelect.addEventListener('change', () => {
+  const t = parseLive(liveSelect.value);
+  if (!t) return stopLive('已中斷連線');
+  void startLive(t.game, t.entity);
+});
 
 const modelSelect = $<HTMLSelectElement>('modelSelect');
 /**
@@ -2241,11 +2397,13 @@ function updatePlayBtn(): void {
   playBtn.textContent = preview.isPlaying ? '⏸ 暫停' : '▶ 播放';
 }
 function togglePlay(): void {
+  if (live || embedded) return;
   if (preview.isPlaying) preview.pause();
   else preview.play();
   updatePlayBtn();
 }
 function step(): void {
+  if (live || embedded) return;
   preview.step();
   updatePlayBtn();
 }
@@ -2258,6 +2416,7 @@ function stepFrame(dir: -1 | 1): void {
   updatePlayBtn();
 }
 function restartPreview(): void {
+  if (live) return; // 圖與紀錄是遊戲的
   preview.restart();
   logEl.replaceChildren();
   eventLog.replaceChildren();
@@ -2575,6 +2734,7 @@ fileSelect.addEventListener('change', async () => {
   const name = fileSelect.value;
   if (!name || name === docName) return;
   if (!(await confirmDiscard())) return renderFileSelect();
+  stopLive(); // 圖不再是連到的角色用的
   await openFile(name);
 });
 $('issueCount').addEventListener('click', () => {
@@ -2647,7 +2807,7 @@ await Promise.all([refreshFiles(), refreshAssets()]);
   if (wantMode === 'events' || wantMode === 'sm') setMode(wantMode);
   const fromUrl = params.get('file');
   const last = storage.get(LAST_FILE_KEY);
-  const want = fromUrl ? nameOf(fromUrl) : last ? nameOf(last) : null;
+  const want = fromUrl ? nameOf(fromUrl) : last && !wanted ? nameOf(last) : null;
   if (want && allNames().includes(want)) await openFile(want);
   else {
     if (fromUrl) toast(`找不到 public/anims/${fromUrl}.animsm.json`, true);
@@ -2672,6 +2832,12 @@ await Promise.all([refreshFiles(), refreshAssets()]);
   }
 }
 showViewMsg();
+started = true;
+renderLiveSelect();
+if (wanted) void startLive(wanted.game, wanted.entity);
+else postDebug({ type: 'hello' });
+if (embedded) preview.sleep();
+exposeLiveEditor({ connect: (game, entity) => void startLive(game, entity), isDirty });
 
 // 外部改了檔案（例如在別的分頁存檔）：沒有修改時自動重新載入
 if (import.meta.hot) {

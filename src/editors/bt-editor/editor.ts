@@ -25,6 +25,7 @@ import {
 } from '../../ai';
 import { showAlert, showConfirm, showPrompt, dialogOpen } from '../shared/dialog';
 import { h } from '../shared/dom';
+import { type LiveTarget, exposeLiveEditor, liveKey, parseLive, setupEmbed } from '../shared/liveEditor';
 import { storage } from '../shared/storage';
 import { BT_NODE_MIME, type DropTarget, TreeView } from './canvas';
 import {
@@ -74,7 +75,9 @@ let fileName: string | null = null;
 let savedText = stringifyBTFile(file);
 let files: BTFileInfo[] = [];
 let selected: string | null = file.root?.id ?? null;
-let tab: 'node' | 'board' = 'node';
+/** 嵌在執行期檢查器裡：只看遊戲的狀態（shared/liveEditor.ts） */
+const embedded = setupEmbed();
+let tab: 'node' | 'board' = embedded ? 'board' : 'node';
 let issues: BTIssue[] = [];
 let clipboard: BTNodeData | null = null;
 const breakpoints = new Set<string>();
@@ -1340,6 +1343,7 @@ fileSelect.addEventListener('change', async () => {
   const name = fileSelect.value;
   if (!name || name === fileName) return;
   if (!(await confirmDiscard())) return renderFileSelect();
+  stopLive(); // 圖不再是連到的角色用的
   await openFile(name);
 });
 search.addEventListener('input', renderPalette);
@@ -1352,6 +1356,7 @@ for (const b of document.querySelectorAll<HTMLButtonElement>('.tabs .tab'))
 // 預覽控制
 const playBtn = $<HTMLButtonElement>('playBtn');
 const togglePlay = () => {
+  if (embedded) return;
   stopLive();
   if (preview.isPlaying) preview.pause();
   else preview.play();
@@ -1434,7 +1439,11 @@ preview.onMarkerMoved = (key, index, pos) => {
 /** 每個開著的遊戲分頁：game → { title, list } */
 const games = new Map<string, { title: string; list: BTDebugBrain[] }>();
 /** 正在看的大腦 */
-let live: { game: string; entity: number } | null = null;
+let live: LiveTarget | null = null;
+/** 要連、但清單裡還沒有的大腦（網址的 ?live=、檢查器指定的）：遊戲回報時再連 */
+let wanted = parseLive(new URLSearchParams(location.search).get('live'));
+/** 檔案清單讀好了才能打開大腦用的檔案 */
+let started = false;
 let liveBlackboard: Record<string, unknown> | null = null;
 const liveSelect = $<HTMLSelectElement>('liveSelect');
 const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(BT_DEBUG_CHANNEL) : null;
@@ -1467,7 +1476,7 @@ function renderLiveSelect(): void {
     o.disabled = true;
     liveSelect.append(o);
   }
-  liveSelect.value = live ? `${live.game}|${live.entity}` : '';
+  liveSelect.value = live ? liveKey(live) : '';
   liveSelect.classList.toggle('on', live !== null);
   $('tree').classList.toggle('live', live !== null);
 }
@@ -1487,18 +1496,27 @@ function stopLive(message?: string): void {
 
 async function startLive(game: string, entity: number): Promise<void> {
   const info = games.get(game)?.list.find((b) => b.entity === entity);
-  if (!info) return;
+  if (!info || !started) {
+    wanted = { game, entity };
+    postDebug({ type: 'hello' });
+    return;
+  }
+  wanted = null;
   // 大腦用的是行為樹檔案：打開那個檔案（節點 id 才對得上）
   const m = /^\/?ai\/([^/]+\.bt\.json)$/.exec(info.src);
   if (m && m[1] !== fileName) {
     if (!(await confirmDiscard())) return renderLiveSelect();
     await openFile(m[1]);
+    if (fileName !== m[1]) return renderLiveSelect(); // 讀不到
   } else if (!m) toast('這個角色的樹是用程式建立的（不是行為樹檔案），只顯示目前執行中的節點路徑與黑板', false);
   preview.pause();
   live = { game, entity };
   postDebug({ type: 'watch', game, entity });
+  lastStates = null;
+  liveBlackboard = null;
+  tree.setStatus(null);
   renderLiveSelect();
-  toast(`已連到 ${info.name || `#${entity}`}：樹上顯示遊戲裡每個節點這一次的結果`);
+  if (!embedded) toast(`已連到 ${info.name || `#${entity}`}：樹上顯示遊戲裡每個節點這一次的結果`);
 }
 
 if (channel) {
@@ -1508,6 +1526,8 @@ if (channel) {
       games.set(msg.game, { title: msg.title, list: msg.list });
       if (live?.game === msg.game && !msg.list.some((b) => b.entity === live!.entity)) stopLive('連線的角色已經不在了');
       renderLiveSelect();
+      if (wanted?.game === msg.game && msg.list.some((b) => b.entity === wanted!.entity))
+        void startLive(wanted.game, wanted.entity);
     } else if (msg.type === 'bye') {
       games.delete(msg.game);
       if (live?.game === msg.game) stopLive('遊戲的分頁關掉或重新整理了');
@@ -1618,8 +1638,8 @@ window.addEventListener('keydown', (e) => {
   } else if (e.key === ' ') {
     e.preventDefault();
     togglePlay();
-  } else if (e.key === '.') preview.step();
-  else if (e.key === 'r' || e.key === 'R') $('resetBtn').click();
+  } else if (e.key === '.' && !embedded) preview.step();
+  else if ((e.key === 'r' || e.key === 'R') && !embedded) $('resetBtn').click();
   else if (e.key === 'f' || e.key === 'F') tree.fit();
   else if (e.key === 'F9') {
     e.preventDefault();
@@ -1646,10 +1666,15 @@ await refreshFiles();
 scanCustom();
 {
   const fromUrl = new URLSearchParams(location.search).get('file');
-  const want = fromUrl ? fileNameOf(fromUrl) : storage.get(LAST_FILE_KEY);
+  const want = fromUrl ? fileNameOf(fromUrl) : wanted ? null : storage.get(LAST_FILE_KEY);
   if (want && files.some((f) => f.name === want)) await openFile(want);
   else if (fromUrl) toast(`找不到 public/ai/${fromUrl}.bt.json`, true);
 }
+
+started = true;
+if (wanted) void startLive(wanted.game, wanted.entity);
+if (embedded) preview.sleep();
+exposeLiveEditor({ connect: (game, entity) => void startLive(game, entity), isDirty });
 
 // 外部改了檔案（例如在別的分頁存檔）：沒有修改時自動重新載入
 if (import.meta.hot) {

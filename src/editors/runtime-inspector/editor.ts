@@ -17,6 +17,8 @@ import { type DocKind, prefabName, readFile, saveFileText } from '../s3d-editor/
 import { showConfirm } from '../shared/dialog';
 import { h } from '../shared/dom';
 import { requestText } from '../shared/http';
+import { type LiveEditor, liveUrl } from '../shared/liveEditor';
+import { storage } from '../shared/storage';
 import { type Change, applyChanges, changeKey, mergePatch, sceneText, syncPatches, whyNot } from './changes';
 import { RuntimeLink } from './link';
 import { type TreeRow, labelOf, treeRows } from './tree';
@@ -70,7 +72,7 @@ function connect(id: string | null): void {
   renderTree();
   renderInfo();
   if (id) {
-    void pollTree();
+    void pollTree().then(() => findAgain(id));
     void pollInfo();
   }
 }
@@ -557,6 +559,10 @@ const pollEntity = poller(ENTITY_MS, async () => {
   const items = list.map((c) => componentView(e, c.name, c.value, !closed.has(c.name)));
   views = { shape, items };
   renderEntityBar(e);
+  followDebug(
+    e,
+    list.map((c) => c.name),
+  );
   const scroll = $('components').scrollTop;
   $('components').replaceChildren(...items.map((x) => x.el));
   $('components').scrollTop = scroll;
@@ -576,6 +582,16 @@ function componentView(e: number, name: string, value: DebugValue, open: boolean
     };
     summary.append(drop);
   }
+  if (name in DEBUG_PAGES) {
+    const debug = h('button', 'debug', '即時除錯');
+    debug.dataset.debug = name;
+    debug.title = `在遊戲下面打開${DEBUG_PAGES[name].title}，看這個角色目前執行到哪裡`;
+    debug.onclick = (event) => {
+      event.preventDefault();
+      void openDebug(name, e);
+    };
+    summary.append(debug);
+  }
   el.append(summary);
   if (value.t !== 'object') {
     const view = valueRow('值', value, [], { ...hostOf(e, name), readOnly: true });
@@ -593,6 +609,104 @@ function componentView(e: number, name: string, value: DebugValue, open: boolean
     },
   };
 }
+
+// ───────── 行為樹、動畫狀態機的除錯面板 ─────────
+
+/** 有即時除錯的元件 → 編輯器（shared/liveEditor.ts） */
+const DEBUG_PAGES: Record<string, { page: string; title: string }> = {
+  Brain: { page: 'bt-editor', title: '行為樹' },
+  AnimationStateMachine: { page: 'anim-editor', title: '動畫狀態機' },
+};
+/** 面板正在看的角色；遊戲重新載入後用 source 或 name 找回來 */
+let debugging: { component: string; e: number; source: DebugSource | null; name: string } | null = null;
+const debugEditor = () =>
+  (document.querySelector<HTMLIFrameElement>('#debugBody iframe')?.contentWindow as { liveEditor?: LiveEditor } | null)
+    ?.liveEditor;
+
+/** 面板裡有沒存的修改時先問 */
+const mayDrop = async () =>
+  !debugEditor()?.isDirty() ||
+  (await showConfirm('除錯面板裡的修改還沒儲存，要放棄嗎？', { danger: true, ok: '放棄修改' }));
+
+async function openDebug(component: string, e: number): Promise<void> {
+  if (!gameId) return;
+  const { page, title } = DEBUG_PAGES[component];
+  const target = { game: gameId, entity: e };
+  if (debugging?.component !== component) {
+    if (!(await mayDrop())) return;
+    // 換一個 iframe（直接改網址的話，瀏覽器會再問一次要不要離開）
+    const frame = h('iframe');
+    frame.title = title;
+    frame.src = liveUrl(page, target, true);
+    $('debugBody').replaceChildren(frame);
+  } else {
+    const editor = debugEditor();
+    if (editor) editor.connect(target.game, target.entity);
+    else document.querySelector<HTMLIFrameElement>('#debugBody iframe')!.src = liveUrl(page, target, true); // 還在載入
+  }
+  debugging = { component, e, source, name: tree?.entities.find((x) => x.e === e)?.name ?? '' };
+  $('debugTitle').textContent = `${title}：${labelFor(e)} #${e}`;
+  $('debugPanel').hidden = false;
+}
+
+/** 選了另一個也有這種元件的角色：面板跟著換 */
+function followDebug(e: number, components: string[]): void {
+  if (debugging && debugging.e !== e && components.includes(debugging.component))
+    void openDebug(debugging.component, e);
+}
+
+async function closeDebug(): Promise<boolean> {
+  if (!(await mayDrop())) return false;
+  debugging = null;
+  $('debugPanel').hidden = true;
+  $('debugBody').replaceChildren();
+  return true;
+}
+$('debugCloseBtn').onclick = () => void closeDebug();
+$('debugWindowBtn').onclick = async () => {
+  if (!debugging || !gameId) return;
+  const { component, e } = debugging;
+  const url = liveUrl(DEBUG_PAGES[component].page, { game: gameId, entity: e }, false);
+  // 開成視窗而不是分頁：分頁會蓋住遊戲，遊戲就自動暫停了
+  if (await closeDebug()) window.open(url, `hero-live-${component}`, 'popup,width=1280,height=800');
+};
+
+/** 遊戲重新載入後：除錯面板開著時，把原本的角色找回來 */
+async function findAgain(id: string): Promise<void> {
+  const want = debugging;
+  if (!want) return;
+  want.e = -1; // 新的遊戲裡編號可能剛好一樣，也要重新連
+  for (let i = 0; i < 20; i++) {
+    if (id !== gameId || selected !== null || debugging !== want) return;
+    let e: number | null = null;
+    if (want.source) e = await link.ask(id, 'find', want.source).catch(() => null);
+    else if (!want.name)
+      return; // 沒有名字的分不出是哪一個
+    else if (tree) {
+      const type = tree.types.indexOf(want.component);
+      e = tree.entities.find((x) => x.name === want.name && x.c.includes(type))?.e ?? null;
+    }
+    if (e !== null) {
+      await pollTree();
+      if (selected === null) select(e);
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 500)); // 場景可能還在載入
+  }
+}
+
+const DEBUG_H = 'hero-runtime-inspector/debug-height';
+$('debugPanel').style.setProperty('--debug-h', storage.get(DEBUG_H) ?? '');
+$('debugSplit').onpointerdown = (down) => {
+  const split = $('debugSplit');
+  split.setPointerCapture(down.pointerId);
+  split.onpointermove = (event) =>
+    $('debugPanel').style.setProperty('--debug-h', `${$('center').getBoundingClientRect().bottom - event.clientY}px`);
+  split.onpointerup = () => {
+    split.onpointermove = split.onpointerup = null;
+    storage.set(DEBUG_H, $('debugPanel').style.getPropertyValue('--debug-h'));
+  };
+};
 
 // ───────── 狀態、系統、外掛與資源 ─────────
 
@@ -811,6 +925,9 @@ Object.assign(window, {
     },
     get source() {
       return source;
+    },
+    get debugging() {
+      return debugging;
     },
   },
 });

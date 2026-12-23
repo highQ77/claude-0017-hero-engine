@@ -172,6 +172,11 @@ export class BTPreview {
     this.onPlayingChange?.(true);
   }
 
+  /** 整個預覽停下來、不再繪製（嵌在執行期檢查器裡，只看遊戲的狀態時） */
+  sleep(): void {
+    this.engine.pause();
+  }
+
   pause(): void {
     this.playing = false;
     this.engine.time.timeScale = 0;

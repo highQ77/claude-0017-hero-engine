@@ -7,6 +7,9 @@
  *
  *   node tools/check-runtime-inspector.mjs                    檢查 http://localhost:5173/runtime-inspector.html
  *   --url=…                                                    換網址
+ *   --live                                                      只檢查即時除錯（行為樹、動畫狀態機），不跑其他步驟
+ *   --game=/?page=bt                                            遊戲用這個網址（預設 /）
+ *   --scene=bt                                                  連上後載入這個場景（專案的 src/engine.ts 要匯出 scenes）
  *   --shots=資料夾                                              每一步存一張截圖
  *   --slow=50                                                   每幀超過幾毫秒算太慢（看第 95 百分位，預設 50）
  *   --no-gpu                                                    用軟體繪製（沒有 WebGPU）
@@ -24,6 +27,9 @@ const arg = (name, def) => {
 };
 const URL_ = arg('url', 'http://localhost:5173/runtime-inspector.html');
 const SHOTS = arg('shots', '');
+const LIVE = process.argv.includes('--live');
+const GAME = arg('game', '/');
+const SCENE = arg('scene', '');
 const SLOW = Number(arg('slow', '50'));
 const GPU = !process.argv.includes('--no-gpu');
 const CHROME = [
@@ -189,6 +195,7 @@ async function main() {
   await step('打開檢查器，在中間打開遊戲並連線', async () => {
     await waitFor(`!!window.${RI}`, '檢查器');
     await click('#openBtn');
+    if (GAME !== '/') await evaluate(`document.querySelector('#gameFrame').src=${JSON.stringify(GAME)}`);
     await waitFor(`${RI}.info?.state==='running'&&${RI}.tree?.entities.length>5`, '連到遊戲', 160);
     await sleep(1500);
     console.log(
@@ -196,6 +203,114 @@ async function main() {
     );
     await must("document.querySelectorAll('.t-row').length>5", '實體清單沒有畫出來');
   });
+
+  /** 在遊戲裡載入場景（用遊戲自己的 src/engine.ts） */
+  const loadScene = () =>
+    evaluate(
+      `(()=>{const w=document.querySelector('#gameFrame').contentWindow;const u=w.performance.getEntriesByType('resource').map(r=>r.name).find(n=>/\\/src\\/engine\\.ts/.test(n));if(!u)throw new Error('找不到 src/engine.ts');return w.eval('import('+JSON.stringify(u)+').then(m=>m.scenes.load(${JSON.stringify(SCENE).replaceAll('"', '\\"')},{additive:true})).then(()=>true)')})()`,
+    );
+  if (SCENE) await step(`載入場景 ${SCENE}`, loadScene);
+
+  /** 有某個元件的實體 */
+  const having = (component) =>
+    evaluate(
+      `${RI}.tree.entities.filter(x=>x.c.some(i=>${RI}.tree.types[i]===${JSON.stringify(component)})).map(x=>({e:x.e,name:x.name}))`,
+    );
+  const PANEL = "document.querySelector('#debugBody iframe')?.contentDocument";
+  const openDebug = async (component, e) => {
+    await evaluate(`${RI}.select(${e})`);
+    await waitFor(`!!document.querySelector('[data-debug="${component}"]')`, '即時除錯的按鈕');
+    await click(`[data-debug="${component}"]`);
+    await waitFor(`${PANEL}?.querySelector('#liveSelect')?.value.endsWith('|${e}')`, '面板連到這個角色', 100);
+  };
+  if (LIVE) {
+    await sleep(700);
+    const brains = await having('Brain');
+    const machines = await having('AnimationStateMachine');
+    if (!brains.length && !machines.length) throw new Error('遊戲裡沒有行為樹、動畫狀態機');
+    if (brains.length) {
+      await step(`行為樹：${brains.length} 個`, async () => {
+        await openDebug('Brain', brains[0].e);
+        await waitFor(
+          `!!${PANEL}.querySelector('#tree .st-running, #tree .st-success, #tree .st-failure')`,
+          '節點的結果',
+        );
+        await waitFor(`${PANEL}.querySelector('#runStatus').textContent.startsWith('遊戲')`, '執行中的節點');
+        await must("document.querySelector('#gameFrame').offsetHeight>100", '遊戲畫面不見了');
+        await shot('行為樹');
+      });
+      if (brains.length > 1)
+        await step('選另一個角色：面板跟著換', async () => {
+          await evaluate(`${RI}.select(${brains[1].e})`);
+          await waitFor(`${PANEL}.querySelector('#liveSelect').value.endsWith('|${brains[1].e}')`, '換過去');
+        });
+      if (brains[1]?.name)
+        await step('重新載入遊戲：找回同一個角色並重新連線', async () => {
+          const old = await evaluate(`${RI}.gameId`);
+          await click('#openBtn');
+          await waitFor(`${RI}.gameId&&${RI}.gameId!==${JSON.stringify(old)}`, '重新載入', 160);
+          await waitFor(
+            `${RI}.selected!==null&&${PANEL}.querySelector('#liveSelect').value===${RI}.gameId+'|'+${RI}.selected`,
+            '重新連線',
+            160,
+          );
+          await must(
+            `${RI}.tree.entities.find(x=>x.e===${RI}.selected).name===${JSON.stringify(brains[1].name)}`,
+            '找回的不是同一個角色',
+          );
+        });
+    }
+    if (machines.length)
+      await step(`動畫狀態機：${machines.length} 個`, async () => {
+        await openDebug('AnimationStateMachine', machines[0].e);
+        await waitFor(`!!${PANEL}.querySelector('.sm-node.live')`, '目前的狀態');
+        await shot('動畫狀態機');
+        // 暫停遊戲：輸入改得到，而且不會被行為樹馬上蓋掉
+        await click('#pauseBtn');
+        await waitFor(`${RI}.info.state==='paused'`, '暫停');
+        const has = await evaluate(`!!${PANEL}.querySelector('.in-ctl input[type="number"]')`);
+        if (has) {
+          await evaluate(
+            `(()=>{const i=${PANEL}.querySelector('.in-ctl input[type="number"]');i.value='2.5';i.dispatchEvent(new Event('change'));return true})()`,
+          );
+          await sleep(300);
+          const params = await evaluate(
+            `${RI}.link.ask(${RI}.gameId,'entity',{e:${machines[0].e}}).then(d=>JSON.stringify(d.components.find(c=>c.name==='AnimationStateMachine')))`,
+          );
+          if (!params.includes('2.5')) throw new Error('遊戲裡的輸入沒有改');
+        }
+        await click('#stepBtn');
+        await click('#pauseBtn');
+        await waitFor(`${RI}.info.state==='running'`, '繼續');
+      });
+    const alone = machines[0] ? ['anim-editor', machines[0].e] : ['bt-editor', brains[0].e];
+    await step('獨立視窗：完整的編輯器用網址連到同一個角色', async () => {
+      const live = `${await evaluate(`${RI}.gameId`)}|${alone[1]}`;
+      const { result: t2 } = await send('Target.createTarget', {
+        url: new URL(`/${alone[0]}.html?live=${encodeURIComponent(live)}`, URL_).href,
+        newWindow: true,
+      });
+      const { result: a2 } = await send('Target.attachToTarget', { targetId: t2.targetId, flatten: true });
+      const ask = async (expression) =>
+        (await send('Runtime.evaluate', { expression, returnByValue: true }, a2.sessionId)).result?.result?.value;
+      let ok = false;
+      for (let i = 0; i < 100 && !ok; i++) {
+        ok = await ask(`document.querySelector('#liveSelect')?.value===${JSON.stringify(live)}`);
+        if (!ok) await sleep(100);
+      }
+      await send('Target.closeTarget', { targetId: t2.targetId });
+      if (!ok) throw new Error('沒有連到角色');
+    });
+    await step('關閉面板', async () => {
+      await click('#debugCloseBtn');
+      await must(
+        "document.querySelector('#debugPanel').hidden&&!document.querySelector('#debugBody iframe')",
+        '沒有關掉',
+      );
+    });
+    console.log(failed ? '\n✗ 有問題' : '\n✓ 全部通過');
+    return;
+  }
 
   // 會畫出來的實體（優先選沒有物理的）
   let entity = null;

@@ -10,6 +10,7 @@
 import { Color, Euler, MathUtils, Matrix3, Matrix4, Quaternion, Vector2, Vector3, Vector4 } from 'three';
 import type { Engine } from '../core/Engine';
 import type { ComponentType, EcsPlugin, Entity } from '../ecs';
+import { debugIdOf } from './debugBridge';
 import type { Hierarchy } from './Hierarchy';
 import { isPlainObject } from './json';
 import { SceneCodecsKey, SceneIdsKey } from './keys';
@@ -470,7 +471,7 @@ export function startRuntimeDebug(
 ): () => void {
   if (typeof BroadcastChannel === 'undefined' || typeof document === 'undefined') return () => {};
   const channel = new BroadcastChannel(RUNTIME_DEBUG_CHANNEL);
-  const id = Math.random().toString(36).slice(2, 10);
+  const id = debugIdOf(ecs.world);
   const send = (m: RuntimeDebugMessage) => channel.postMessage(m);
   const overlay = createRuntimeOverlay(engine, ecs.world);
   const handlers = createRuntimeDebug(engine, ecs, hierarchy, scenes, overlay, (e) => send({ type: 'picked', id, e }));
