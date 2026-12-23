@@ -123,7 +123,7 @@ export class Example {
     this.height = this.consoleOnly ? 44 : Number(source.dataset.height) || (this.lang === 'xml' ? 240 : 320);
 
     const el = (this.element = document.createElement('figure'));
-    el.className = `example lang-${this.lang}${readOnly ? ' readonly' : ''}`;
+    el.className = `example lang-${this.lang}${readOnly ? ' readonly' : ''}${this.runnable ? '' : ' no-run'}`;
 
     // ── 標題列 ──
     const bar = document.createElement('figcaption');

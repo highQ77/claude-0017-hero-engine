@@ -325,7 +325,7 @@ async function runInBrowser(list) {
       await sleep(1500);
       // 逐一把每個 XML 範例捲到畫面上，等它的預覽建立（最多 3 秒），不靠固定的捲動間隔
       await page.evaluate(`(async () => {
-        const list = [...document.querySelectorAll('.example.lang-xml:not(.readonly)')];
+        const list = [...document.querySelectorAll('.example.lang-xml:not(.no-run)')];
         for (const ex of list) {
           ex.scrollIntoView({ block: 'center' });
           for (let t = 0; t < 60 && !ex.querySelector('canvas') && !ex.classList.contains('has-error'); t++) await new Promise((r) => setTimeout(r, 50));
@@ -333,7 +333,7 @@ async function runInBrowser(list) {
       })()`);
       await sleep(1500);
       const report =
-        await page.evaluate(`JSON.stringify([...document.querySelectorAll('.example.lang-xml:not(.readonly)')].map((ex) => ({
+        await page.evaluate(`JSON.stringify([...document.querySelectorAll('.example.lang-xml:not(.no-run)')].map((ex) => ({
         title: ex.querySelector('.ex-title')?.textContent,
         error: ex.classList.contains('has-error') ? ex.querySelector('.log-error')?.textContent : null,
         canvas: !!ex.querySelector('canvas'),
