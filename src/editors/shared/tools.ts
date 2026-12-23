@@ -9,6 +9,7 @@ export const TOOL_CATEGORIES = [
   { id: 'scene', name: '場景與介面' },
   { id: 'fx', name: '材質、特效與聲音' },
   { id: 'character', name: '角色與動畫' },
+  { id: 'debug', name: '除錯與效能' },
   { id: 'project', name: '專案' },
 ] as const;
 
@@ -208,6 +209,19 @@ export const TOOLS: readonly ToolInfo[] = [
     category: 'character',
     icon: '<circle cx="5" cy="19" r="2.2"/><circle cx="12" cy="12" r="2.2"/><circle cx="19" cy="5" r="2.2"/><path d="m6.6 17.4 3.8-3.8M13.6 10.4l3.8-3.8"/>',
     colors: ['#ff8473', '#c23c32'],
+  },
+
+  // ───── 除錯與效能 ─────
+  {
+    id: 'runtime-inspector',
+    href: '/runtime-inspector.html',
+    target: 'hero-runtime-inspector',
+    name: '檢查器',
+    title: '執行期檢查器',
+    desc: '連到執行中的遊戲：看所有實體與元件的即時數值，直接改、暫停、逐幀，開關系統，看外掛與資源。',
+    category: 'debug',
+    icon: '<path d="M3 12.5h3.5l2-6 3.5 11 2.2-7 1.3 2H21"/>',
+    colors: ['#f28bb0', '#a8325f'],
   },
 
   // ───── 專案 ─────

@@ -1,0 +1,39 @@
+<!-- group: 核心 -->
+<h1>執行期檢查器</h1>
+<p class="lead">執行期檢查器是開發時使用的網頁工具，連到<b>執行中的遊戲</b>：看現在有哪些實體、每個元件的即時數值，直接改了看結果，暫停、逐幀，開關系統。不用在程式裡加 <code>console.log</code>。它只在 <code>node hero dev</code> 時提供，打包後的遊戲不包含連線的程式。</p>
+
+<h2>開啟與連線</h2>
+<p>執行 <code>node hero dev</code> 後打開 <code>/runtime-inspector.html</code>，或在任何一個編輯器頁首按「工具」，選「檢查器」。連到遊戲有兩種方式：</p>
+<ul>
+  <li><b>在這裡打開遊戲</b>：遊戲在檢查器中間執行（網址加 <code>?open=1</code> 會直接打開）。</li>
+  <li><b>另一個視窗</b>：在同一個瀏覽器打開遊戲，會出現在上面的選單。遊戲的視窗被蓋住時引擎會自動暫停，要把兩個視窗並排。</li>
+</ul>
+<p>遊戲要安裝 <code>ScenePlugin</code>（範本預設都有）。遊戲重新整理後會自動連回來。沒有打開檢查器時，遊戲不會多做任何事。</p>
+
+<h2>實體與元件</h2>
+<ul>
+  <li><b>左邊</b>是所有實體，依父子關係排列。沒有名稱（<code>Name</code>）的用元件名稱代替，以斜體顯示。搜尋可以打名稱、元件、場景或 <code>#編號</code>，用空白隔開時要全部符合，例如 <code>enemy rigidbody</code>。方向鍵可以移動、收合。</li>
+  <li><b>右邊</b>是選到的實體的元件，數值會一直更新。自己用 <code>define.component</code> 定義的元件也看得到，不用另外設定。</li>
+  <li>數字可以直接輸入（也接受 <code>1.5*2</code>），或在欄位上左右拖曳；旋轉用度。改過的欄位會標出顏色，按 ↺ 還原那一個，右上角「還原修改」全部還原。</li>
+  <li>指向別的實體的欄位（<code>target</code>、<code>entity</code>…）可以點過去。</li>
+  <li>three.js 的物件、函式、<code>Map</code> 只顯示種類，不能改；<code>Parent</code> 與 <code>SceneMember</code> 只能看。</li>
+</ul>
+<div class="note"><p>改的是<b>記憶體裡的值</b>，遊戲重新整理就恢復，不會寫進場景檔。每幀由系統或物理算出來的值（例如動態剛體的位置）改了馬上會被蓋掉：先在「系統」分頁關掉那個系統，或先暫停。</p></div>
+
+<h2>暫停、逐幀、時間縮放</h2>
+<p>「暫停」之後按「逐幀」，每次往前一個固定步長，適合看碰撞、動畫切換的那一瞬間。暫停時改了數值，按一次「逐幀」畫面才會更新。「時間縮放」就是 <code>engine.time.timeScale</code>，0.1 是慢動作。</p>
+
+<h2>系統、外掛與資源</h2>
+<ul>
+  <li><b>系統</b>：依執行的順序列出（階段、同一階段裡的順序）。取消勾選就停掉那個系統，用來找「是誰在改這個值」。</li>
+  <li><b>外掛與資源</b>：裝了哪些外掛、它們需要什麼；<code>world.setResource</code> 放進去的資源，展開時讀取那一刻的內容。</li>
+</ul>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="自己的元件不用設定就看得到">
+import { define } from '@engine/ecs';
+import { ecs, world } from './engine';
+
+const Patrol = define.component('Patrol', () => ({ speed: 2, waiting: false }));
+world.spawn(Patrol.with({ speed: 3 }));
+// 檢查器的「系統」分頁會出現 patrol，可以單獨關掉
+ecs.each('patrol', [Patrol], (_e, p, time) => { /* … */ });
+</script>

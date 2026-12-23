@@ -62,6 +62,7 @@ const EDITORS = [
   'atlas-editor',
   'procgen-editor',
   'obone-viewer',
+  'runtime-inspector',
   'build-editor',
   'portal',
 ] as const;

@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Hero Engine 執行期檢查器</title>
+    <!-- editor-theme -->
+    <style>
+      /* 共用的色票、按鈕、輸入框、面板標題…在 shared/theme.css；這裡只放檢查器自己的 */
+      main { display: grid; grid-template-columns: 300px minmax(0, 1fr) 360px; min-height: 0; }
+      aside.left input[type="search"] { margin: 8px 10px; }
+      #gameSelect { max-width: 280px; }
+      #stats { font: 11.5px var(--mono); color: var(--text2); white-space: nowrap; }
+      #state { font-size: 11.5px; font-weight: 600; padding: 2px 10px; border-radius: 999px; background: var(--hover); color: var(--text2); white-space: nowrap; }
+      #state.running { background: color-mix(in srgb, var(--green) 22%, transparent); color: var(--text); }
+      #state.paused { background: color-mix(in srgb, var(--yellow) 28%, transparent); color: var(--text); }
+      /* 滑桿 */
+      input[type="range"] { appearance: none; width: 100%; height: 18px; padding: 0; background: transparent; border: 0; box-shadow: none; cursor: pointer; }
+      input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 4px; background: linear-gradient(90deg, var(--accent) var(--fill, 0%), var(--line-hi) var(--fill, 0%)); }
+      input[type="range"]::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; margin-top: -5px; border-radius: 50%;
+        background: var(--handle); border: 2px solid var(--accent); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45); }
+      input[type="range"]::-moz-range-track { height: 4px; border-radius: 4px; background: var(--line-hi); }
+      input[type="range"]::-moz-range-progress { height: 4px; border-radius: 4px; background: var(--accent); }
+      input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: var(--handle); border: 2px solid var(--accent); }
+      #scaleRange { width: 90px; }
+      .v-row .small-btn { justify-self: start; }
+
+      /* ───────── 左：實體（只畫看得到的列） ───────── */
+      #tree { flex: 1; min-height: 0; overflow: auto; position: relative; outline: none; }
+      #treeRows { position: relative; }
+      .t-row { position: absolute; left: 6px; right: 6px; height: 24px; display: flex; align-items: center; gap: 6px; padding-right: 8px; border-radius: var(--radius-sm); font-size: 12.5px; cursor: pointer; white-space: nowrap; }
+      .t-row:hover { background: var(--hover); }
+      .t-row.selected { background: var(--accent-a15); box-shadow: inset 0 0 0 1px var(--accent-a40); }
+      .t-row.dim { opacity: 0.5; }
+      .t-row .arrow { width: 16px; flex: none; text-align: center; color: var(--muted); font-size: 9px; }
+      .t-row .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+      .t-row.unnamed .n { color: var(--text2); font-style: italic; }
+      .t-row small { color: var(--muted); font: 10.5px var(--mono); }
+      #treeFoot { border-top: 1px solid var(--separator); padding: 7px 14px; font-size: 11.5px; color: var(--muted); }
+
+      /* ───────── 中：遊戲畫面與清單（遊戲一直在底下跑，換分頁不會暫停） ───────── */
+      #center { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+      #pages { flex: 1; position: relative; min-height: 0; }
+      #gamePage, .page { position: absolute; inset: 0; background: var(--bg); }
+      .page { overflow: auto; padding: 14px 18px; z-index: 1; }
+      #gameFrame { width: 100%; height: 100%; border: 0; display: block; background: #000; }
+      #welcome { max-width: 520px; margin: 12vh auto 0; padding: 0 20px; line-height: 1.7; }
+      #welcome h2 { font-size: 16px; }
+      table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+      th { text-align: left; color: var(--muted); font-weight: 600; font-size: 11.5px; padding: 5px 8px; border-bottom: 1px solid var(--separator); }
+      td { padding: 4px 8px; border-bottom: 1px solid var(--separator); vertical-align: top; }
+      tr.off td:not(:first-child) { opacity: 0.45; }
+      .page h3 { font-size: 12.5px; margin: 18px 0 6px; }
+      .page h3:first-child { margin-top: 0; }
+
+      /* ───────── 右：元件 ───────── */
+      #components { flex: 1; min-height: 0; overflow: auto; padding: 0 0 24px; }
+      .comp { border-bottom: 1px solid var(--separator); padding: 0 14px 8px; }
+      .comp > summary { font-weight: 650; font-size: 12.5px; padding: 9px 0 6px; cursor: pointer; }
+      .comp.tag > summary { list-style: none; cursor: default; }
+      .comp.tag > summary::after { content: '標籤'; margin-left: 8px; font-weight: 400; font-size: 11px; color: var(--muted); }
+      .v-row { display: grid; grid-template-columns: 96px minmax(0, 1fr) 20px; align-items: center; gap: 6px; min-height: 26px; }
+      .v-row > label { color: var(--text2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .v-row.changed > label { color: var(--accent-hi); font-weight: 650; }
+      .v-undo { visibility: hidden; padding: 0; min-width: 0; }
+      .v-row.changed .v-undo { visibility: visible; }
+      .v-row input[type="checkbox"] { justify-self: start; }
+      .v-num { display: flex; gap: 4px; }
+      .v-num .f-num { flex: 1; }
+      .v-other { color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
+      .v-group { margin: 2px 0; }
+      .v-group > summary { color: var(--text2); font-size: 12px; cursor: pointer; padding: 3px 0; }
+      .v-group > :not(summary) { margin-left: 10px; }
+      .hint { color: var(--muted); font-size: 11.5px; line-height: 1.5; margin: 6px 0; }
+      .f-num { display: flex; align-items: center; min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel2); }
+      .f-num input { width: 100%; min-width: 0; border: 0; background: transparent; box-shadow: none; padding: 2px 6px; font: 11.5px var(--mono); cursor: ew-resize; }
+      .f-num input:focus { cursor: text; }
+      .f-num:focus-within, .f-num.dragging { border-color: var(--accent); }
+      .f-tag { padding-left: 5px; font-size: 10px; font-weight: 700; color: var(--muted); }
+      .f-tag.x { color: var(--red); } .f-tag.y { color: var(--green); } .f-tag.z { color: var(--blue); }
+      .f-vec3 { display: flex; gap: 4px; }
+      .f-vec3 .f-num { flex: 1; }
+      .f-text { width: 100%; padding: 2px 6px; font-size: 12px; }
+
+      #toast { position: fixed; left: 50%; bottom: 40px; transform: translate(-50%, 16px); opacity: 0; z-index: 60; pointer-events: none;
+        padding: 8px 16px; border-radius: var(--radius); background: var(--raise-hi); border: 1px solid var(--error); color: var(--error-text); box-shadow: var(--shadow-md); transition: 0.2s var(--ease); }
+      #toast.show { opacity: 1; transform: translate(-50%, 0); }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="bar-row">
+        <div class="brand"><span class="logo">RUN</span><h1>執行期檢查器</h1></div>
+        <nav class="editor-nav" aria-label="工具"></nav>
+        <div class="divider"></div>
+        <select id="gameSelect" title="連到哪個遊戲（同一個瀏覽器裡開著的）"></select>
+        <button id="openBtn" title="在檢查器中間打開目前專案的遊戲">在這裡打開遊戲</button>
+        <span class="spacer"></span>
+        <button id="revertBtn" title="把這次改過的數值全部改回原本的" disabled>還原修改</button>
+      </div>
+      <div class="bar-row">
+        <span id="state">沒有連線</span>
+        <button id="pauseBtn">暫停</button>
+        <button id="stepBtn" title="暫停時往前一個固定步長">逐幀</button>
+        <div class="divider"></div>
+        <span class="bar-label">時間縮放</span>
+        <input type="range" id="scaleRange" min="0" max="2" step="0.05" value="1" />
+        <button id="scaleBtn" class="ghost mono" title="回到 1 倍">1×</button>
+        <span class="spacer"></span>
+        <span id="stats"></span>
+      </div>
+    </header>
+    <main>
+      <aside class="left">
+        <div class="panel-head"><span class="title">實體</span></div>
+        <input type="search" id="search" placeholder="搜尋名稱、元件、場景、#編號" />
+        <div id="tree" tabindex="0"><div id="treeRows"></div></div>
+        <div id="treeFoot"></div>
+      </aside>
+      <section id="center">
+        <div class="tabs" id="tabs"></div>
+        <div id="pages">
+          <div id="gamePage"><div id="welcome">
+            <h2>連到執行中的遊戲</h2>
+            <p>按「在這裡打開遊戲」，遊戲會在這裡執行；或在同一個瀏覽器的另一個視窗打開遊戲，再從上面的選單選它。</p>
+            <p class="muted">用另一個分頁時，遊戲被蓋住會自動暫停：把兩個視窗並排，或直接在這裡打開。</p>
+          </div></div>
+          <div id="listPage" class="page" hidden></div>
+        </div>
+      </section>
+      <aside class="right">
+        <div class="panel-head"><span class="title" id="entityTitle">元件</span></div>
+        <div id="components"></div>
+      </aside>
+    </main>
+    <div id="toast"></div>
+    <script type="module" src="./editor.ts"></script>
+  </body>
+</html>

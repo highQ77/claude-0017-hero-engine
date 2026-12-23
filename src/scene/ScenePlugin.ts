@@ -4,6 +4,7 @@ import { Hierarchy } from './Hierarchy';
 import { SceneCodecs, transformCodec } from './SceneFile';
 import { SceneCodecsKey, SceneIdsKey } from './keys';
 import { SceneIds } from './SceneIds';
+import { startRuntimeDebug } from './runtimeDebug';
 import { SceneManager } from './SceneManager';
 import { transformSystem } from './Transform';
 
@@ -18,6 +19,7 @@ export class ScenePlugin implements Plugin {
   private _codecs: SceneCodecs | null = null;
   private ids: SceneIds | null = null;
   private ecs: EcsPlugin | null = null;
+  private offDebug: () => void = () => {};
 
   /** 場景管理（註冊、載入、切換場景） */
   get scenes(): SceneManager {
@@ -51,9 +53,13 @@ export class ScenePlugin implements Plugin {
     this.ids = new SceneIds(ecs.world);
     ecs.world.setResource(SceneIdsKey, this.ids);
     ecs.addSystem(transformSystem);
+    // 開發時：執行期檢查器可以看、改這個遊戲（BroadcastChannel）
+    if (import.meta.hot) this.offDebug = startRuntimeDebug(engine, ecs, this._hierarchy, this._scenes);
   }
 
   uninstall(): void {
+    this.offDebug();
+    this.offDebug = () => {};
     this._scenes?.unloadAll();
     this._scenes?.dispose();
     this.ecs?.removeSystem(transformSystem.name);

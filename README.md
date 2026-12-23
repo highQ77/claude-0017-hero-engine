@@ -66,6 +66,7 @@ node hero dev          # 預覽目前選擇的專案（預設 official-demo-000-
 | `/shader-editor` | 著色器編輯器                 |
 | `/material-editor` | 材質編輯器（`.material.json`）：PBR、不受光照、卡通、節點圖的實例 |
 | `/physics-editor` | 物理編輯器：碰撞層、物理材質、重力、布娃娃 |
+| `/runtime-inspector` | 執行期檢查器：連到執行中的遊戲，看、改實體與元件，暫停、逐幀，開關系統 |
 | `/se-editor`     | 音效編輯器                   |
 | `/p-editor`      | 粒子編輯器                   |
 | `/bt-editor`     | 行為樹編輯器（AI）           |

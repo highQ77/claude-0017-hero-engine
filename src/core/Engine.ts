@@ -214,6 +214,11 @@ export class Engine {
     return this.plugins.has(name);
   }
 
+  /** 已安裝的外掛（依安裝順序） */
+  pluginList(): readonly Plugin[] {
+    return [...this.plugins.values()];
+  }
+
   /**
    * 移除外掛
    * @param name 外掛名稱

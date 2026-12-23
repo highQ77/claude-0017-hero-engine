@@ -21,6 +21,8 @@ export class World {
   private readonly pool = new EntityPool();
   /** 以元件 id 為索引 */
   private readonly stores: ComponentStore<unknown>[] = [];
+  /** 以元件 id 為索引（和 stores 一一對應） */
+  private readonly types: ComponentType<unknown>[] = [];
   private readonly queries = new Map<string, Query<readonly ComponentType<unknown>[]>>();
   private readonly queriesByComponent = new Map<number, Query<readonly ComponentType<unknown>[]>[]>();
   private readonly addHooks = new Map<number, Set<ComponentHook<unknown>>>();
@@ -87,6 +89,11 @@ export class World {
   /** 目前的實體數量 */
   get entityCount(): number {
     return this.pool.alive.size;
+  }
+
+  /** 目前所有的實體（除錯工具用；遊戲請用 query） */
+  entities(): IterableIterator<Entity> {
+    return this.pool.alive.values();
   }
 
   /** 銷毀所有實體（資源保留） */
@@ -162,6 +169,29 @@ export class World {
    */
   has(e: Entity, type: ComponentType<unknown>): boolean {
     return this.stores[type.id]?.has(e) ?? false;
+  }
+
+  /**
+   * 實體的所有元件（除錯工具用；遊戲請用 get）
+   * @param e 實體
+   */
+  componentsOf(e: Entity): { type: ComponentType<unknown>; value: unknown }[] {
+    const out: { type: ComponentType<unknown>; value: unknown }[] = [];
+    this.stores.forEach((store, id) => {
+      const value = store.get(e);
+      if (value !== undefined) out.push({ type: this.types[id], value });
+    });
+    return out;
+  }
+
+  /**
+   * 逐一處理用到的每種元件，以及有它的實體（除錯工具用）
+   * @param fn 每種元件呼叫一次：元件、有它的實體
+   */
+  eachComponentType(fn: (type: ComponentType<unknown>, entities: readonly Entity[]) => void): void {
+    this.stores.forEach((store, id) => {
+      if (store.size) fn(this.types[id], store.entities);
+    });
   }
 
   // ───────── 查詢 ─────────
@@ -278,6 +308,11 @@ export class World {
     return this.resources.delete(key);
   }
 
+  /** 目前所有的資源：[鍵, 值]（除錯工具用） */
+  resourceEntries(): IterableIterator<[ResourceKey<unknown>, unknown]> {
+    return this.resources.entries();
+  }
+
   // ───────── 延後執行 ─────────
 
   /**
@@ -299,6 +334,7 @@ export class World {
   private storeOf<T>(type: ComponentType<T>): ComponentStore<T> {
     let store = this.stores[type.id] as ComponentStore<T> | undefined;
     if (!store) this.stores[type.id] = store = new ComponentStore<T>() as ComponentStore<unknown> as ComponentStore<T>;
+    this.types[type.id] ??= type;
     return store;
   }
 

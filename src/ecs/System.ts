@@ -174,6 +174,16 @@ export class EcsPlugin implements Plugin {
     return this.systems.get(name)?.enabled ?? false;
   }
 
+  /** 所有系統（依加入的順序；除錯工具用） */
+  systemList(): { name: string; phase: Phase; priority: number; enabled: boolean }[] {
+    return [...this.systems.values()].map(({ system, enabled }) => ({
+      name: system.name,
+      phase: system.phase ?? 'update',
+      priority: system.priority ?? 0,
+      enabled,
+    }));
+  }
+
   private attach(entry: SystemEntry): void {
     const { system } = entry;
     system.init?.(this.world);
