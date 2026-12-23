@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Hero Engine 資源瀏覽器</title>
+    <!-- editor-theme -->
+    <style>
+      /* 共用的色票、按鈕、面板標題…在 shared/theme.css；這裡只放資源瀏覽器自己的 */
+      main { display: grid; grid-template-columns: 240px minmax(0, 1fr) 360px; min-height: 0; }
+      #search { width: 260px; }
+      #total { font-size: 12px; color: var(--text2); white-space: nowrap; }
+
+      /* ───── 左：種類與資料夾 ───── */
+      aside.left .scroll { flex: 1; min-height: 0; overflow: auto; padding: 0 6px 16px; }
+      .side-head { font-size: 11.5px; font-weight: 650; color: var(--muted); padding: 12px 8px 4px; }
+      .side { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 7px; width: 100%; height: 26px; padding: 0 8px; border-radius: var(--radius-sm); font-size: 12.5px; cursor: pointer; }
+      .side:hover { background: var(--hover); }
+      .side:focus-visible { outline: 2px solid var(--accent); }
+      .side.active { background: var(--accent-a15); box-shadow: inset 0 0 0 1px var(--accent-a40); }
+      .side .i { width: 16px; text-align: center; color: var(--muted); flex: none; }
+      .side .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .side small { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+      /* ───── 中：檔案 ───── */
+      #center { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
+      #chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 9px 14px; border-bottom: 1px solid var(--separator); }
+      .chip { font-size: 12px; padding: 2px 11px; border-radius: 999px; }
+      .chip.active { background: var(--accent-a15); border-color: var(--accent-a40); }
+      #grid { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px 80px; display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px; align-content: start; outline: none; }
+      .card { box-sizing: border-box; height: 158px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel2); overflow: hidden; cursor: pointer; display: flex; flex-direction: column; content-visibility: auto; contain-intrinsic-size: 132px 158px; user-select: none; }
+      .card:hover { border-color: var(--line-hi); }
+      .card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+      .card .pic { flex: 1; min-height: 0; display: grid; place-items: center; position: relative; font-size: 30px; color: var(--muted); background: var(--canvas); }
+      .card .pic img { width: 100%; height: 100%; object-fit: contain; position: absolute; inset: 0; }
+      .card .pic:has(img) span { visibility: hidden; }
+      .checker { background: repeating-conic-gradient(var(--checker-b) 0% 25%, var(--checker-a) 0% 50%) 0 0 / 14px 14px; }
+      .card .cap { padding: 5px 8px 6px; }
+      .card .name { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .card .meta { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; gap: 6px; white-space: nowrap; }
+      .tag { font-size: 10.5px; font-weight: 600; padding: 0 6px; border-radius: 999px; color: var(--text); }
+      .tag.unused { background: color-mix(in srgb, var(--red) 24%, transparent); }
+      .tag.maybe { background: color-mix(in srgb, var(--yellow) 32%, transparent); }
+      .tag.used { background: color-mix(in srgb, var(--green) 22%, transparent); }
+      .tag.source { background: var(--hover-strong); }
+      #none { padding: 40px; text-align: center; }
+      #bar { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-radius: 999px; background: var(--glass-strong); border: 1px solid var(--line-hi); box-shadow: var(--shadow-md); font-size: 12.5px; white-space: nowrap; }
+      #bar[hidden] { display: none; }
+
+      /* ───── 右：一個檔案 ───── */
+      #detail { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px 24px; }
+      .pv { min-height: 60px; }
+      .pv > img, .pv > canvas { display: block; max-width: 100%; max-height: 300px; margin: 0 auto; border-radius: var(--radius-sm); }
+      .pv > canvas.wave { width: 100%; height: 80px; }
+      .pv audio, .pv select { width: 100%; margin-top: 8px; }
+      .pv pre { max-height: 300px; overflow: auto; margin: 0; padding: 10px; font: 11px/1.5 var(--mono); background: var(--code-bg); border: 1px solid var(--line); border-radius: var(--radius-sm); user-select: text; }
+      .pv-row { display: flex; align-items: center; gap: 10px; font-size: 12px; margin-top: 8px; }
+      .pv-row input { flex: 1; }
+      .pv-error { color: var(--error-text); font-size: 12px; padding: 8px 0; }
+      #detail h2 { font-size: 14px; margin: 12px 0 2px; overflow-wrap: anywhere; }
+      #detail .path { font: 11.5px var(--mono); color: var(--muted); overflow-wrap: anywhere; user-select: text; }
+      dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; font-size: 12.5px; margin: 12px 0; }
+      dt { color: var(--muted); } dd { margin: 0; }
+      .acts { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+      .acts button { font-size: 12px; padding: 3px 11px; }
+      #detail h3 { font-size: 12.5px; margin: 16px 0 5px; }
+      .note { font-size: 12px; color: var(--text2); line-height: 1.6; margin: 0 0 6px; }
+      .refs { list-style: none; margin: 0; padding: 0; font: 11.5px/1.7 var(--mono); }
+      .refs li { overflow-wrap: anywhere; }
+      .refs a { color: var(--accent-hi); }
+
+      #trash { position: fixed; inset: 0; z-index: 40; background: var(--scrim); display: grid; place-items: center; }
+      #trash[hidden] { display: none; }
+      #trashBox { width: min(620px, calc(100vw - 40px)); max-height: 76vh; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line-hi); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); }
+      #trashList { overflow: auto; padding: 4px 16px 16px; }
+      .batch { border-bottom: 1px solid var(--separator); padding: 10px 0; font-size: 12.5px; }
+      .batch .row { display: flex; align-items: center; gap: 8px; }
+      .batch .row span { flex: 1; }
+      .batch button { font-size: 12px; padding: 2px 10px; }
+      .batch .files { font: 11px/1.6 var(--mono); color: var(--muted); overflow-wrap: anywhere; margin-top: 4px; }
+
+      #toast { position: fixed; left: 50%; bottom: 70px; transform: translate(-50%, 16px); opacity: 0; z-index: 60; pointer-events: none;
+        padding: 8px 16px; border-radius: var(--radius); background: var(--raise-hi); border: 1px solid var(--line-hi); box-shadow: var(--shadow-md); transition: 0.2s var(--ease); }
+      #toast.error { border-color: var(--error); color: var(--error-text); }
+      #toast.show { opacity: 1; transform: translate(-50%, 0); }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="bar-row">
+        <div class="brand"><span class="logo">AST</span><h1>資源瀏覽器</h1></div>
+        <nav class="editor-nav" aria-label="工具"></nav>
+        <div class="divider"></div>
+        <input type="search" id="search" placeholder="搜尋檔名、資料夾" />
+        <select id="sort" title="排序">
+          <option value="name">依名稱</option>
+          <option value="size">依大小</option>
+          <option value="date">依修改時間</option>
+        </select>
+        <span class="spacer"></span>
+        <span id="total"></span>
+        <button id="refreshBtn" title="重新讀取檔案與使用狀況">重新整理</button>
+        <button id="trashBtn" title="刪除的檔案，可以復原">回收區</button>
+      </div>
+    </header>
+    <main>
+      <aside class="left"><div class="scroll" id="side"></div></aside>
+      <section id="center">
+        <div id="chips"></div>
+        <div id="grid" tabindex="0" role="listbox" aria-label="檔案" aria-multiselectable="true"></div>
+        <div id="bar" hidden>
+          <span id="picked"></span>
+          <button id="clearBtn">取消選取</button>
+          <button id="removeBtn" class="danger">刪除</button>
+        </div>
+      </section>
+      <aside class="right">
+        <div class="panel-head"><span class="title">檔案</span></div>
+        <div id="detail"></div>
+      </aside>
+    </main>
+    <div id="trash" hidden>
+      <div id="trashBox" role="dialog" aria-label="回收區">
+        <div class="panel-head"><span class="title">回收區</span><span class="spacer"></span><button id="trashClose" class="icon-btn ghost" title="關閉（Esc）">✕</button></div>
+        <div id="trashList"></div>
+      </div>
+    </div>
+    <div id="toast"></div>
+    <script type="module" src="./editor.ts"></script>
+  </body>
+</html>

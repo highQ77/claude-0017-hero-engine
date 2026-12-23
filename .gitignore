@@ -13,6 +13,9 @@ projects/para-para-revolution
 # 目前選擇的專案（node hero select）
 .selected-project
 
+# 資源瀏覽器刪除的檔案（可以復原）
+.asset-trash/
+
 # 使用手冊範例檢查的暫存檔（doc/scripts/check-examples.mjs）
 doc/.check/
 doc/.check-api/

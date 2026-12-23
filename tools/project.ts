@@ -29,6 +29,7 @@ import { handleExport } from './project-export';
 import { buildSettingsPlugin } from './build-settings-plugin';
 import { packedFilesPlugin } from './packed-files-plugin';
 import { atlasBuildPlugin } from './atlas-build-plugin';
+import { assetFilesPlugin } from './asset-files-plugin';
 import { atlasFilesPlugin } from './atlas-files-plugin';
 import { procgenFilesPlugin } from './procgen-files-plugin';
 import { particleFilesPlugin } from './particle-files-plugin';
@@ -64,6 +65,7 @@ const EDITORS = [
   'obone-viewer',
   'runtime-inspector',
   'profiler',
+  'asset-browser',
   'build-editor',
   'portal',
 ] as const;
@@ -112,6 +114,7 @@ export function defineProject(projectDir: string): UserConfig {
       atlasFilesPlugin(),
       atlasBuildPlugin(),
       procgenFilesPlugin(),
+      assetFilesPlugin(),
       packedFilesPlugin(),
       skipBundledDracoPlugin(),
       rawOpenCvPlugin(),

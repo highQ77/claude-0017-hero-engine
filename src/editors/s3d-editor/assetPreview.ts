@@ -72,8 +72,8 @@ const formatSize = (bytes: number) =>
       : `${(bytes / 1024 / 1024).toFixed(2)} MB`;
 
 let gltfLoader: Promise<import('three/examples/jsm/loaders/GLTFLoader.js').GLTFLoader> | null = null;
-/** 和引擎一樣的 glTF 載入器（支援 meshopt 壓縮） */
-const loadGltf = async (url: string): Promise<GLTF> => {
+/** 和引擎一樣的 glTF 載入器（支援 meshopt 壓縮；資源瀏覽器也用） */
+export const loadGltf = async (url: string): Promise<GLTF> => {
   gltfLoader ??= (async () => {
     const [{ GLTFLoader }, { MeshoptDecoder }] = await Promise.all([
       import('three/examples/jsm/loaders/GLTFLoader.js'),

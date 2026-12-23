@@ -26,6 +26,7 @@ export const ENGINE_DEPS = [
   '@mediapipe/tasks-vision',
   ...[
     'controls/OrbitControls.js',
+    'environments/RoomEnvironment.js',
     'controls/TransformControls.js',
     // 3D 網頁面板（@engine/web3d）
     'renderers/CSS3DRenderer.js',

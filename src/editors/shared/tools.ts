@@ -237,6 +237,18 @@ export const TOOLS: readonly ToolInfo[] = [
 
   // ───── 專案 ─────
   {
+    id: 'asset-browser',
+    href: '/asset-browser.html',
+    target: 'hero-asset-browser',
+    name: '資源',
+    title: '資源瀏覽器',
+    desc: '看專案的模型、貼圖、聲音與所有檔案的縮圖、大小、被哪裡用到，找出沒用到與重複的檔案並清理。',
+    files: 'public/',
+    category: 'project',
+    icon: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><circle cx="16.5" cy="16.5" r="3"/><path d="m18.8 18.8 2 2"/>',
+    colors: ['#6cc5b0', '#1f7a68'],
+  },
+  {
     id: 'portal',
     href: '/portal.html',
     target: 'hero-portal',

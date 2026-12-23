@@ -27,7 +27,8 @@
     "check:material-editor": "node tools/check-material-editor.mjs",
     "check:physics-editor": "node tools/check-physics-editor.mjs",
     "check:runtime-inspector": "node tools/check-runtime-inspector.mjs",
-    "check:profiler": "node tools/check-profiler.mjs"
+    "check:profiler": "node tools/check-profiler.mjs",
+    "check:asset-browser": "node tools/check-asset-browser.mjs"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.14.0",
