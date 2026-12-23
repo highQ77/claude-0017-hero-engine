@@ -23,7 +23,7 @@ import {
 } from '../projects/hero-museum/src/tower';
 import { WORKS } from '../projects/hero-museum/src/works';
 
-const files = Object.keys(import.meta.glob('../projects/hero-museum/public/works/*.png')).map(
+const files = Object.keys(import.meta.glob('../projects/hero-museum/public/works/*.{png,webp,ktx2}')).map(
   (p) => p.split('/').pop()!,
 );
 
@@ -54,6 +54,7 @@ describe('hero-museum', () => {
   test('作品名稱：檔名轉成標題', () => {
     expect(workTitle('abstract-ink-flow-005.png')).toBe('Abstract Ink Flow 005');
     expect(workTitle('moon-008.png')).toBe('Moon 008');
+    expect(workTitle('moon-008.ktx2')).toBe('Moon 008');
   });
 
   test('提示卡：編號三位數，卡片底部和畫框底部對齊', () => {

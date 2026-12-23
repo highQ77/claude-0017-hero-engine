@@ -12,6 +12,7 @@ import { EcsPlugin } from '@engine/ecs';
 import { ScenePlugin } from '@engine/scene';
 import { RenderPlugin } from '@engine/render';
 import { AssetPlugin } from '@engine/assets';
+import ktx2 from '@engine/assets/ktx2';
 import { AnimationPlugin } from '@engine/animation';
 import { AudioPlugin } from '@engine/audio';
 import { ScriptPlugin } from '@engine/scripts';
@@ -75,7 +76,7 @@ export const postfx = use(
   }),
 );
 /** 資源載入：模型（Model 元件）、貼圖、音效檔 */
-export const assetPlugin = use(new AssetPlugin());
+export const assetPlugin = use(new AssetPlugin({ ktx2 }));
 /** 資源管理：assets.load('models/tree.glb')、assets.get(…) */
 export const assets = assetPlugin.assets;
 /** 3D 文字（Text3D 元件） */

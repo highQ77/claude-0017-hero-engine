@@ -502,10 +502,10 @@ export function merge(parts: MeshData[]): MeshData {
   return out;
 }
 
-/** 檔名 → 作品名稱：abstract-ink-flow-005.png → Abstract Ink Flow 005 */
+/** 檔名 → 作品名稱：abstract-ink-flow-005.ktx2 → Abstract Ink Flow 005 */
 export function workTitle(file: string): string {
   return file
-    .replace(/\.[a-z]+$/i, '')
+    .replace(/\.[a-z0-9]+$/i, '')
     .split('-')
     .map((w) => (/^\d+$/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1)))
     .join(' ');
