@@ -731,6 +731,7 @@ function renderOutput(): void {
     input.value = doc.output?.[key] ?? '';
     if (placeholder) input.placeholder = placeholder;
   }
+  $<HTMLInputElement>('outLayer').value = doc.layer ?? '';
 }
 
 /** 隨機改沒有上鎖的參數（形狀的參數；不改寬度之類的「規格」） */
@@ -1491,6 +1492,13 @@ function bindToolbar(): void {
         f.output = out;
       });
     });
+  $<HTMLInputElement>('outLayer').addEventListener('change', (e) => {
+    const v = (e.target as HTMLInputElement).value.trim();
+    commit((f) => {
+      if (v) f.layer = v;
+      else delete f.layer;
+    });
+  });
 
   window.addEventListener('keydown', (e) => {
     if (dialogOpen()) return;

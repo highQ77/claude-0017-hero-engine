@@ -2,7 +2,8 @@ import type { Engine, Plugin } from '../core/Engine';
 import type { EcsPlugin } from '../ecs';
 import { Hierarchy } from './Hierarchy';
 import { SceneCodecs, transformCodec } from './SceneFile';
-import { SceneCodecsKey } from './keys';
+import { SceneCodecsKey, SceneIdsKey } from './keys';
+import { SceneIds } from './SceneIds';
 import { SceneManager } from './SceneManager';
 import { transformSystem } from './Transform';
 
@@ -15,6 +16,7 @@ export class ScenePlugin implements Plugin {
   private _scenes: SceneManager | null = null;
   private _hierarchy: Hierarchy | null = null;
   private _codecs: SceneCodecs | null = null;
+  private ids: SceneIds | null = null;
   private ecs: EcsPlugin | null = null;
 
   /** 場景管理（註冊、載入、切換場景） */
@@ -46,6 +48,8 @@ export class ScenePlugin implements Plugin {
     this._codecs = new SceneCodecs();
     this._codecs.register(transformCodec);
     ecs.world.setResource(SceneCodecsKey, this._codecs);
+    this.ids = new SceneIds(ecs.world);
+    ecs.world.setResource(SceneIdsKey, this.ids);
     ecs.addSystem(transformSystem);
   }
 
@@ -55,6 +59,8 @@ export class ScenePlugin implements Plugin {
     this.ecs?.removeSystem(transformSystem.name);
     this._hierarchy?.dispose();
     if (this.ecs?.world.getResource(SceneCodecsKey) === this._codecs) this.ecs?.world.removeResource(SceneCodecsKey);
+    if (this.ecs?.world.getResource(SceneIdsKey) === this.ids) this.ecs?.world.removeResource(SceneIdsKey);
+    this.ids = null;
     this._scenes = this._hierarchy = this._codecs = this.ecs = null;
   }
 }

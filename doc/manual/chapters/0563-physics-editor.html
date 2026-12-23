@@ -1,0 +1,65 @@
+<!-- group: 核心 -->
+<h1>物理編輯器</h1>
+<p class="lead">物理編輯器是開發時使用的網頁工具，管整個專案的物理設定：<b>碰撞層</b>（哪些東西會互相碰撞）、<b>物理材質</b>（摩擦、彈性）、<b>重力</b>，以及角色倒下用的<b>布娃娃</b>。關節（門、吊橋、繩子）放在場景裡，用 <a href="#/scene-editor">3D 場景編輯器</a>編輯，說明在<a href="#/physics">物理</a>。它只在 <code>node hero dev</code> 時提供。</p>
+
+<h2>開啟</h2>
+<p>執行 <code>node hero dev</code> 後打開 <code>/physics-editor.html</code>，或在任何一個編輯器頁首按「工具」，選「物理」。上面四個分頁：碰撞層、物理材質、世界、布娃娃。前三個存在同一個檔案 <code>public/physics/project.physics.json</code>（一個專案一份），布娃娃一個角色一個檔案 <code>public/physics/ragdolls/*.ragdoll.json</code>。</p>
+<p>存檔後，執行中的遊戲與場景編輯器馬上套用，不用重新整理。範例：<code>official-demo-002-physics</code>（碰撞層、材質、關節）、<code>official-demo-011-animodel</code>（布娃娃）。</p>
+
+<h2>碰撞層</h2>
+<p>每個碰撞體屬於一層（<code>Collider</code> 的 <code>layer</code>），最多 16 層，第一層固定叫 <code>default</code>。矩陣決定兩層之間的關係，點格子切換，按住拖曳可以一次改很多格：</p>
+<table>
+  <tr><th>關係</th><th>結果</th><th>用在</th></tr>
+  <tr><td><b>碰撞</b></td><td>互相擋住，有碰撞事件（預設）</td><td>玩家與牆</td></tr>
+  <tr><td><b>只偵測</b></td><td>互相穿過，但有碰撞事件</td><td>玩家與金幣、車子與檢查點</td></tr>
+  <tr><td><b>不碰撞</b></td><td>完全不理，也沒有事件（最省效能）</td><td>子彈與自己人、屍體與玩家</td></tr>
+</table>
+<ul>
+  <li>「範本」有一般遊戲、射擊動作、賽車三種，套用後再改。</li>
+  <li>改名、刪除層：存檔時，場景檔、預製物件、程序生成、布娃娃裡用到的地方一起改；程式裡寫到的不會自動改，會列出來提醒。</li>
+  <li>專案有叫 <code>terrain</code> 的層時，地形自動加的碰撞體就放在那一層。<a href="#/procgen-editor">程序生成工具</a>的「碰撞層」決定烘焙出來的碰撞體在哪一層。</li>
+</ul>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="在程式裡用碰撞層">
+world.add(bullet, Collider, { shape: 'sphere', radius: 0.05, layer: 'player-bullet' });
+// 射線、範圍查詢只看某幾層
+physics.raycast(from, direction, 50, { layers: ['enemy', 'terrain'] });
+physics.overlapSphere(center, 5, { layers: ['enemy'] });
+// AI 的視線只會被這些層擋住（玻璃看得穿）
+sense.canSee(world, guard, player, { range: 20, layers: ['terrain'] });
+</script>
+
+<h2>物理材質</h2>
+<p>摩擦、彈性、密度取一個名字，很多碰撞體共用（<code>Collider</code> 的 <code>material</code>），改一次全部跟著變。中間的測試場用真的物理跑：球從高處落下看彈性，箱子放在斜坡上看摩擦，斜坡角度可以調。</p>
+<ul>
+  <li>內建起點：冰、木頭、金屬、石頭、橡膠、彈跳床、泥巴、光滑（角色）。</li>
+  <li><b>合併規則</b>：兩個東西相碰時，兩邊的摩擦（彈性）合成一個。預設取平均；冰用「取小」，不管鞋底多澀都會滑；彈跳床用「取大」，什麼東西都彈得起來。兩邊的規則不同時，依「平均、取小、相乘、取大」的順序用後面的那個。</li>
+  <li>有指定材質時，蓋過碰撞體自己的 <code>friction</code>、<code>restitution</code>；材質有寫密度時也蓋過 <code>density</code>。</li>
+</ul>
+
+<h2>世界</h2>
+<p>重力（有地球、月球、火星等可以選）與預設值：碰撞體沒有寫層、材質時用哪一個。<code>PhysicsPlugin.create({ gravity })</code> 有寫重力時，以程式為準。</p>
+
+<h2>布娃娃</h2>
+<p>角色被打倒、從高處掉下來時，骨頭改由物理控制。先選有骨架的模型，按「自動產生」：依骨頭的名稱找出頭、身體、手、腳（支援 Mixamo、VRM、Blender、Unreal 的命名），做出每一段的碰撞形狀、質量與關節。看不懂的骨架會說缺哪個部位。</p>
+<ol>
+  <li>在畫面或清單選一段，右邊改形狀、大小、質量、關節範圍。勾「左右一起」時，改左手，右手也跟著改。</li>
+  <li>膝蓋、手肘是<b>鉸鏈</b>（只往一個方向彎），其他是<b>球窩</b>：「擺動」是往旁邊的角度，「扭轉」是繞著骨頭轉的角度。畫面上會畫出範圍。</li>
+  <li>按「試摔」看倒下的樣子，倒下後可以用滑鼠推；「站回去」恢復。</li>
+  <li>存檔，在場景編輯器給模型加上「布娃娃」元件，選這個檔案（空白時引擎依骨頭名稱自動產生）。</li>
+</ol>
+<script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="倒下與站起來">
+// engine.ts：放在物理之後
+export const ragdolls = use(new RagdollPlugin()).ragdolls;
+
+// 遊戲裡
+world.add(npc, Ragdoll, { src: 'physics/ragdolls/soldier.ragdoll.json' });
+world.require(npc, Ragdoll).active = true;                     // 倒下
+ragdolls.applyImpulse(npc, { x: 0, y: 60, z: -200 }, 'Head');  // 從哪一根骨頭推（省略時推整個人）
+world.require(npc, Ragdoll).active = false;                    // 花 blend 秒混回動畫
+</script>
+<ul>
+  <li>倒下時，角色自己的碰撞體自動關掉，恢復時還原；角色會搬到倒下的位置（<code>follow: false</code> 時留在原地）。</li>
+  <li>射線打到布娃娃的某一段時，用 <code>world.get(hit.entity, RagdollPart)</code> 查是哪個角色（<code>owner</code>）、哪根骨頭（<code>bone</code>）。</li>
+  <li>設定檔可以指定碰撞層（例如 <code>corpse</code>），讓屍體不擋路。</li>
+  <li>一個人形大約是 14 個剛體，同時倒下很多人時，把躺一陣子的換回動畫或移除。</li>
+</ul>

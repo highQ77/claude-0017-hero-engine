@@ -10,11 +10,12 @@
  *   close                             → 釋放，結束 Worker
  */
 import type RAPIER from '@dimforge/rapier3d-compat';
-import { BODY_STRIDE, type PhysicsOp, applySettings, descFromSpec } from './physicsShapes';
+import { BODY_STRIDE, type PhysicsOp, applyProps, applySettings, descFromSpec, describeProps } from './physicsShapes';
+import { type BuiltJoint, type JointSpec, applyMotor, buildJoint, destroyJoint } from './joints';
 
 /** 主執行緒送來的訊息 */
 export type PhysicsRequest =
-  | { type: 'init'; gravity: { x: number; y: number; z: number } }
+  | { type: 'init'; gravity: { x: number; y: number; z: number }; solverIterations?: number }
   | { type: 'steps'; id: number; steps: { ops: PhysicsOp[]; dt: number }[] }
   | { type: 'close' };
 
@@ -44,6 +45,8 @@ let rapier: typeof RAPIER | null = null;
 let world: RAPIER.World | null = null;
 let queue: RAPIER.EventQueue | null = null;
 const bodies = new Map<number, { body: RAPIER.RigidBody; dynamic: boolean }>();
+/** Joint 元件的實體 → 關節 */
+const joints = new Map<number, { built: BuiltJoint; kind: JointSpec['kind'] }>();
 const colliders = new Map<number, RAPIER.Collider>();
 /** 碰撞體 handle → 實體 */
 const owners = new Map<number, number>();
@@ -79,12 +82,8 @@ function apply(op: PhysicsOp): void {
       desc
         .setTranslation(op.t[0], op.t[1], op.t[2])
         .setRotation({ x: op.r[0], y: op.r[1], z: op.r[2], w: op.r[3] })
-        .setFriction(op.props.friction)
-        .setRestitution(op.props.restitution)
-        .setDensity(op.props.density)
-        .setSensor(op.props.sensor)
-        .setCollisionGroups(op.props.groups)
         .setActiveEvents(op.events ? r.ActiveEvents.COLLISION_EVENTS : r.ActiveEvents.NONE);
+      describeProps(desc, op.props);
       if (op.props.sensor) desc.setActiveCollisionTypes(r.ActiveCollisionTypes.ALL);
       const parent = op.owner !== null ? bodies.get(op.owner)?.body : undefined;
       const c = w.createCollider(desc, parent);
@@ -94,12 +93,7 @@ function apply(op: PhysicsOp): void {
     }
     case 'props': {
       const c = colliders.get(op.e);
-      if (!c) return;
-      c.setFriction(op.props.friction);
-      c.setRestitution(op.props.restitution);
-      if (c.density() !== op.props.density) c.setDensity(op.props.density);
-      c.setSensor(op.props.sensor);
-      c.setCollisionGroups(op.props.groups);
+      if (c) applyProps(c, op.props);
       return;
     }
     case 'colliderPose': {
@@ -128,6 +122,24 @@ function apply(op: PhysicsOp): void {
       owners.delete(c.handle);
       w.removeCollider(c, true);
       colliders.delete(op.e);
+      return;
+    }
+    case 'joint': {
+      const built = buildJoint(r, w, op.spec, (e) => bodies.get(e)?.body);
+      if (built) joints.set(op.e, { built, kind: op.spec.kind });
+      return;
+    }
+    case 'motor': {
+      const j = joints.get(op.e);
+      if (!j) return;
+      applyMotor(j.built, j.kind, op.motor);
+      j.built.joints[0]?.body2().wakeUp();
+      return;
+    }
+    case 'removeJoint': {
+      const j = joints.get(op.e);
+      if (j) destroyJoint(w, j.built);
+      joints.delete(op.e);
       return;
     }
     case 'pose': {
@@ -166,6 +178,7 @@ scope.addEventListener('message', async (e) => {
       rapier = m.default;
       await rapier.init();
       world = new rapier.World(msg.gravity);
+      if (msg.solverIterations) world.numSolverIterations = msg.solverIterations;
       queue = new rapier.EventQueue(true);
       scope.postMessage({ type: 'ready' });
     } else if (msg.type === 'steps') {

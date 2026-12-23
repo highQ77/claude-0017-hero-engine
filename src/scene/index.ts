@@ -13,7 +13,8 @@ import {
 import { stringifySceneXml } from './SceneXml';
 export { stringifySceneXml } from './SceneXml';
 export { Parent, Hierarchy, HierarchyKey } from './Hierarchy';
-export { HeightfieldKey, MeshGeometryKey, SceneCodecsKey } from './keys';
+export { HeightfieldKey, MeshGeometryKey, SceneCodecsKey, SceneIdsKey } from './keys';
+export type { SceneIds } from './SceneIds';
 export type { HeightfieldShape, HeightfieldSource } from './keys';
 export { Name } from './Name';
 export type { MeshGeometrySource } from './keys';

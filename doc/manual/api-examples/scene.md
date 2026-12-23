@@ -768,3 +768,28 @@ console.log(stringifySceneXml(writeSceneFile(world, [e], options)));
 const messages: ScenePreviewMessage[] = [{ type: 'request' }, { type: 'saved', path: 'scenes/main.xml', reload: true }];
 for (const m of messages) console.log(m.type, m.type === 'saved' ? m.path : '');
 ```
+
+## SceneIds
+場景檔裡的 id 對應到哪個實體（`SceneIdsKey`）。元件用 id 指向別的實體時用它查，例如關節的 `target`；同一個預製物件的實例裡面優先。
+
+```ts
+const file = parseSceneFile(`<Scene version="1"><Entity id="door"><Transform position="1 0 0"/></Entity><Entity id="frame"><Transform/></Entity></Scene>`);
+const spawned = spawnSceneFile(world, file);
+const ids = world.requireResource(SceneIdsKey);
+const door = spawned.entities.get('door')!;
+console.log('從門找門框：', ids.resolve('frame', door) === spawned.entities.get('frame'));
+console.log('沒有的 id：', ids.resolve('window', door));
+```
+
+## SceneIdsKey
+系統裡用 `world.getResource(SceneIdsKey)` 取得「場景檔的 id → 實體」。
+
+```ts
+// 自己建立的實體也可以登記，之後用 id 找
+const lamp = world.spawn(Transform.at(0, 2, 0));
+const ids = world.requireResource(SceneIdsKey);
+const forget = ids.register(new Map([['lamp', lamp]]));
+console.log('找到：', ids.resolve('lamp') === lamp);
+forget();
+console.log('取消登記之後：', ids.resolve('lamp'));
+```

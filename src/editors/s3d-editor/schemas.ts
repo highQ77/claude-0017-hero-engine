@@ -9,7 +9,8 @@ import { Transform } from '../../scene';
 import { Camera, CameraLayers, CameraViewport, Light, RenderLayer } from '../../render';
 import { Model } from '../../assets';
 import { AnimationStateMachine, Animator } from '../../animation';
-import { Collider, RigidBody } from '../../physics/components';
+import { Collider, Joint, RigidBody } from '../../physics/components';
+import { Ragdoll } from '../../ragdoll/components';
 import { ParticleEmitter, ParticleFx } from '../../particles';
 import { AudioSource } from '../../audio';
 import { Text3D } from '../../text3d';
@@ -44,7 +45,12 @@ export type SuggestKind =
   | 'anims'
   | 'animevs'
   | 'terrains'
-  | 'postfx';
+  | 'postfx'
+  /** 物理設定檔的碰撞層、物理材質；場景裡的物件 id；布娃娃設定檔 */
+  | 'physicsLayers'
+  | 'physicsMaterials'
+  | 'entities'
+  | 'ragdolls';
 
 export interface FieldDef {
   key: string;
@@ -86,6 +92,9 @@ const kindOf =
   (key: string, ...values: string[]) =>
   (v: Record<string, unknown>) =>
     values.includes(v[key] as string);
+
+/** 關節：有馬達的鉸鏈、滑軌 */
+const hasMotor = (v: Record<string, unknown>) => v.motor === true && (v.type === 'hinge' || v.type === 'slider');
 const kindIs = (...kinds: string[]) => kindOf('kind', ...kinds);
 
 export const SCHEMAS: readonly ComponentSchema[] = [
@@ -332,10 +341,154 @@ export const SCHEMAS: readonly ComponentSchema[] = [
         when: kindOf('shape', 'capsule', 'cylinder', 'cone'),
       },
       { key: 'offset', label: '位移', kind: 'vec3', step: 0.05 },
-      { key: 'friction', label: '摩擦力', kind: 'number', step: 0.05, min: 0 },
-      { key: 'restitution', label: '彈性', kind: 'number', step: 0.05, min: 0, max: 1 },
+      {
+        key: 'layer',
+        label: '碰撞層',
+        kind: 'text',
+        suggest: 'physicsLayers',
+        placeholder: '預設的層',
+        hint: '在物理編輯器設定哪些層會互相碰撞',
+      },
+      {
+        key: 'material',
+        label: '物理材質',
+        kind: 'text',
+        suggest: 'physicsMaterials',
+        placeholder: '沒有（用下面的數字）',
+        hint: '摩擦力、彈性改用物理編輯器裡的這份材質',
+      },
+      { key: 'friction', label: '摩擦力', kind: 'number', step: 0.05, min: 0, when: (v) => !v.material },
+      { key: 'restitution', label: '彈性', kind: 'number', step: 0.05, min: 0, max: 1, when: (v) => !v.material },
       { key: 'density', label: '密度', kind: 'number', step: 0.1, min: 0 },
       { key: 'sensor', label: '感應器', kind: 'bool', hint: '只偵測重疊、不產生碰撞（觸發區域）' },
+      { key: 'events', label: '碰撞事件', kind: 'bool', hint: '碰到東西時通知（onCollision）；兩邊有一個打開就會有' },
+    ],
+  },
+  {
+    name: 'Joint',
+    label: '關節',
+    type: Joint,
+    fields: [
+      {
+        key: 'type',
+        label: '種類',
+        kind: 'select',
+        options: [
+          ['hinge', '鉸鏈（門、輪子）'],
+          ['slider', '滑軌（電梯、抽屜）'],
+          ['ball', '球窩（鏈子、吊燈）'],
+          ['fixed', '固定（黏在一起）'],
+          ['rope', '繩子（不超過長度）'],
+          ['spring', '彈簧'],
+        ],
+      },
+      {
+        key: 'target',
+        label: '接在',
+        kind: 'text',
+        suggest: 'entities',
+        placeholder: '世界（固定的位置）',
+        hint: '另一邊的物件 id；空白是接在世界上固定的位置',
+      },
+      { key: 'anchor', label: '接點', kind: 'vec3', step: 0.05, hint: '在這個物件的座標' },
+      {
+        key: 'axis',
+        label: '軸',
+        kind: 'vec3',
+        step: 0.1,
+        hint: '在這個物件的座標；鉸鏈繞著它轉，滑軌沿著它移動，球窩是扭轉的軸',
+        when: kindOf('type', 'hinge', 'slider', 'ball'),
+      },
+      {
+        key: 'autoAnchor',
+        label: '自動對準',
+        kind: 'bool',
+        hint: '另一邊的接點用一開始擺放的位置算',
+        when: kindOf('type', 'hinge', 'slider', 'ball', 'fixed'),
+      },
+      {
+        key: 'targetAnchor',
+        label: '另一邊接點',
+        kind: 'vec3',
+        step: 0.05,
+        hint: '在另一邊的座標；接在世界上時是世界座標',
+        when: (v) => v.type === 'rope' || v.type === 'spring' || v.autoAnchor === false,
+      },
+      { key: 'length', label: '長度', kind: 'number', step: 0.1, min: 0, when: kindOf('type', 'rope', 'spring') },
+      { key: 'stiffness', label: '彈力', kind: 'number', step: 5, min: 0, when: kindOf('type', 'spring') },
+      { key: 'damping', label: '阻尼', kind: 'number', step: 0.5, min: 0, when: kindOf('type', 'spring') },
+      { key: 'limited', label: '限制範圍', kind: 'bool', when: kindOf('type', 'hinge', 'slider', 'ball') },
+      {
+        key: 'min',
+        label: '最小',
+        kind: 'number',
+        step: 1,
+        hint: '度（滑軌是公尺；球窩是扭轉）',
+        when: (v) => v.limited === true && ['hinge', 'slider', 'ball'].includes(String(v.type)),
+      },
+      {
+        key: 'max',
+        label: '最大',
+        kind: 'number',
+        step: 1,
+        hint: '度（滑軌是公尺；球窩是扭轉）',
+        when: (v) => v.limited === true && ['hinge', 'slider', 'ball'].includes(String(v.type)),
+      },
+      {
+        key: 'swing',
+        label: '擺動角度',
+        kind: 'number',
+        step: 1,
+        min: 0,
+        max: 179,
+        when: (v) => v.limited === true && v.type === 'ball',
+      },
+      { key: 'motor', label: '馬達', kind: 'bool', when: kindOf('type', 'hinge', 'slider') },
+      {
+        key: 'motorVelocity',
+        label: '馬達速度',
+        kind: 'number',
+        step: 5,
+        hint: '度／秒（滑軌是公尺／秒）',
+        when: hasMotor,
+      },
+      {
+        key: 'motorPosition',
+        label: '停在',
+        kind: 'number',
+        step: 1,
+        hint: '度（滑軌是公尺）；要給「拉回力道」才會停在這裡',
+        when: hasMotor,
+      },
+      { key: 'motorStiffness', label: '拉回力道', kind: 'number', step: 10, min: 0, when: hasMotor },
+      {
+        key: 'motorDamping',
+        label: '馬達力道',
+        kind: 'number',
+        step: 10,
+        min: 0,
+        hint: '追上速度的力道',
+        when: hasMotor,
+      },
+      { key: 'collide', label: '互相碰撞', kind: 'bool', hint: '接在一起的兩個物件要不要碰撞' },
+    ],
+  },
+  {
+    name: 'Ragdoll',
+    label: '布娃娃',
+    type: Ragdoll,
+    fields: [
+      {
+        key: 'src',
+        label: '設定檔',
+        kind: 'text',
+        suggest: 'ragdolls',
+        placeholder: '自動（依骨頭名稱）',
+        hint: '在物理編輯器的「布娃娃」做；空白時依骨頭名稱自動產生',
+      },
+      { key: 'active', label: '一開始就倒下', kind: 'bool', hint: '試玩時馬上看得到；平常由程式打開' },
+      { key: 'blend', label: '站起來秒數', kind: 'number', step: 0.1, min: 0, hint: '恢復時混回動畫的時間' },
+      { key: 'follow', label: '留在倒下的位置', kind: 'bool', hint: '關掉時恢復後回到原本站的地方' },
     ],
   },
   {
@@ -861,6 +1014,8 @@ export const NEW_COMPONENT: Record<string, unknown> = {
   Model: { castShadow: true },
   RigidBody: {},
   Collider: {},
+  Joint: {},
+  Ragdoll: {},
   Animator: {},
   AnimationStateMachine: {},
   ParticleEmitter: {},

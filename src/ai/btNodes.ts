@@ -275,6 +275,14 @@ function warnOnce(ctx: BTLeafContext, key: string, message: string): void {
 
 // ───────── 節點定義 ─────────
 
+/** 'default, terrain' → ['default', 'terrain']；空白是 undefined（全部） */
+function layerNames(text: unknown): string[] | undefined {
+  const names = String(text ?? '')
+    .split(/[,，、\s]+/)
+    .filter(Boolean);
+  return names.length ? names : undefined;
+}
+
 const num = (label: string, def: number, extra: Partial<BTParamDef> = {}): BTParamDef => ({
   type: 'number',
   label,
@@ -428,6 +436,13 @@ const BUILTIN_DEFS: BTNodeDef[] = [
           ['none', '不檢查'],
         ],
       },
+      layers: {
+        type: 'string',
+        label: '擋視線的層',
+        default: '',
+        optional: true,
+        hint: '遮擋是「物理」時：物理編輯器的碰撞層名稱，用逗號分開（例如 default,terrain）；空白是全部都會擋',
+      },
       store: { type: 'key', label: '存實體到', default: '', optional: true, keyTypes: ['entity'] },
       storePosition: { type: 'key', label: '存位置到', default: '', optional: true, keyTypes: ['vec3'] },
     },
@@ -445,6 +460,7 @@ const BUILTIN_DEFS: BTNodeDef[] = [
         fov: p.fov as number,
         eyeHeight: p.eyeHeight as number,
         occlusion: occlusion === 'physics',
+        layers: layerNames(p.layers),
       });
       if (!sees) return false;
       if (occlusion === 'navgrid') {

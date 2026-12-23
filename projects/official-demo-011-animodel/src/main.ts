@@ -2,7 +2,7 @@
  * official-demo-011-animodel：3D 模型動畫（有骨架的 glTF）的完整用法。
  *
  * 模型是 public/models/Soldier.glb（Mixamo 的骨架，附帶 Idle、Walk、Run、TPose 四個片段）。
- * 五個分頁，每一頁是一個場景（切換分頁時換場景）：
+ * 六個分頁，每一頁是一個場景（切換分頁時換場景）：
  *   ① 片段（clip）：Model 載入模型與片段，Animator 播放、速度、交叉淡化、循環、暫停
  *   ② 混合樹（blend）：動畫編輯器存的狀態機檔案（anims/soldier.animsm.json），輸入 speed 連續混合 Idle／Walk／Run；
  *      地面依速度往後捲（跑步機）
@@ -12,6 +12,7 @@
  *      事件檔案 anims/soldier.animev.json 在著地的那一格發出 step 事件（自動播放腳步聲），程式在腳的位置留下腳印。
  *      片段本身會往前走（Mixamo 下載時不勾 In Place）時改用 Animator 的 rootMotion: 'apply'，不用自己移動。
  *   ⑤ 行為樹（bt）：ai/soldier.bt.json 用動畫節點驅動同一個狀態機，程式不用寫邏輯
+ *   ⑥ 布娃娃（ragdoll）：physics/ragdolls/soldier.ragdoll.json（物理編輯器做的），點士兵把他打倒，再混回動畫站起來
  *
  * 程式寫的補間、時間軸、create.clip 組動作、程式裡定義的狀態機在 official-demo-001-animation。
  * 介面在 public/ui/scene.xml（左邊的說明面板）；這裡是每一頁的 3D 內容與按鈕的處理函式。
@@ -29,19 +30,22 @@ import {
 import { Model } from '@engine/assets';
 import { type Entity, NULL_ENTITY } from '@engine/ecs';
 import { Vector3 } from '@engine/math';
+import { Collider, RigidBody } from '@engine/physics';
 import { PluginManager } from '@engine/plugins';
 import perfMonitor from '@engine/packages/perf-monitor';
+import { Ragdoll, RagdollPart } from '@engine/ragdoll';
 import { OrbitControl, type OrbitControlData, SceneObject, spawn } from '@engine/render';
 import { type Scene, Transform, math } from '@engine/scene';
 import * as ui2d from '@engine/ui2d';
 import type { UILabel, UIProgressBar, UISelect, UISlider, UIStackView, UIToggle } from '@engine/ui2d';
-import { engine, input, scenes, ui, world } from './engine';
+import { engine, input, physics, ragdolls, render, scenes, ui, world } from './engine';
 
 const MODEL = 'models/Soldier.glb';
 const SM = 'anims/soldier.animsm.json';
 const SM_UPPER = 'anims/soldier-upper.animsm.json';
 const EVENTS = 'anims/soldier.animev.json';
 const BT = 'ai/soldier.bt.json';
+const RAGDOLL = 'physics/ragdolls/soldier.ragdoll.json';
 
 // ───────── 共用：舞台（燈光、地面）、每頁的攝影機、士兵 ─────────
 
@@ -53,6 +57,13 @@ scenes.persist(
     rotation: [-Math.PI / 2, 0, 0],
     receiveShadow: true,
   }),
+);
+// 地板的碰撞體（布娃娃那一頁用）
+scenes.persist(
+  world.spawn(
+    Transform.at(0, -0.5, 0),
+    Collider.with({ shape: 'cylinder', radius: 12, halfHeight: 0.5, events: false }),
+  ),
 );
 
 /** 這一頁的攝影機（可以用滑鼠轉動；換頁時跟著場景移除） */
@@ -339,9 +350,67 @@ const btScene: Scene = {
   },
 };
 
+// ───────── ⑥ 布娃娃 ─────────
+
+const ragdollPage = { soldiers: [] as Entity[] };
+
+/** 倒下：打開 Ragdoll 的 active，從 push 的方向推一下（bone：打到哪根骨頭） */
+function knock(e: Entity, push: Vector3, bone?: string): void {
+  world.require(e, Ragdoll).active = true;
+  ragdolls.applyImpulse(e, push, bone);
+}
+/** 站起來：物理的姿勢花 blend 秒混回動畫 */
+function standUp(): void {
+  for (const e of ragdollPage.soldiers) {
+    const r = world.require(e, Ragdoll);
+    r.blend = num('ragdollBlend');
+    r.active = false;
+  }
+}
+
+const ragdollScene: Scene = {
+  name: 'ragdoll',
+  setup() {
+    camera([0, 2.4, -6.5], [0, 0.8, 0]);
+    ragdollPage.soldiers = [0, 1.7, 4.3].map((speed, i) => {
+      const e = soldier((i - 1) * 1.8, 0, 0);
+      world.add(e, AnimationStateMachine, { src: SM, params: { speed } });
+      // 站著時用膠囊當碰撞體（點得到）；倒下時引擎會自動關掉它，換成每一段骨頭的碰撞體
+      world.add(e, RigidBody, { type: 'kinematic' });
+      world.add(e, Collider, { shape: 'capsule', radius: 0.3, halfHeight: 0.6, offset: { x: 0, y: 0.9, z: 0 } });
+      world.add(e, Ragdoll, { src: RAGDOLL });
+      return e;
+    });
+    let press: { x: number; y: number } | null = null;
+    pageUpdate = () => {
+      if (input.wasPressed('Mouse:Left')) press = { x: input.pointer.x, y: input.pointer.y };
+      if (input.wasReleased('Mouse:Left') && press) {
+        // 點一下（幾乎沒移動）：從攝影機往滑鼠的方向打
+        const click = Math.hypot(input.pointer.x - press.x, input.pointer.y - press.y) < 6;
+        press = null;
+        const cam = render.activeCameraObject;
+        if (click && cam) {
+          const from = cam.getWorldPosition(new Vector3());
+          const dir = new Vector3(input.pointer.ndcX, input.pointer.ndcY, 0.5).unproject(cam).sub(from).normalize();
+          const hit = physics.raycast(from, dir, 50);
+          const part = hit && world.get(hit.entity, RagdollPart);
+          const push = dir.multiplyScalar(num('ragdollForce'));
+          // 已經倒下的：打到哪一段就推哪一段；站著的：打倒
+          if (part) ragdolls.applyImpulse(part.owner, push.multiplyScalar(0.3), part.bone);
+          else if (hit && ragdollPage.soldiers.includes(hit.entity)) knock(hit.entity, push);
+        }
+      }
+      text(
+        'ragdollInfo',
+        ragdollPage.soldiers.map((e, i) => `士兵 ${i + 1}：${world.get(e, Ragdoll)?.status ?? '-'}`).join('\n'),
+      );
+    };
+  },
+};
+
 // ───────── 分頁切換 ─────────
 
-scenes.register(clipScene, blendScene, layerScene, rootScene, btScene);
+scenes.register(clipScene, blendScene, layerScene, rootScene, btScene, ragdollScene);
 let currentPage = '';
 function showPage(name: string): void {
   if (name === currentPage) return;
@@ -386,6 +455,18 @@ ui.setHandlers({
     const sm = smOf(layerPage.upper);
     if (sm) play.setInput(sm, 'arms', Number(e.value));
   },
+  // ⑥ 布娃娃
+  ragdollFall: () => {
+    for (const e of ragdollPage.soldiers) if (!world.require(e, Ragdoll).active) knock(e, new Vector3());
+  },
+  ragdollBlast: () => {
+    // 從前面的地上往後上方炸飛
+    for (const e of ragdollPage.soldiers) {
+      const x = world.require(e, Transform).position.x;
+      knock(e, new Vector3(x * 0.3, 0.8, 1).normalize().multiplyScalar(num('ragdollForce') * 1.5));
+    }
+  },
+  ragdollStand: () => standUp(),
 });
 
 // 效能監視器（FPS、每幀時間、各階段 CPU、GPU 繪製統計）：按 ` 鍵顯示／隱藏

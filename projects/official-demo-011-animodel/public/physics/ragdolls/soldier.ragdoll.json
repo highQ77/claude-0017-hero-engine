@@ -1,0 +1,227 @@
+{
+  "format": "hero-ragdoll",
+  "version": 1,
+  "model": "models/Soldier.glb",
+  "totalMass": 80,
+  "bones": [
+    {
+      "bone": "mixamorigHips",
+      "rest": [0, 1, 0, 0],
+      "shape": "box",
+      "offset": [0.0001, 0.017, 0.0022],
+      "size": [0.2934, 0.1714, 0.1885],
+      "mass": 0.15
+    },
+    {
+      "bone": "mixamorigSpine",
+      "parent": "mixamorigHips",
+      "rest": [0, 1, 0, 0],
+      "shape": "box",
+      "direction": [0.0037, 0.9915, 0.1299],
+      "offset": [0.0005, 0.1186, 0.0174],
+      "size": [0.2836, 0.2278, 0.1971],
+      "mass": 0.13,
+      "joint": {
+        "type": "ball",
+        "axis": [0.0037, 0.9915, 0.1299],
+        "swing": 25,
+        "twist": [-15, 15]
+      }
+    },
+    {
+      "bone": "mixamorigSpine2",
+      "parent": "mixamorigSpine",
+      "rest": [0, 1, 0, 0],
+      "shape": "box",
+      "direction": [0.0037, 0.9915, 0.1299],
+      "offset": [0.0003, 0.0712, 0.0104],
+      "size": [0.3545, 0.1367, 0.1971],
+      "mass": 0.25,
+      "joint": {
+        "type": "ball",
+        "axis": [0.0037, 0.9915, 0.1299],
+        "swing": 25,
+        "twist": [-20, 20]
+      }
+    },
+    {
+      "bone": "mixamorigHead",
+      "parent": "mixamorigSpine2",
+      "rest": [0, 1, 0, 0],
+      "shape": "sphere",
+      "offset": [0.0004, 0.1049, 0.0137],
+      "radius": 0.1114,
+      "mass": 0.08,
+      "joint": {
+        "type": "ball",
+        "axis": [0.0037, 0.9915, 0.1299],
+        "swing": 40,
+        "twist": [-50, 50]
+      }
+    },
+    {
+      "bone": "mixamorigLeftArm",
+      "parent": "mixamorigSpine2",
+      "rest": [0, 0, 0.7071, 0.7071],
+      "shape": "capsule",
+      "direction": [-1, 0, 0],
+      "offset": [-0.1158, 0, 0],
+      "radius": 0.044,
+      "length": 0.1436,
+      "mass": 0.03,
+      "joint": {
+        "type": "ball",
+        "axis": [-1, 0, 0],
+        "swing": 95,
+        "twist": [-60, 60]
+      }
+    },
+    {
+      "bone": "mixamorigLeftForeArm",
+      "parent": "mixamorigLeftArm",
+      "rest": [0, 0, 0.7071, 0.7071],
+      "shape": "capsule",
+      "direction": [-1, 0, 0],
+      "offset": [-0.1565, 0, 0],
+      "radius": 0.0407,
+      "length": 0.2316,
+      "mass": 0.025,
+      "joint": {
+        "type": "hinge",
+        "axis": [0, -0.9915, -0.1299],
+        "limits": [-5, 140]
+      }
+    },
+    {
+      "bone": "mixamorigLeftUpLeg",
+      "parent": "mixamorigHips",
+      "rest": [0, 0, 1, 0],
+      "shape": "capsule",
+      "direction": [-0.0027, -0.9995, -0.0305],
+      "offset": [-0.0006, -0.2167, -0.0066],
+      "radius": 0.0737,
+      "length": 0.2862,
+      "mass": 0.1,
+      "joint": {
+        "type": "ball",
+        "axis": [-0.0027, -0.9995, -0.0305],
+        "swing": 70,
+        "twist": [-30, 30]
+      }
+    },
+    {
+      "bone": "mixamorigLeftLeg",
+      "parent": "mixamorigLeftUpLeg",
+      "rest": [0, 0, 1, 0],
+      "shape": "capsule",
+      "direction": [0.0023, -0.9955, 0.0948],
+      "offset": [0.0005, -0.2215, 0.0211],
+      "radius": 0.0578,
+      "length": 0.3292,
+      "mass": 0.05,
+      "joint": {
+        "type": "hinge",
+        "axis": [-0.9999, -0.0033, -0.0107],
+        "limits": [-5, 135]
+      }
+    },
+    {
+      "bone": "mixamorigLeftFoot",
+      "parent": "mixamorigLeftLeg",
+      "rest": [0, 0.7071, -0.7071, 0],
+      "shape": "box",
+      "direction": [-0.1773, 0.1285, -0.9757],
+      "offset": [-0.013, -0.0727, -0.0809],
+      "size": [0.0857, 0.2443, 0.1102],
+      "mass": 0.015,
+      "joint": {
+        "type": "ball",
+        "axis": [-0.0037, -0.9915, -0.1299],
+        "swing": 30,
+        "twist": [-15, 15]
+      }
+    },
+    {
+      "bone": "mixamorigRightArm",
+      "parent": "mixamorigSpine2",
+      "rest": [0.7071, 0.7071, 0, 0],
+      "shape": "capsule",
+      "direction": [1, 0, 0],
+      "offset": [0.1158, 0, 0],
+      "radius": 0.044,
+      "length": 0.1436,
+      "mass": 0.03,
+      "joint": {
+        "type": "ball",
+        "axis": [1, 0, 0],
+        "swing": 95,
+        "twist": [-60, 60]
+      }
+    },
+    {
+      "bone": "mixamorigRightForeArm",
+      "parent": "mixamorigRightArm",
+      "rest": [0.7071, 0.7071, 0, 0],
+      "shape": "capsule",
+      "direction": [1, 0, 0],
+      "offset": [0.1569, 0, 0],
+      "radius": 0.0408,
+      "length": 0.2323,
+      "mass": 0.025,
+      "joint": {
+        "type": "hinge",
+        "axis": [0, 0.9915, 0.1299],
+        "limits": [-5, 140]
+      }
+    },
+    {
+      "bone": "mixamorigRightUpLeg",
+      "parent": "mixamorigHips",
+      "rest": [0, 0, 1, 0],
+      "shape": "capsule",
+      "direction": [0.0024, -0.9989, -0.0469],
+      "offset": [0.0005, -0.2165, -0.0102],
+      "radius": 0.0737,
+      "length": 0.2861,
+      "mass": 0.1,
+      "joint": {
+        "type": "ball",
+        "axis": [0.0024, -0.9989, -0.0469],
+        "swing": 70,
+        "twist": [-30, 30]
+      }
+    },
+    {
+      "bone": "mixamorigRightLeg",
+      "parent": "mixamorigRightUpLeg",
+      "rest": [0, 0, 1, 0],
+      "shape": "capsule",
+      "direction": [-0.0026, -0.9944, 0.106],
+      "offset": [-0.0006, -0.2217, 0.0236],
+      "radius": 0.058,
+      "length": 0.3299,
+      "mass": 0.05,
+      "joint": {
+        "type": "hinge",
+        "axis": [-0.9999, 0.0016, -0.0101],
+        "limits": [-5, 135]
+      }
+    },
+    {
+      "bone": "mixamorigRightFoot",
+      "parent": "mixamorigRightLeg",
+      "rest": [0, 0.7071, -0.7071, 0],
+      "shape": "box",
+      "direction": [0.1819, 0.1271, -0.9751],
+      "offset": [0.0129, -0.0727, -0.0818],
+      "size": [0.0857, 0.2477, 0.1103],
+      "mass": 0.015,
+      "joint": {
+        "type": "ball",
+        "axis": [-0.0037, -0.9915, -0.1299],
+        "swing": 30,
+        "twist": [-15, 15]
+      }
+    }
+  ]
+}

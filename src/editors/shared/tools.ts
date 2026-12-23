@@ -98,6 +98,18 @@ export const TOOLS: readonly ToolInfo[] = [
     colors: ['#e2bd72', '#8f6a2c'],
   },
 
+  {
+    id: 'physics-editor',
+    href: '/physics-editor.html',
+    target: 'hero-physics-editor',
+    name: '物理',
+    title: '物理編輯器',
+    desc: '碰撞層與誰會碰誰的矩陣、物理材質（摩擦、彈性）、重力，以及角色倒下時的布娃娃：自動產生、調整範圍、直接試摔。',
+    files: 'public/physics/project.physics.json、public/physics/ragdolls/*.ragdoll.json',
+    category: 'scene',
+    icon: '<circle cx="8" cy="8" r="4"/><path d="M3 20h18"/><path d="M13 20l3.5-6.5 4 2.2" stroke-linejoin="round"/><path d="M8 15v2.5" stroke-linecap="round"/>',
+    colors: ['#8fc7a1', '#2f7a55'],
+  },
   // ───── 材質、特效與聲音 ─────
   {
     id: 'material-editor',

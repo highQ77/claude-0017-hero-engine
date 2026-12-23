@@ -68,7 +68,7 @@ export const audioPlugin = use(new AudioPlugin());
 /** 音效：audio.play('sounds/jump.wav')、audio.playMusic(…) */
 export const audio = audioPlugin.audio;
 /** 物理（Rapier）：剛體、碰撞。要多下載約 2 MB，啟動時要等它初始化 */
-export const physicsPlugin = use(await PhysicsPlugin.create({ gravity: { x: 0, y: -9.81, z: 0 } }));
+export const physicsPlugin = use(await PhysicsPlugin.create());
 /** 物理世界：physics.applyImpulse(…)、physics.raycast(…)、physics.onCollision(…)；physicsPlugin.debug 顯示碰撞形狀 */
 export const physics = physicsPlugin.physics;
 /** 3D 空間裡的介面面板（UIPanel3D 元件；ui3d.setHandlers(…)；要放在 2D 介面之前，2D 介面在最上層、先處理滑鼠） */

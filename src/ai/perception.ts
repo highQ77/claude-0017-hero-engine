@@ -13,6 +13,8 @@ export interface SightOptions {
   eyeHeight?: number;
   /** 用物理射線檢查是否被擋住（需要 PhysicsPlugin），預設 true */
   occlusion?: boolean;
+  /** 哪些碰撞層會擋住視線（物理設定檔的名稱，例如 ['default', 'terrain']）；省略時全部都會 */
+  layers?: readonly string[];
 }
 
 const _eye = new THREE.Vector3();
@@ -52,7 +54,7 @@ export function canSee(world: World, viewer: Entity, target: Entity, options: Si
 
   const physics = options.occlusion === false ? undefined : world.getResource(PhysicsKey);
   if (!physics) return true;
-  const hit = physics.raycast(_eye, toTarget, dist, { exclude: viewer });
+  const hit = physics.raycast(_eye, toTarget, dist, { exclude: viewer, layers: options.layers });
   if (!hit) return true;
   // 打到的是目標本身（或目標的子實體）就算看得到
   const hierarchy = world.getResource(HierarchyKey);

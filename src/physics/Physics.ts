@@ -4,10 +4,10 @@ import type RAPIER from '@dimforge/rapier3d-compat';
 export type RapierModule = typeof RAPIER;
 import * as THREE from 'three';
 import type { Entity, World } from '../ecs';
-import { HeightfieldKey, MeshGeometryKey } from '../scene/keys';
+import { HeightfieldKey, MeshGeometryKey, SceneIdsKey } from '../scene/keys';
 import { HierarchyKey, Parent, Transform } from '../scene';
 import { updateTransforms } from '../scene/Transform';
-import { Collider, RigidBody, type ColliderData, type RigidBodyData } from './components';
+import { Collider, Joint, RigidBody, type JointData, type ColliderData, type RigidBodyData } from './components';
 import { createLogger } from '../core/Logger';
 import {
   BODY_STRIDE,
@@ -15,9 +15,14 @@ import {
   type ColliderProps,
   type PhysicsOp,
   type ShapeSpec,
+  applyProps,
   applySettings,
   descFromSpec,
+  describeProps,
+  sameProps,
 } from './physicsShapes';
+import { JointSystem } from './joints';
+import { COMBINE_RULES, type PhysicsSettings, type ResolvedSettings, resolvePhysicsSettings } from './physicsSettings';
 import type { PhysicsRequest, PhysicsResponse } from './physics.worker';
 
 const log = createLogger('physics');
@@ -52,6 +57,8 @@ export interface RaycastOptions {
   includeSensors?: boolean;
   /** 只打這些群組（用 collisionGroups() 產生） */
   groups?: number;
+  /** 只打這些碰撞層（物理設定檔的名稱，例如 ['default', 'terrain']） */
+  layers?: readonly string[];
 }
 
 /** 射線打到的結果 */
@@ -83,6 +90,8 @@ interface ColliderTracked {
   owner: Entity | null;
   /** 沒有剛體時，上一次同步的世界矩陣 */
   matrix: THREE.Matrix4 | null;
+  /** 上一次套用的材質與過濾 */
+  props: ColliderProps;
 }
 
 /** 物理在 Worker 裡模擬時的狀態（PhysicsPlugin.create({ worker: true })） */
@@ -97,9 +106,8 @@ interface Remote {
   /** 回來、還沒套用的結果 */
   result: Extract<PhysicsResponse, { type: 'result' }> | null;
   nextId: number;
-  /** 每個剛體上次送出的設定、每個碰撞體上次送出的材質（有變才送） */
+  /** 每個剛體上次送出的設定（有變才送） */
   settings: Map<Entity, string>;
-  props: Map<Entity, string>;
 }
 
 const v3 = (v: Vec3): [number, number, number] => [v.x, v.y, v.z];
@@ -134,6 +142,10 @@ export class Physics {
   private readonly offs: (() => void)[] = [];
   private _collisions: CollisionEvent[] = [];
   private remote: Remote | null = null;
+  private readonly joints: JointSystem;
+  private resolved: ResolvedSettings | null = null;
+  /** 警告過的層、材質名稱 */
+  private readonly unknown = new Set<string>();
 
   /**
    * @param ecs ECS 世界
@@ -148,6 +160,8 @@ export class Physics {
       gravity?: Vec3;
       /** 讓畫面在兩次物理更新之間平滑插值，預設開啟 */
       interpolate?: boolean;
+      /** 每一步求解幾次（預設 4；關節很多、質量差很多會抖時加大） */
+      solverIterations?: number;
       /**
        * 模擬放在這個 Web Worker（已經載入 Rapier，見 physics.worker.ts）；不給時在主執行緒上模擬。
        * 這裡的 Rapier 世界只用來查詢（射線、範圍、速度），姿態由 Worker 的結果更新
@@ -156,12 +170,27 @@ export class Physics {
     } = {},
   ) {
     this.world = new rapier.World(options.gravity ?? { x: 0, y: -9.81, z: 0 });
+    if (options.solverIterations) this.world.numSolverIterations = options.solverIterations;
     this.eventQueue = new rapier.EventQueue(true);
     this.interpolate = options.interpolate ?? true;
-    if (options.worker) this.attachWorker(options.worker);
+    if (options.worker) {
+      this.attachWorker(options.worker);
+      this.op({ op: 'gravity', v: v3(this.world.gravity) });
+    }
+    this.joints = new JointSystem(ecs, {
+      rapier,
+      world: this.world,
+      bodyOf: (e) => this.bodies.get(e)?.body,
+      ownerOf: (e) => this.ownerOf(e),
+      resolve: (from, id) => ecs.getResource(SceneIdsKey)?.resolve(id, from),
+      created: (e, spec) => this.op({ op: 'joint', e, spec }),
+      motorChanged: (e, motor) => this.op({ op: 'motor', e, motor }),
+      removed: (e) => this.op({ op: 'removeJoint', e }),
+    });
     this.offs.push(
       ecs.onRemove(RigidBody, (e) => this.removeBody(e)),
       ecs.onRemove(Collider, (e) => this.removeCollider(e)),
+      ecs.onRemove(Joint, (e) => this.joints.forget(e)),
     );
   }
 
@@ -173,6 +202,25 @@ export class Physics {
   set gravity(g: Vec3) {
     this.world.gravity = { x: g.x, y: g.y, z: g.z };
     this.op({ op: 'gravity', v: v3(g) });
+  }
+
+  /** 物理設定（碰撞層、物理材質；PhysicsPlugin 載入 physics/project.physics.json 後設定）；沒有時是 null */
+  get settings(): PhysicsSettings | null {
+    return this.resolved?.file ?? null;
+  }
+
+  /** 換成新的設定：現有的碰撞體直接改屬性，不會重建（重力由 PhysicsPlugin 處理） */
+  set settings(file: PhysicsSettings | null) {
+    this.resolved = file ? resolvePhysicsSettings(file) : null;
+    this.unknown.clear();
+  }
+
+  /**
+   * 碰撞層的名稱 → 群組數值，可以交給 raycast、overlapSphere 的 groups（也可以直接用它們的 layers）
+   * @param layers 碰撞層的名稱
+   */
+  layerMask(layers: readonly string[]): number {
+    return ((0xffff << 16) | this.layerBits(layers)) >>> 0;
   }
 
   /** 模擬是不是在 Web Worker 裡（PhysicsPlugin.create({ worker: true })；Worker 出錯後改回主執行緒時 false） */
@@ -311,6 +359,44 @@ export class Physics {
     }
   }
 
+  // ───────── 關節 ─────────
+
+  /**
+   * 鉸鏈現在的角度（度，-180～180）或滑軌現在的位移（公尺）；還沒接好、其他種類的關節是 null
+   * @param e 有 Joint 的實體
+   */
+  jointValue(e: Entity): number | null {
+    return this.joints.value(e);
+  }
+
+  /**
+   * 設定鉸鏈、滑軌的馬達（改 Joint 元件的 motor… 欄位，下一次物理更新時生效）；null 是關掉
+   * @param e 有 Joint 的實體
+   * @param motor 速度（度／秒、公尺／秒）、要停的位置（度、公尺；要給 stiffness）、力道
+   */
+  setJointMotor(
+    e: Entity,
+    motor: {
+      /** 速度（度／秒、公尺／秒） */
+      velocity?: number;
+      /** 要停在哪裡（度、公尺） */
+      position?: number;
+      /** 拉向 position 的力道 */
+      stiffness?: number;
+      /** 追上速度的力道 */
+      damping?: number;
+    } | null,
+  ): void {
+    const d: JointData = this.ecs.require(e, Joint);
+    d.motor = motor !== null;
+    if (!motor) return;
+    d.motorVelocity = motor.velocity ?? 0;
+    if (motor.position !== undefined) d.motorPosition = motor.position;
+    // 只給速度時不拉向任何位置
+    d.motorStiffness = motor.stiffness ?? (motor.position !== undefined ? d.motorStiffness || 50 : 0);
+    if (motor.damping !== undefined) d.motorDamping = motor.damping;
+  }
+
   // ───────── 查詢 ─────────
 
   /**
@@ -318,7 +404,7 @@ export class Physics {
    * @param origin 射線起點
    * @param direction 方向（會自動正規化）
    * @param maxDistance 最遠距離
-   * @param options 排除的實體、是否打到感應區、只打哪些群組
+   * @param options 排除的實體、是否打到感應區、只打哪些碰撞層或群組
    */
   raycast(origin: Vec3, direction: Vec3, maxDistance = 1000, options: RaycastOptions = {}): PhysicsHit | null {
     const dir = new THREE.Vector3(direction.x, direction.y, direction.z).normalize();
@@ -333,6 +419,7 @@ export class Physics {
       options.groups,
       excludeCollider,
       exclude,
+      this.layerFilter(options.layers),
     );
     if (!hit) return null;
     const entity = this.colliderOwners.get(hit.collider.handle);
@@ -350,7 +437,7 @@ export class Physics {
    * 找出與球體重疊的所有實體（例如爆炸範圍）
    * @param center 球心
    * @param radius 半徑
-   * @param options 是否也算感應區
+   * @param options 是否也算感應區、只找哪些碰撞層
    */
   overlapSphere(
     center: Vec3,
@@ -358,6 +445,8 @@ export class Physics {
     options: {
       /** 也算感應區（sensor 碰撞體），預設不算 */
       includeSensors?: boolean;
+      /** 只找這些碰撞層（物理設定檔的名稱） */
+      layers?: readonly string[];
     } = {},
   ): Entity[] {
     const found = new Set<Entity>();
@@ -371,6 +460,10 @@ export class Physics {
         return true;
       },
       options.includeSensors ? undefined : this.rapier.QueryFilterFlags.EXCLUDE_SENSORS,
+      undefined,
+      undefined,
+      undefined,
+      this.layerFilter(options.layers),
     );
     return [...found];
   }
@@ -397,10 +490,12 @@ export class Physics {
     const ecs = this.ecs;
     const newBodies = ecs.query([RigidBody, Transform]).entities.filter((e) => !this.bodies.has(e));
     const newColliders = ecs.query([Collider, Transform]).entities.filter((e) => !this.colliders.has(e));
-    if (newBodies.length === 0 && newColliders.length === 0) return;
+    const newJoints = this.joints.pending;
+    if (newBodies.length === 0 && newColliders.length === 0 && !newJoints) return;
     updateTransforms(ecs); // 新實體的世界矩陣可能還沒算過
     for (const e of newBodies) this.createBody(e);
     for (const e of ecs.query([Collider, Transform]).entities) if (!this.colliders.has(e)) this.createCollider(e);
+    if (newJoints) this.joints.sync();
     // 讓射線、範圍查詢立刻找得到剛建立的物件（不必等下一次物理更新）
     this.world.propagateModifiedBodyPositionsToColliders();
     this.world.updateSceneQueries();
@@ -475,6 +570,7 @@ export class Physics {
     this.bodies.clear();
     this.colliders.clear();
     this.colliderOwners.clear();
+    this.joints.clear();
     this.eventQueue.free();
     this.world.free();
   }
@@ -530,13 +626,7 @@ export class Physics {
     transform.worldMatrix.decompose(_pos, _rot, _scale);
 
     // 找到最近的剛體（自己或祖先）
-    let owner: Entity | null = null;
-    for (let cur: Entity | null = e; cur !== null; cur = this.parentOf(cur)) {
-      if (this.bodies.has(cur)) {
-        owner = cur;
-        break;
-      }
-    }
+    const owner = this.ownerOf(e);
 
     // 地形的高度場還沒載入：先不建立（載入後地形會呼叫 rebuildCollider，或下一次 flush 再試）
     if (data.shape === 'heightfield' && !data.heightfield && !this.ecs.getResource(HeightfieldKey)?.heightfieldOf(e))
@@ -565,25 +655,19 @@ export class Physics {
       placeRot = invBodyRot.multiply(worldRot);
     }
     desc.setTranslation(placePos.x, placePos.y, placePos.z).setRotation(placeRot);
-    desc
-      .setFriction(data.friction)
-      .setRestitution(data.restitution)
-      .setDensity(data.density)
-      .setSensor(data.sensor)
-      .setCollisionGroups(data.groups)
-      .setActiveEvents(data.events ? this.rapier.ActiveEvents.COLLISION_EVENTS : this.rapier.ActiveEvents.NONE);
+    const props = this.propsOf(data);
+    describeProps(desc, props).setActiveEvents(
+      data.events ? this.rapier.ActiveEvents.COLLISION_EVENTS : this.rapier.ActiveEvents.NONE,
+    );
     // 讓感應器也能偵測到固定、運動學物體
     if (data.sensor) desc.setActiveCollisionTypes(this.rapier.ActiveCollisionTypes.ALL);
 
     const parentBody = owner !== null ? this.bodies.get(owner)!.body : undefined;
     const collider = this.world.createCollider(desc, parentBody);
-    this.colliders.set(e, { collider, owner, matrix: owner === null ? transform.worldMatrix.clone() : null });
+    this.colliders.set(e, { collider, owner, matrix: owner === null ? transform.worldMatrix.clone() : null, props });
     this.colliderOwners.set(collider.handle, e);
-    if (this.remote) {
-      const props = colliderProps(data);
-      this.remote.props.set(e, JSON.stringify(props));
+    if (this.remote)
       this.op({ op: 'collider', e, owner, shape: spec, t: v3(placePos), r: q4(placeRot), props, events: data.events });
-    }
   }
 
   /** 碰撞形狀的描述（已經乘上縮放；主執行緒和 Worker 都用它建立形狀） */
@@ -673,6 +757,7 @@ export class Physics {
   private removeBody(e: Entity): void {
     const t = this.bodies.get(e);
     if (!t) return;
+    this.joints.bodyRemoved(e);
     // 移除剛體會一併移除附著的碰撞體：清掉紀錄，之後若碰撞元件還在會重新建立成固定碰撞體
     for (const [ce, c] of [...this.colliders]) {
       if (c.owner === e) {
@@ -692,7 +777,6 @@ export class Physics {
     this.colliderOwners.delete(c.collider.handle);
     this.world.removeCollider(c.collider, true);
     this.colliders.delete(e);
-    this.remote?.props.delete(e);
     this.op({ op: 'removeCollider', e });
   }
 
@@ -742,18 +826,11 @@ export class Physics {
     for (const [e, c] of this.colliders) {
       const data = this.ecs.get(e, Collider);
       if (!data) continue;
-      c.collider.setFriction(data.friction);
-      c.collider.setRestitution(data.restitution);
-      if (c.collider.density() !== data.density) c.collider.setDensity(data.density);
-      c.collider.setSensor(data.sensor);
-      c.collider.setCollisionGroups(data.groups);
-      if (this.remote) {
-        const props = colliderProps(data);
-        const key = JSON.stringify(props);
-        if (this.remote.props.get(e) !== key) {
-          this.remote.props.set(e, key);
-          this.op({ op: 'props', e, props });
-        }
+      const props = this.propsOf(data);
+      if (!sameProps(props, c.props)) {
+        c.props = props;
+        applyProps(c.collider, props);
+        this.op({ op: 'props', e, props });
       }
       // 沒有剛體的碰撞體：Transform 變了就跟著搬
       const t = this.ecs.get(e, Transform);
@@ -766,6 +843,72 @@ export class Physics {
         this.op({ op: 'colliderPose', e, t: v3(_pos), r: q4(_rot) });
       }
     }
+    this.joints.sync();
+  }
+
+  /** 碰撞體實際的材質與過濾：名稱（layer、material）換算成數值 */
+  private propsOf(d: ColliderData): ColliderProps {
+    const s = this.resolved;
+    let groups = d.groups;
+    let solverGroups = 0xffffffff;
+    // 程式給了 groups：照舊用它，不看碰撞層
+    if (groups === 0xffffffff && (s || d.layer)) {
+      let layer = s?.defaultLayer;
+      if (d.layer) {
+        const found = s?.layers.get(d.layer);
+        if (found) layer = found;
+        else this.warnUnknown('碰撞層', d.layer);
+      }
+      if (layer) {
+        groups = layer.collision;
+        solverGroups = layer.solver;
+      }
+    }
+    let material = s?.defaultMaterial ?? null;
+    if (d.material) {
+      const found = s?.materials.get(d.material);
+      if (found) material = found;
+      else this.warnUnknown('物理材質', d.material);
+    }
+    return {
+      friction: material ? (material.friction ?? 0.5) : d.friction,
+      restitution: material ? (material.restitution ?? 0) : d.restitution,
+      density: material?.density ?? d.density,
+      sensor: d.sensor,
+      groups,
+      solverGroups,
+      frictionRule: COMBINE_RULES.indexOf(material?.frictionCombine ?? 'average'),
+      restitutionRule: COMBINE_RULES.indexOf(material?.restitutionCombine ?? 'average'),
+    };
+  }
+
+  private warnUnknown(what: string, name: string): void {
+    const key = `${what}:${name}`;
+    if (this.unknown.has(key)) return;
+    this.unknown.add(key);
+    log.warn(`物理設定檔裡沒有${what}「${name}」，改用預設的（在物理編輯器新增，或檢查名稱有沒有打錯）`);
+  }
+
+  /** 層的名稱 → 16 位元的遮罩 */
+  private layerBits(names: readonly string[]): number {
+    let mask = 0;
+    for (const n of names) {
+      const i = this.resolved?.file.layers.indexOf(n) ?? -1;
+      if (i >= 0) mask |= 1 << i;
+      else this.warnUnknown('碰撞層', n);
+    }
+    return mask;
+  }
+
+  /** 查詢只看這些層（看碰撞體屬於哪一層，和它會不會碰到別人無關） */
+  private layerFilter(names?: readonly string[]): ((c: RAPIER.Collider) => boolean) | undefined {
+    if (!names) return undefined;
+    const mask = this.layerBits(names);
+    return (c) => {
+      const e = this.colliderOwners.get(c.handle);
+      const props = e !== undefined ? this.colliders.get(e)?.props : undefined;
+      return props !== undefined && ((props.groups >>> 16) & mask) !== 0;
+    };
   }
 
   private syncFromPhysics(): void {
@@ -815,7 +958,6 @@ export class Physics {
       result: null,
       nextId: 0,
       settings: new Map(),
-      props: new Map(),
     };
     this.remote = remote;
     worker.addEventListener('message', (e: MessageEvent<PhysicsResponse>) => {
@@ -907,6 +1049,12 @@ export class Physics {
     return body;
   }
 
+  /** 實體附著的剛體：自己或最近的祖先；沒有時 null */
+  private ownerOf(e: Entity): Entity | null {
+    for (let cur: Entity | null = e; cur !== null; cur = this.parentOf(cur)) if (this.bodies.has(cur)) return cur;
+    return null;
+  }
+
   private parentOf(e: Entity): Entity | null {
     const p = this.ecs.get(e, Parent);
     return p && this.ecs.isAlive(p.entity) ? p.entity : null;
@@ -957,10 +1105,6 @@ function bodySettings(d: RigidBodyData): BodySettings {
     rotations: [d.rotations.x, d.rotations.y, d.rotations.z],
     canSleep: d.canSleep,
   };
-}
-
-function colliderProps(d: ColliderData): ColliderProps {
-  return { friction: d.friction, restitution: d.restitution, density: d.density, sensor: d.sensor, groups: d.groups };
 }
 
 function nearPos(a: THREE.Vector3, b: Vec3): boolean {

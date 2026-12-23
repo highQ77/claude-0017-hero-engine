@@ -4,6 +4,7 @@
  * 資料變動時：元件組成沒變就只更新欄位的值（不重建，輸入中的欄位不會被打斷）；
  * 組成變了（加減元件、切換 JSON 編輯、網格換形狀）才重建。
  */
+import type { PhysicsMaterial } from '../../physics/physicsSettings';
 import type { SceneCodecs, SceneFileEntity } from '../../scene';
 import type { BTFile } from '../../ai';
 import type { SceneDoc } from './doc';
@@ -99,6 +100,14 @@ export interface InspectorHooks {
   openTerrain(src: string): void;
   /** 地形的載入狀態（畫面上的物件；沒有時是 null） */
   terrainState(id: string): { status: string; error: string | null } | null;
+  /** 用物理編輯器打開（層、物理材質、布娃娃） */
+  openPhysics(target: { layer?: string; material?: string; ragdoll?: string; model?: string }): void;
+  /** 物理材質的內容（碰撞體選了材質時顯示數值；沒有時 null） */
+  physicsMaterial(name: string): PhysicsMaterial | null;
+  /** 物理設定有沒有這個碰撞層（沒有設定檔時 null） */
+  hasPhysicsLayer(name: string): boolean | null;
+  /** 開始（傳函式）或結束（null）在畫面上點選一個物件 */
+  pickEntity(onPick: ((id: string) => void) | null): void;
   /** 開始（傳函式）或結束（null）在畫面上點選位置 */
   pickPoints(onPoint: ((point: number[]) => void) | null): void;
   /** 畫面上的位置標記（AI 大腦的巡邏點等） */
@@ -209,6 +218,7 @@ export class Inspector {
   /** 停止點選位置、清掉位置標記（換選取的物件時） */
   private clearBrainTools(): void {
     this.hooks.pickPoints(null);
+    this.hooks.pickEntity(null);
     this.hooks.setMarkers([]);
   }
 
@@ -387,6 +397,9 @@ export class Inspector {
       if (name === 'Brain') section = this.brainSection(id, body, data, change, section);
       if (name === 'AnimationStateMachine') section = this.animSection(id, body, data, section);
       if (name === 'Terrain') section = this.terrainSection(id, body, data, section);
+      if (name === 'Collider') section = this.colliderSection(body, data, section);
+      if (name === 'Joint') section = this.jointSection(id, body, data, change, section);
+      if (name === 'Ragdoll') section = this.ragdollSection(id, body, data, section);
       if (name === 'Model') section = this.modelSection(id, body, data, change, section);
     } else section = json();
     this.sections.push(section);
@@ -583,6 +596,143 @@ export class Inspector {
         for (const r of rows) r.field.set(full[r.def.key] as never);
         applyWhen();
         return true;
+      },
+    };
+  }
+
+  /** 碰撞體：在物理編輯器打開層與材質；選了材質時顯示它的數值；程式設定的 groups */
+  private colliderSection(body: HTMLElement, data: unknown, fields: Section): Section {
+    const tools = h('div', 'insp-actions');
+    const note = h('div', 'comp-note');
+    body.append(tools, note);
+    let given: Json = {};
+    const layerBtn = h('button', 'small-btn', '碰撞層 ↗');
+    layerBtn.title = '在物理編輯器看哪些層會互相碰撞';
+    layerBtn.addEventListener('click', () => this.hooks.openPhysics({ layer: String(given.layer ?? '') }));
+    const materialBtn = h('button', 'small-btn', '物理材質 ↗');
+    materialBtn.title = '在物理編輯器編輯物理材質';
+    materialBtn.addEventListener('click', () => this.hooks.openPhysics({ material: String(given.material ?? '') }));
+    tools.append(layerBtn, materialBtn);
+    const update = (d: unknown) => {
+      given = (d ?? {}) as Json;
+      const lines: string[] = [];
+      const layer = String(given.layer ?? '');
+      const material = String(given.material ?? '');
+      const known = this.hooks.hasPhysicsLayer(layer);
+      if (layer && known === null) lines.push('⚠ 專案還沒有物理設定檔，碰撞層沒有作用');
+      else if (layer && !known) lines.push(`⚠ 物理設定裡沒有碰撞層「${layer}」，會用預設的`);
+      if (material) {
+        const m = this.hooks.physicsMaterial(material);
+        lines.push(
+          m
+            ? `摩擦力 ${m.friction ?? 0.5}、彈性 ${m.restitution ?? 0}${m.density !== undefined ? `、密度 ${m.density}` : ''}（來自「${material}」）`
+            : `⚠ 物理設定裡沒有物理材質「${material}」`,
+        );
+      }
+      if (typeof given.groups === 'number' && given.groups >>> 0 !== 0xffffffff)
+        lines.push(`碰撞群組由 groups 指定（0x${(given.groups >>> 0).toString(16)}），碰撞層沒有作用`);
+      note.textContent = lines.join('\n');
+      note.style.whiteSpace = 'pre-line';
+      note.hidden = !lines.length;
+    };
+    update(data);
+    return {
+      name: fields.name,
+      update: (d) => {
+        update(d);
+        return fields.update(d);
+      },
+    };
+  }
+
+  /** 關節：在畫面上點選另一邊、缺少剛體時提示 */
+  private jointSection(
+    id: string,
+    body: HTMLElement,
+    data: unknown,
+    change: (next: unknown, done: boolean, key: string) => void,
+    fields: Section,
+  ): Section {
+    let given = (data ?? {}) as Json;
+    const tools = h('div', 'insp-actions');
+    const pick = h('button', 'small-btn', '點選另一邊…');
+    pick.title = '在畫面上點要接在哪個物件上';
+    let picking = false;
+    const stop = () => {
+      picking = false;
+      pick.classList.remove('on');
+      pick.textContent = '點選另一邊…';
+      this.hooks.pickEntity(null);
+    };
+    pick.addEventListener('click', () => {
+      if (picking) return stop();
+      picking = true;
+      pick.classList.add('on');
+      pick.textContent = '在畫面上點物件（再按一次取消）';
+      this.hooks.pickEntity((target) => {
+        stop();
+        if (target !== id) change({ ...given, target }, true, 'target');
+      });
+    });
+    tools.append(pick);
+    body.append(tools);
+    const comps = this.hooks.entity(id)?.components ?? {};
+    if (!comps.RigidBody) {
+      const add = h('button', 'small-btn', '＋ 剛體（RigidBody）');
+      add.addEventListener('click', () =>
+        this.doc.commit('加上剛體', (d) => writeComponent(d, id, 'RigidBody', NEW_COMPONENT.RigidBody)),
+      );
+      tools.append(add);
+      body.append(h('div', 'comp-note', '關節接的是剛體：這個物件（或它的上層）要有剛體。'));
+    }
+    // 另一邊只有碰撞體：會和這個物件卡在一起
+    const stuck = h('div', 'comp-note', '另一邊只有碰撞體、沒有剛體：兩邊會互相碰撞，門會被門柱卡住。');
+    const fix = h('button', 'small-btn', '另一邊加上固定的剛體');
+    fix.addEventListener('click', () => {
+      const target = String(given.target ?? '');
+      this.doc.commit('加上固定的剛體', (d) => writeComponent(d, target, 'RigidBody', { type: 'fixed' }));
+    });
+    stuck.append(document.createElement('br'), fix);
+    body.append(stuck);
+    const checkTarget = () => {
+      const other = given.target && !given.collide ? this.hooks.entity(String(given.target)) : undefined;
+      const spaced = given.type === 'rope' || given.type === 'spring';
+      stuck.hidden = spaced || !other?.components?.Collider || !!other.components.RigidBody || !!other.parent;
+    };
+    checkTarget();
+    return {
+      name: fields.name,
+      update: (d) => {
+        given = (d ?? {}) as Json;
+        checkTarget();
+        return fields.update(d);
+      },
+    };
+  }
+
+  /** 布娃娃：在物理編輯器打開（帶這個物件的模型過去） */
+  private ragdollSection(id: string, body: HTMLElement, data: unknown, fields: Section): Section {
+    let given = (data ?? {}) as Json;
+    const tools = h('div', 'insp-actions');
+    const open = h('button', 'small-btn');
+    const label = () => {
+      open.textContent = given.src ? '在物理編輯器打開' : '在物理編輯器製作…';
+    };
+    label();
+    open.addEventListener('click', () => {
+      const model = this.hooks.entity(id)?.components?.Model as Json | undefined;
+      this.hooks.openPhysics({ ragdoll: String(given.src ?? ''), model: String(model?.url ?? '') });
+    });
+    tools.append(open);
+    body.append(tools);
+    if (!this.hooks.entity(id)?.components?.Model)
+      body.append(h('div', 'comp-note', '這個物件沒有模型（Model）：布娃娃要有骨架的模型。'));
+    return {
+      name: fields.name,
+      update: (d) => {
+        given = (d ?? {}) as Json;
+        label();
+        return fields.update(d);
       },
     };
   }

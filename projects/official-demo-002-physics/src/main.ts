@@ -1,24 +1,27 @@
 /**
  * official-demo-002-physics：物理介紹。
  *
- * 四個分頁，每一頁是一個場景（切換分頁時換場景）：
+ * 五個分頁，每一頁是一個場景（切換分頁時換場景）：
  *   ① 剛體（bodies）：dynamic／fixed／kinematic 三種剛體、四種碰撞形狀
- *   ② 材質（materials）：彈性（restitution）與摩擦（friction）、重力
+ *   ② 材質（materials）：彈性（restitution）與摩擦（friction）、物理材質（material）、重力
  *   ③ 施力（forces）：改速度射出球、衝量爆炸、射線檢測
- *   ④ 碰撞事件（events）：onCollision、感應器（sensor）、碰撞群組（groups）
+ *   ④ 碰撞事件（events）：onCollision、感應器（sensor）、碰撞層（layer）
+ *   ⑤ 關節（joints）：吊橋（球窩）、會自己關的門（鉸鏈＋馬達）、繩子上的球、升降台（滑軌＋馬達）
+ *
+ * 碰撞層、物理材質、重力在 public/physics/project.physics.json，用物理編輯器（/physics-editor.html）編輯。
  *
  * 介面在 public/ui/scene.xml（左邊的說明面板）；這裡是每一頁的 3D 內容與按鈕的處理函式。
  */
 import type { Entity, World } from '@engine/ecs';
 import { Color, Vector3 } from '@engine/math';
-import { Collider, type ColliderData, RigidBody, type RigidBodyData, collision } from '@engine/physics';
+import { Collider, type ColliderData, Joint, RigidBody, type RigidBodyData } from '@engine/physics';
 import { PluginManager } from '@engine/plugins';
 import perfMonitor from '@engine/packages/perf-monitor';
 import { OrbitControl, create, spawn } from '@engine/render';
 import { type Scene, Transform, math } from '@engine/scene';
 import * as ui2d from '@engine/ui2d';
 import type { UILabel, UISelect, UISlider, UIStackView, UIToggle } from '@engine/ui2d';
-import { audio, engine, input, physics, physicsPlugin, render, scenes, ui, world } from './engine';
+import { audio, engine, hierarchy, input, physics, physicsPlugin, render, scenes, ui, world } from './engine';
 
 type Vec3 = [number, number, number];
 type Material = Parameters<typeof spawn.mesh>[1]['material'];
@@ -242,6 +245,7 @@ ui.setItems('frictionList', FRICTION);
 /** 滑道的傾斜角度（弧度；約 20°，tan ≈ 0.36：摩擦小於 0.36 才會滑下去） */
 const RAMP_ANGLE = -0.35;
 let restartMaterials: () => void = () => {};
+let setSurfaces: (on: boolean) => void = () => {};
 
 const materialsPage: Scene = {
   name: 'materials',
@@ -249,18 +253,28 @@ const materialsPage: Scene = {
     camera([0, 4.5, 11], [0, 1.4, 0]);
     // 左邊：三塊地墊（球的下面），右邊：三條滑道；同一組的地墊／滑道和球／箱子用一樣的值
     const ballX = (i: number) => -4.4 + i * 1.3;
-    BOUNCE.forEach(({ value }, i) => fixedBox(w, [1, 0.2, 1], [ballX(i), 0.1, 0], '#3a4232', { restitution: value }));
+    const pads = BOUNCE.map(({ value }, i) =>
+      fixedBox(w, [1, 0.2, 1], [ballX(i), 0.1, 0], '#3a4232', { restitution: value }),
+    );
+    const ramps: Entity[] = [];
     const cos = Math.cos(RAMP_ANGLE);
     const sin = Math.sin(RAMP_ANGLE);
     const lanes = FRICTION.map(({ value }, i) => {
       const z = (i - 1) * 1.3;
       const center: Vec3 = [3, 1.3, z];
-      fixedBox(w, [5, 0.2, 1], center, '#3a4232', { friction: value }, [0, 0, RAMP_ANGLE]);
+      ramps.push(fixedBox(w, [5, 0.2, 1], center, '#3a4232', { friction: value }, [0, 0, RAMP_ANGLE]));
       // 箱子的起點在滑道上端：滑道的區域座標 (-2, 0.36) 轉成世界座標
       const lx = -2;
       const ly = 0.1 + 0.25 + 0.01;
       return [center[0] + lx * cos - ly * sin, center[1] + lx * sin + ly * cos, z] as Vec3;
     });
+
+    // 物理材質：地墊換成彈跳床、滑道換成冰，蓋過自己的數值（執行中也可以換）
+    setSurfaces = (on) => {
+      for (const e of pads) w.require(e, Collider).material = on ? 'trampoline' : '';
+      for (const e of ramps) w.require(e, Collider).material = on ? 'ice' : '';
+      restartMaterials();
+    };
 
     // 球和箱子：重新開始時刪掉舊的、重新建立（滾出圓盤的會被自動刪除，所以不重複使用舊的實體）
     let movers: Entity[] = [];
@@ -288,7 +302,7 @@ const materialsPage: Scene = {
         ),
       ];
     };
-    restartMaterials();
+    setSurfaces(ui.require<UIToggle>('surfaces').checked);
     // 重力：physics.gravity 是整個物理世界共用的
     physics.gravity = { x: 0, y: -ui.require<UISlider>('gravity').value, z: 0 };
   },
@@ -405,19 +419,10 @@ const forcesPage: Scene = {
   },
 };
 
-// ───────── ④ 碰撞事件、感應器、碰撞群組 ─────────
+// ───────── ④ 碰撞事件、感應器、碰撞層 ─────────
 
-/** 碰撞群組編號（0~15） */
-const GROUP = { world: 0, plate: 1, orange: 2, cyan: 3 } as const;
-/** 青色球：和所有東西碰撞（包含藍板） */
-const CYAN_GROUPS = collision.groups([GROUP.cyan], [GROUP.world, GROUP.plate, GROUP.orange, GROUP.cyan]);
-/** 橘色球：不和藍板碰撞 → 直接穿過去 */
-const ORANGE_GROUPS = collision.groups([GROUP.orange], [GROUP.world, GROUP.orange, GROUP.cyan]);
-/** 藍板：只和青色球碰撞（關掉「碰撞群組」時和所有東西碰撞） */
-const PLATE_ONLY_CYAN = collision.groups([GROUP.plate], [GROUP.cyan]);
-const PLATE_ALL = collision.groups([GROUP.plate], [GROUP.world, GROUP.orange, GROUP.cyan]);
-
-let setPlateGroups: (on: boolean) => void = () => {};
+/** 藍板在 plate 層（設定檔裡：不和 orange 碰撞）或預設的層（和所有東西碰撞） */
+let setPlateLayer: (on: boolean) => void = () => {};
 
 const eventsPage: Scene = {
   name: 'events',
@@ -439,11 +444,11 @@ const eventsPage: Scene = {
       [3, 0.15, 2],
       [-0.6, 3.2, 0],
       { standard: { color: '#4cc9f0', transparent: true, opacity: 0.75 } },
-      { groups: PLATE_ONLY_CYAN },
+      { layer: 'plate' },
       [0, 0, 0.3],
     );
-    setPlateGroups = (on) => (w.require(plate, Collider).groups = on ? PLATE_ONLY_CYAN : PLATE_ALL);
-    setPlateGroups(ui.require<UIToggle>('groups').checked);
+    setPlateLayer = (on) => (w.require(plate, Collider).layer = on ? 'plate' : 'default');
+    setPlateLayer(ui.require<UIToggle>('layers').checked);
     // 感應區：只偵測重疊、不會擋住東西
     const zone = spawn.mesh(w, {
       geometry: { box: [2.4, 1, 2.4] },
@@ -467,7 +472,7 @@ const eventsPage: Scene = {
           size: 0.36,
           material: flip ? '#4cc9f0' : '#ffb347',
           position: [rand(-0.25, 0.25), 6.2, rand(-0.25, 0.25)],
-          collider: { restitution: 0.4, groups: flip ? CYAN_GROUPS : ORANGE_GROUPS },
+          collider: { restitution: 0.4, layer: flip ? 'cyan' : 'orange' },
         });
         balls.add(ball);
         if (flip) cyan.add(ball);
@@ -520,9 +525,143 @@ const eventsPage: Scene = {
   },
 };
 
+// ───────── ⑤ 關節 ─────────
+
+let pushDoor: () => void = () => {};
+let swingBall: () => void = () => {};
+let dropOnBridge: () => void = () => {};
+let cutRope: () => void = () => {};
+
+const jointsPage: Scene = {
+  name: 'joints',
+  setup(w) {
+    const cam = camera([0, 5, 11], [0, 1.4, 0]);
+    const stone = '#8a9479';
+    const fixed: Partial<RigidBodyData> = { type: 'fixed' };
+    /** 長方體的剛體 */
+    const block = (size: Vec3, position: Vec3, material: Material, o: Partial<RigidBodyData> = {}, density = 1) => {
+      const e = fixedBox(w, size, position, material, { density });
+      w.add(e, RigidBody, o);
+      return e;
+    };
+
+    // 吊橋：木板一片接一片，每個接縫的前後兩邊各一個球窩（像兩條鏈子），頭尾接在柱子上
+    const PLANKS = 9;
+    const step = 0.5;
+    const start = (-PLANKS / 2) * step;
+    const posts = [-1, 1].map((k) => block([0.4, 2, 1.4], [k * (start - 0.25) * -1, 1, -3], stone, fixed));
+    /** a 接到 b：接點在 a 的 x 方向 side 邊，z 的前後各一個（一個實體只能有一個 Joint，第二個放在子實體） */
+    const chain = (a: Entity, b: Entity, side: number, y = 0) => {
+      w.add(a, Joint, { type: 'ball', targetEntity: b, anchor: { x: side, y, z: 0.55 } });
+      const other = w.spawn(Transform, Joint.with({ type: 'ball', targetEntity: b, anchor: { x: side, y, z: -0.55 } }));
+      hierarchy.setParent(other, a);
+      return other;
+    };
+    let previous = posts[0];
+    for (let i = 0; i < PLANKS; i++) {
+      const x = start + (i + 0.5) * step;
+      const plank = block(
+        [step * 0.92, 0.1, 1.3],
+        [x, 1.9, -3],
+        i % 2 ? '#a9764a' : '#c08a57',
+        { angularDamping: 0.6 },
+        2,
+      );
+      chain(plank, previous, -step / 2);
+      previous = plank;
+    }
+    // 最後一片的另一邊：Joint 放在子實體，接到右邊的柱子
+    for (const z of [0.55, -0.55]) {
+      const end = w.spawn(
+        Transform,
+        Joint.with({ type: 'ball', targetEntity: posts[1], anchor: { x: step / 2, y: 0, z } }),
+      );
+      hierarchy.setParent(end, previous);
+    }
+    dropOnBridge = () => {
+      for (let i = 0; i < 3; i++) {
+        const crate = body(w, {
+          shape: 'box',
+          size: 0.4,
+          material: DYNAMIC_COLORS[i],
+          position: [rand(-1.2, 1.2), 3 + i * 0.6, -3 + rand(-0.2, 0.2)],
+        });
+        engine.timers.after(12, () => w.destroy(crate), { owner: crate });
+      }
+    };
+
+    // 門：鉸鏈，限制 ±100 度；馬達把它拉回 0 度（自動關門）
+    block([0.2, 2.2, 0.2], [-4.1, 1.1, 1], stone, fixed);
+    const door = block([1.2, 2, 0.08], [-3.3, 1.05, 1], '#4cc9f0', {}, 0.6);
+    w.add(door, Joint, {
+      type: 'hinge',
+      anchor: { x: -0.65, y: 0, z: 0 },
+      axis: { x: 0, y: 1, z: 0 },
+      limited: true,
+      min: -100,
+      max: 100,
+      motor: true,
+      motorPosition: 0,
+      motorStiffness: 1.5,
+      motorDamping: 0.8,
+    });
+    pushDoor = () => physics.applyImpulse(door, { x: 0, y: 0, z: -2 });
+
+    // 繩子上的球：不超過長度，按鈕推一下
+    block([0.16, 0.16, 1.4], [0, 4.1, 1.2], stone, fixed);
+    const ball = body(w, { shape: 'sphere', size: 0.7, material: '#ff6b9a', position: [0, 1.6, 1.2] });
+    const HOOK: Vec3 = [0, 4.02, 1.2];
+    const tie = () => {
+      if (w.has(ball, Joint)) return;
+      physics.teleport(ball, { x: 0, y: 1.6, z: 1.2 });
+      w.add(ball, Joint, { type: 'rope', targetAnchor: { x: HOOK[0], y: HOOK[1], z: HOOK[2] }, length: 2.4 });
+    };
+    tie();
+    swingBall = () => {
+      tie();
+      physics.applyImpulse(ball, { x: 0.8, y: 0, z: 0 });
+    };
+    // 移除元件，關節就斷了
+    cutRope = () => w.remove(ball, Joint);
+
+    // 升降台：滑軌，到頭時馬達換方向
+    const lift = block([1.6, 0.16, 1.6], [3.6, 0.3, 1], '#9acd32', { canSleep: false });
+    const LIFT = { height: 2, speed: 0.8 };
+    w.add(lift, Joint, {
+      type: 'slider',
+      axis: { x: 0, y: 1, z: 0 },
+      limited: true,
+      min: 0,
+      max: LIFT.height,
+      motor: true,
+      motorVelocity: LIFT.speed,
+      motorDamping: 400,
+    });
+    body(w, { shape: 'box', size: 0.5, material: '#ffd166', position: [3.6, 0.8, 1] });
+
+    pageUpdate = () => {
+      const height = physics.jointValue(lift) ?? 0;
+      if (height > LIFT.height - 0.05) physics.setJointMotor(lift, { velocity: -LIFT.speed });
+      else if (height < 0.05) physics.setJointMotor(lift, { velocity: LIFT.speed });
+      // 繩子
+      if (w.has(ball, Joint))
+        render.debug.line(new Vector3(...HOOK), w.require(ball, Transform).position, { color: '#e9f6d2' });
+    };
+    engine.timers.every(
+      0.1,
+      () => {
+        const angle = physics.jointValue(door) ?? 0;
+        const height = physics.jointValue(lift) ?? 0;
+        ui.get<UILabel>('jointInfo')?.setText(`門 ${angle.toFixed(0)} 度\n升降台 ${height.toFixed(1)} 公尺`);
+      },
+      { owner: cam },
+    );
+  },
+};
+
 // ───────── 分頁切換 ─────────
 
-scenes.register(bodiesPage, materialsPage, forcesPage, eventsPage);
+scenes.register(bodiesPage, materialsPage, forcesPage, eventsPage, jointsPage);
 let currentPage = '';
 function showPage(name: string): void {
   if (name === currentPage) return;
@@ -546,11 +685,17 @@ ui.setHandlers({
   // ② 材質
   gravity: (e) => (physics.gravity = { x: 0, y: -Number(e.value), z: 0 }),
   restart: () => restartMaterials(),
+  surfaces: (e) => setSurfaces((e.target as UIToggle).checked),
   // ③ 施力
   explode: () => explode(),
   rebuild: () => buildWall(),
   // ④ 碰撞事件
-  groups: (e) => setPlateGroups((e.target as UIToggle).checked),
+  layers: (e) => setPlateLayer((e.target as UIToggle).checked),
+  // ⑤ 關節
+  pushDoor: () => pushDoor(),
+  swingBall: () => swingBall(),
+  dropOnBridge: () => dropOnBridge(),
+  cutRope: () => cutRope(),
 });
 
 // 效能監視器（FPS、每幀時間、物理的剛體數量）：按 ` 鍵顯示／隱藏，可以拖到畫面任何地方

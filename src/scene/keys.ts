@@ -6,6 +6,7 @@ import type { BufferGeometry } from 'three';
 import type { Entity } from '../ecs/Entity';
 import type { Hierarchy } from './Hierarchy';
 import type { SceneCodecs } from './SceneFile';
+import type { SceneIds } from './SceneIds';
 
 /** 讓系統取得父子關係：world.requireResource(HierarchyKey) */
 export const HierarchyKey = defineResource<Hierarchy>('Hierarchy');
@@ -62,3 +63,6 @@ export const HeightfieldKey = defineResource<HeightfieldSource>('Heightfield');
 
 /** 場景檔的元件存讀規則（場景外掛安裝時建立；其他外掛用 register() 登記自己的元件） */
 export const SceneCodecsKey = defineResource<SceneCodecs>('SceneCodecs');
+
+/** 場景檔的 id → 實體（場景外掛安裝時建立）：元件用 id 指向別的實體時查（例如關節的 target） */
+export const SceneIdsKey = defineResource<SceneIds>('SceneIds');

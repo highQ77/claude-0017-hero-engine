@@ -81,7 +81,7 @@ engine.start();
   <li><strong>NavGrid</strong>：格子地圖的尋路（A*），可以從物理碰撞體自動烘焙障礙物。</li>
   <li>隨機產生的地城：<a href="#/procgen-editor">程序生成工具</a>的地城生成器一起輸出找路網格，<code>ai.navGrid = navGridFromFile(level.settings.navGrid)</code>（範例 <code>official-demo-014-procgen</code>）。</li>
   <li><strong>Steering</strong>：<code>seek</code>、<code>flee</code>、<code>arrive</code>、<code>wander</code>、<code>separation</code> 等轉向行為，搭配 <code>SteeringAgent</code>、<code>PathFollower</code> 元件。</li>
-  <li><strong>感知</strong>：<code>sense.canSee</code>（視野角度、距離、遮擋）。</li>
+  <li><strong>感知</strong>：<code>sense.canSee</code>（視野角度、距離、遮擋；<code>layers</code> 指定哪些碰撞層會擋住視線）。</li>
 </ul>
 <script type="text/plain" class="example" data-lang="ts" data-title="有限狀態機：守衛" data-height="120">
 import { StateMachine } from '@engine/ai';

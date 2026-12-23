@@ -41,6 +41,7 @@ export * from './render';
 export * from './scripts';
 export * from './animation';
 export * from './physics';
+export * from './ragdoll';
 export * from './particles';
 export * from './audio';
 export * from './assets';

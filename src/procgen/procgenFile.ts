@@ -58,6 +58,8 @@ export interface ProcgenFile {
   style?: Record<string, unknown>;
   /** 固定的東西（鍵是生成器定義的，例如 'room:3'、'lot:12'） */
   pins?: Record<string, string>;
+  /** 生成的碰撞體放在哪個碰撞層（物理編輯器的名稱）；省略時是預設的層 */
+  layer?: string;
   /** 烘焙的輸出位置 */
   output?: ProcgenOutput;
   /** 編輯器用的設定 */
@@ -97,6 +99,7 @@ export function checkProcgenFile(input: unknown): ProcgenFileIssue[] {
   if (!(typeof data.seed === 'string' || (typeof data.seed === 'number' && Number.isFinite(data.seed))))
     out.push({ path: 'seed', message: '種子要是數字或文字' });
   if (data.name !== undefined && typeof data.name !== 'string') out.push({ path: 'name', message: '要是文字' });
+  if (data.layer !== undefined && typeof data.layer !== 'string') out.push({ path: 'layer', message: '要是文字' });
   if (data.generatorVersion !== undefined && !Number.isInteger(data.generatorVersion))
     out.push({ path: 'generatorVersion', message: '要是整數' });
   for (const key of ['params', 'style', 'pins', 'output', 'editor'] as const)
@@ -148,6 +151,7 @@ export function stringifyProcgenFile(file: ProcgenFile): string {
   const version = gen?.version ?? file.generatorVersion;
   if (version !== undefined) out.generatorVersion = version;
   out.seed = file.seed;
+  if (file.layer) out.layer = file.layer;
   for (const key of ['params', 'style', 'pins', 'output', 'editor'] as const) {
     const v = file[key];
     if (v && Object.keys(v).length) out[key] = v;

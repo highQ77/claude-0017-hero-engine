@@ -1,5 +1,5 @@
 <!--
-  official-demo-011-animodel 的介面：左邊是說明面板（五個分頁），右邊透明、讓滑鼠操作 3D 畫面。
+  official-demo-011-animodel 的介面：左邊是說明面板（六個分頁），右邊透明、讓滑鼠操作 3D 畫面。
   可以用 UI 編輯器（/ui-editor.html）編輯。程式在 src/main.ts（onClick、onChange 的處理函式）。
   共用的樣式（配色、字級、面板、分頁、程式碼…）在 ui/demo-theme.xml，所有官方範例都一樣；這裡只寫這個範例自己的。
 -->
@@ -17,8 +17,9 @@
       <UIButton text="片段" style="tab" select="pages:clip"/>
       <UIButton text="混合樹" style="tab" select="pages:blend"/>
       <UIButton text="圖層" style="tab" select="pages:layer"/>
-      <UIButton text="移動事件" style="tab" select="pages:root"/>
+      <UIButton text="移動" style="tab" select="pages:root"/>
       <UIButton text="行為樹" style="tab" select="pages:bt"/>
+      <UIButton text="布娃娃" style="tab" select="pages:ragdoll"/>
     </UILayout>
 
     <UIStackView id="pages" flex="1" transition="fade" onChange="page">
@@ -125,6 +126,28 @@
           <UILabel id="btSpeed" style="hint"> </UILabel>
         </UILayout>
         <UILabel style="hint">三個士兵用同一個行為樹檔案，各自有自己的黑板：右邊兩個的走、跑速度（vars）不一樣。</UILabel>
+      </UIScrollView>
+
+      <!-- ⑥ 布娃娃 -->
+      <UIScrollView id="ragdoll" gap="10">
+        <UILabel style="title">布娃娃（Ragdoll）</UILabel>
+        <UILabel style="text">角色倒下時，骨頭改由物理控制：每一段是一個剛體，用關節接起來，膝蓋、手肘只會往對的方向彎。恢復時從倒下的姿勢慢慢混回動畫。</UILabel>
+        <UILabel style="code">world.add(e, Ragdoll, { src: 'physics/ragdolls/soldier.ragdoll.json' }) world.require(e, Ragdoll).active = true</UILabel>
+        <UILabel style="hint">點一下士兵：從那個方向打倒；倒下後再點，打到哪一段就推哪一段。</UILabel>
+        <UILabel style="field">力道（衝量）</UILabel>
+        <UISlider id="ragdollForce" min="0" max="600" step="10" value="250" showValue="true"/>
+        <UILayout dir="h" gap="8">
+          <UIButton text="倒下" onClick="ragdollFall"/>
+          <UIButton text="炸飛" onClick="ragdollBlast"/>
+          <UIButton text="站起來" onClick="ragdollStand"/>
+        </UILayout>
+        <UILabel style="field">混回動畫（blend）</UILabel>
+        <UISlider id="ragdollBlend" min="0" max="1.5" step="0.05" value="0.4" showValue="true" suffix=" 秒"/>
+        <UILayout style="box">
+          <UILabel style="hint">狀態（Ragdoll.status）</UILabel>
+          <UILabel id="ragdollInfo" style="field">…</UILabel>
+        </UILayout>
+        <UILabel style="hint">設定檔用物理編輯器（/physics-editor.html）的「布娃娃」做：從模型自動產生，再調整形狀、質量、關節範圍。</UILabel>
       </UIScrollView>
     </UIStackView>
 

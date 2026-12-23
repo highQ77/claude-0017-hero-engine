@@ -1,8 +1,11 @@
 import { collisionGroups } from './components';
+import { loadPhysicsSettings } from './physicsSettings';
 import { initRapier } from './PhysicsPlugin';
-export { RigidBody, Collider } from './components';
-export { rigidBodyCodec, colliderCodec } from './sceneCodecs';
-export type { RigidBodyData, RigidBodyType, ColliderData, ColliderShape } from './components';
+export { RigidBody, Collider, Joint } from './components';
+export { registerPhysicsSettings } from './physicsSettings';
+export type { PhysicsSettings, PhysicsMaterial, LayerRelation, CombineRule } from './physicsSettings';
+export { rigidBodyCodec, colliderCodec, jointCodec } from './sceneCodecs';
+export type { RigidBodyData, RigidBodyType, ColliderData, ColliderShape, JointData, JointType } from './components';
 export { Physics } from './Physics';
 export type { Vec3, CollisionEvent, RaycastOptions, PhysicsHit, RapierModule } from './Physics';
 export { PhysicsPlugin, PhysicsKey, PHYSICS_STEP_PRIORITY, PHYSICS_WRITE_PRIORITY } from './PhysicsPlugin';
@@ -20,4 +23,6 @@ export const collision = {
 export const load = {
   /** 載入物理引擎 Rapier（PhysicsPlugin.create() 會自動載入） */
   rapier: initRapier,
+  /** 下載物理設定檔（碰撞層、物理材質、重力）；沒有檔案時是 null（PhysicsPlugin.create() 會自動載入） */
+  physicsSettings: loadPhysicsSettings,
 } as const;

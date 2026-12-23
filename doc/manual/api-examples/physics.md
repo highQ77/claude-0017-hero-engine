@@ -80,7 +80,7 @@ console.log(colliderCodec.write({ ...Collider.create(), shape: 'sphere', radius:
 ```
 
 ## collision
-`collision.groups`：碰撞群組。「自己屬於哪些群組、會和哪些群組碰撞」。這裡紅球只和地板碰，會穿過藍色方塊。
+`collision.groups`：碰撞群組（數字版；一般用物理編輯器的碰撞層 `Collider.layer` 比較好管理）。「自己屬於哪些群組、會和哪些群組碰撞」。這裡紅球只和地板碰，會穿過藍色方塊。
 
 ```ts
 spawn.camera(world, { position: [0, 3, 7], target: [0, 1, 0] });
@@ -311,4 +311,164 @@ types.forEach((type, i) => {
 });
 console.log('紅：dynamic 會掉下去；灰：fixed 不動；藍：kinematic 不受重力，由程式移動');
 engine.start();
+```
+
+## registerPhysicsSettings
+用程式提供物理設定（碰撞層、物理材質、重力），代替 `public/physics/project.physics.json`；在 `PhysicsPlugin.create()` 之前呼叫。已經開始執行時改用 `physics.settings = …`。
+
+```ts
+const settings: PhysicsSettings = {
+  format: 'hero-physics', version: 1,
+  layers: ['default', 'player', 'ghost'],
+  pairs: { 'player|ghost': 'ignore' },
+  materials: { ice: { friction: 0, frictionCombine: 'min' } },
+};
+registerPhysicsSettings(settings, 'physics/demo.physics.json');
+console.log('之後載入就是這一份：', (await load.physicsSettings('physics/demo.physics.json'))?.layers);
+```
+
+## PhysicsSettings
+物理設定檔（`public/physics/project.physics.json`，物理編輯器存的）的內容。執行中可以整份換掉：`physics.settings = …`。這裡藍球（ghost）和平台（player）不碰撞，會穿過去。
+
+```ts
+spawn.camera(world, { position: [0, 3, 7], target: [0, 1, 0] });
+spawn.defaultLights(world);
+const settings: PhysicsSettings = {
+  format: 'hero-physics', version: 1,
+  layers: ['default', 'player', 'ghost'],
+  pairs: { 'player|ghost': 'ignore' },
+  materials: { ice: { friction: 0, frictionCombine: 'min' } },
+};
+physics.settings = settings;
+const floor = spawn.mesh(world, { geometry: { box: [8, 0.2, 4] }, material: '#777777', position: [0, -0.1, 0] });
+world.add(floor, Collider, { halfExtents: { x: 4, y: 0.1, z: 2 } });
+const plate = spawn.mesh(world, { geometry: { box: [5, 0.1, 2] }, material: '#9acd32', position: [0, 1.5, 0] });
+world.add(plate, Collider, { halfExtents: { x: 2.5, y: 0.05, z: 1 }, layer: 'player' });
+for (const [x, color, layer] of [[-1, '#ff6b6b', 'default'], [1, '#4cc9f0', 'ghost']] as const) {
+  const ball = spawn.mesh(world, { geometry: { sphere: 0.3 }, material: color, position: [x, 3, 0] });
+  world.add(ball, RigidBody);
+  world.add(ball, Collider, { shape: 'sphere', radius: 0.3, layer });
+}
+engine.timers.after(2, () => {
+  // 射線只看這些層
+  const hit = physics.raycast({ x: 0, y: 5, z: 0 }, { x: 0, y: -1, z: 0 }, 10, { layers: ['default'] });
+  console.log('射線略過平台，打到地板：', hit?.entity === floor);
+});
+engine.start();
+```
+
+## PhysicsMaterial
+物理材質：摩擦、彈性、兩邊怎麼合併、密度。`Collider.material` 填名稱，蓋過碰撞體自己的數值。冰用 `min`，不管對方多澀都會滑。
+
+```ts
+spawn.camera(world, { position: [0, 3, 8], target: [0, 1, 0] });
+spawn.defaultLights(world);
+const ice: PhysicsMaterial = { friction: 0.02, frictionCombine: 'min' };
+physics.settings = { format: 'hero-physics', version: 1, layers: ['default'], materials: { ice } };
+for (const [z, material] of [[-0.8, ''], [0.8, 'ice']] as const) {
+  const tilt: [number, number, number] = [0, 0, -0.3];
+  const ramp = spawn.mesh(world, { geometry: { box: [6, 0.2, 1.2] }, material: material ? '#bfe9ff' : '#8a7a5a', position: [0, 1, z], rotation: tilt });
+  world.add(ramp, Collider, { halfExtents: { x: 3, y: 0.1, z: 0.6 }, friction: 0.9, material });
+  const crate = spawn.mesh(world, { geometry: { box: 0.5 }, material: '#ffa94f', position: [-2, 2.1, z], rotation: tilt });
+  world.add(crate, RigidBody);
+  world.add(crate, Collider, { halfExtents: { x: 0.25, y: 0.25, z: 0.25 }, friction: 0.9 });
+}
+engine.start();
+```
+
+## CombineRule
+兩個碰撞體的摩擦（或彈性）怎麼合成一個：`average`、`min`、`multiply`、`max`。兩邊的規則不同時，用這個順序裡比較後面的。
+
+```ts
+const rule: CombineRule = 'max'; // 彈跳床：對方不彈也照樣彈起來
+physics.settings = {
+  format: 'hero-physics', version: 1, layers: ['default'],
+  materials: { trampoline: { restitution: 1, restitutionCombine: rule } },
+};
+console.log('彈跳床的合併規則：', physics.settings?.materials?.trampoline.restitutionCombine);
+```
+
+## LayerRelation
+兩個碰撞層的關係：`collide`（碰撞）、`overlap`（穿過去，但有碰撞事件）、`ignore`（完全不理）。
+
+```ts
+const relation: LayerRelation = 'overlap';
+physics.settings = { format: 'hero-physics', version: 1, layers: ['default', 'player', 'pickup'], pairs: { 'player|pickup': relation } };
+const player = world.spawn(Transform.at(0, 2, 0), RigidBody, Collider.with({ layer: 'player' }));
+const coin = world.spawn(Transform.at(0, 0, 0), Collider.with({ layer: 'pickup' }));
+physics.onCollision((ev) => {
+  if (ev.started && (ev.a === coin || ev.b === coin)) console.log('撿到金幣（玩家沒有被擋住）', player);
+});
+engine.start();
+```
+
+## Joint
+關節：把兩個剛體接在一起。`fixed` 黏住、`ball` 球窩、`hinge` 鉸鏈、`slider` 滑軌、`rope` 繩子、`spring` 彈簧。沒有寫 `target` 時接在世界上。這裡是會自己關的門：點畫面推它。
+
+```ts
+spawn.camera(world, { position: [0, 3, 5], target: [0, 1, 0] });
+spawn.defaultLights(world);
+const door = spawn.mesh(world, { geometry: { box: [1.2, 2, 0.1] }, material: '#4cc9f0', position: [0, 1.1, 0] });
+world.add(door, RigidBody);
+world.add(door, Collider, { halfExtents: { x: 0.6, y: 1, z: 0.05 } });
+world.add(door, Joint, {
+  type: 'hinge',
+  anchor: { x: -0.6, y: 0, z: 0 }, // 門軸在左邊
+  axis: { x: 0, y: 1, z: 0 },
+  limited: true, min: -100, max: 100,
+  motor: true, motorPosition: 0, motorStiffness: 3, motorDamping: 1.5, // 拉回 0 度
+});
+addEventListener('pointerdown', () => physics.applyImpulse(door, { x: 0, y: 0, z: -2 }));
+engine.timers.every(0.5, () => console.log('門的角度', physics.jointValue(door)?.toFixed(0)));
+engine.start();
+```
+
+## JointData
+Joint 元件的資料。角度用度、位移用公尺。`target` 是場景檔裡的實體 id，程式裡用 `targetEntity` 直接指定；馬達可以在執行中用 `physics.setJointMotor` 改。
+
+```ts
+spawn.camera(world, { position: [0, 3, 7], target: [0, 1.5, 0] });
+spawn.defaultLights(world);
+const lift = spawn.mesh(world, { geometry: { box: [2, 0.2, 2] }, material: '#9acd32', position: [0, 0.2, 0] });
+world.add(lift, RigidBody, { canSleep: false });
+world.add(lift, Collider, { halfExtents: { x: 1, y: 0.1, z: 1 } });
+const slider: Partial<JointData> = { type: 'slider', axis: { x: 0, y: 1, z: 0 }, limited: true, min: 0, max: 2.5, motor: true, motorVelocity: 1, motorDamping: 400 };
+world.add(lift, Joint, slider);
+engine.on('update', () => {
+  const height = physics.jointValue(lift) ?? 0;
+  if (height > 2.4) physics.setJointMotor(lift, { velocity: -1 });
+  else if (height < 0.1) physics.setJointMotor(lift, { velocity: 1 });
+});
+engine.start();
+```
+
+## JointType
+關節的種類。這裡把三顆球分別用繩子、彈簧、球窩掛起來，比較擺動的樣子。
+
+```ts
+spawn.camera(world, { position: [0, 2, 7], target: [0, 1.5, 0] });
+spawn.defaultLights(world);
+const types: JointType[] = ['rope', 'spring', 'ball'];
+types.forEach((type, i) => {
+  const x = i * 2 - 2;
+  const ball = spawn.mesh(world, { geometry: { sphere: 0.3 }, material: '#ffa94f', position: [x + 0.8, 2, 0] });
+  world.add(ball, RigidBody);
+  world.add(ball, Collider, { shape: 'sphere', radius: 0.3 });
+  // 球窩的接點是同一點：放在球的外面，像一根看不見的棍子
+  world.add(ball, Joint, type === 'ball' ? { type, anchor: { x: -0.8, y: 1.5, z: 0 } } : { type, targetAnchor: { x, y: 3.5, z: 0 }, length: 1.7 });
+});
+engine.start();
+```
+
+## jointCodec
+Joint 的場景檔存讀規則（物理外掛自動登記）。場景檔裡用 `target` 寫另一邊的實體 id。
+
+```ts
+const file = parseSceneFile(`<Scene version="1">
+  <Entity id="post"><Transform/><RigidBody type="fixed"/><Collider/></Entity>
+  <Entity id="door"><Transform position="1.2 0 0"/><RigidBody/><Collider/><Joint type="hinge" target="post" anchor="-0.6 0 0"/></Entity>
+</Scene>`);
+const spawned = spawnSceneFile(world, file);
+console.log('讀到的關節：', world.require(spawned.entities.get('door')!, Joint).target);
+console.log('寫回去只有和預設不同的：', jointCodec.write({ ...Joint.create(), type: 'ball', target: 'post' }));
 ```

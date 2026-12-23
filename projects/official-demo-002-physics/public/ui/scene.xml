@@ -1,5 +1,5 @@
 <!--
-  official-demo-002-physics 的介面：左邊是說明面板（四個分頁），右邊透明、讓滑鼠操作 3D 畫面。
+  official-demo-002-physics 的介面：左邊是說明面板（五個分頁），右邊透明、讓滑鼠操作 3D 畫面。
   可以用 UI 編輯器（/ui-editor.html）編輯。程式在 src/main.ts（onClick、onChange 的處理函式）。
   共用的樣式（配色、字級、面板、分頁、程式碼…）在 ui/demo-theme.xml，所有官方範例都一樣；這裡只寫這個範例自己的。
 -->
@@ -17,7 +17,8 @@
       <UIButton text="剛體" style="tab" select="pages:bodies"/>
       <UIButton text="材質" style="tab" select="pages:materials"/>
       <UIButton text="施力" style="tab" select="pages:forces"/>
-      <UIButton text="碰撞事件" style="tab" select="pages:events"/>
+      <UIButton text="事件" style="tab" select="pages:events"/>
+      <UIButton text="關節" style="tab" select="pages:joints"/>
     </UILayout>
 
     <UIStackView id="pages" flex="1" transition="fade" onChange="page">
@@ -88,6 +89,9 @@
           </UITemplate>
         </UIList>
         <UILabel style="hint">兩個物體碰撞時，彈性與摩擦取兩邊的平均，所以地墊、滑道也設成和球、箱子一樣的值。</UILabel>
+        <UIToggle id="surfaces" text="地墊、滑道改用物理材質" onChange="surfaces"/>
+        <UILabel style="code">Collider.with({ material: 'ice' })</UILabel>
+        <UILabel style="hint">物理材質（彈跳床、冰）在物理編輯器設定，很多物件共用一份；合併規則可以是取大、取小，所以不管對方的值是多少都會彈、會滑。</UILabel>
         <UILabel style="field">重力（physics.gravity.y）</UILabel>
         <UISlider id="gravity" min="1" max="20" step="0.5" value="9.8" showValue="true" prefix="-" suffix=" m/s²" onInput="gravity"/>
         <UIButton text="重新開始" onClick="restart"/>
@@ -115,18 +119,18 @@
         </UILayout>
       </UIScrollView>
 
-      <!-- ④ 碰撞事件、感應器、碰撞群組 -->
+      <!-- ④ 碰撞事件、感應器、碰撞層 -->
       <UIScrollView id="events" gap="10">
         <UILabel style="title">碰撞事件與感應器</UILabel>
-        <UILabel style="text">碰撞開始、結束時會收到事件。感應器（sensor）只偵測重疊、不會擋住東西，適合做觸發區域；碰撞群組（groups）決定誰和誰會碰撞。</UILabel>
+        <UILabel style="text">碰撞開始、結束時會收到事件。感應器（sensor）只偵測重疊、不會擋住東西，適合做觸發區域；碰撞層（layer）決定誰和誰會碰撞，在物理編輯器的矩陣設定。</UILabel>
         <UILayout style="codeBox">
           <UILabel style="codeLine">physics.onCollision((ev) => …)</UILabel>
           <UILabel style="codeLine">Collider.with({ sensor: true })</UILabel>
-          <UILabel style="codeLine">collision.groups([自己], [會碰的])</UILabel>
+          <UILabel style="codeLine">Collider.with({ layer: 'plate' })</UILabel>
         </UILayout>
         <UILayout style="box">
           <UILabel style="field">青色球落在藍板上，滾進左邊的綠色感應區就回收。</UILabel>
-          <UILabel style="field">橘色球不在藍板的碰撞群組裡，會直接穿過去，撞到下面的彈跳球。</UILabel>
+          <UILabel style="field">橘色球（orange 層）和藍板（plate 層）設定成不碰撞，會直接穿過去，撞到下面的彈跳球。</UILabel>
         </UILayout>
         <UILayout dir="h" gap="16">
           <UILayout gap="2">
@@ -139,10 +143,39 @@
           </UILayout>
         </UILayout>
         <UIToggle id="spout" text="一直落下球" checked="true"/>
-        <UIToggle id="groups" text="藍板只擋青色球（碰撞群組）" checked="true" onChange="groups"/>
+        <UIToggle id="layers" text="藍板只擋青色球（碰撞層）" checked="true" onChange="layers"/>
         <UILayout style="box">
           <UILabel style="hint">最近的事件</UILabel>
           <UILabel id="eventLog" style="field" lineHeight="1.6"> </UILabel>
+        </UILayout>
+      </UIScrollView>
+
+      <!-- ⑤ 關節 -->
+      <UIScrollView id="joints" gap="10">
+        <UILabel style="title">關節</UILabel>
+        <UILabel style="text">關節（Joint）把兩個剛體接在一起：鉸鏈只能轉、滑軌只能沿著軸移動、球窩可以往任何方向擺、繩子不會超過長度。加上馬達就會自己動。</UILabel>
+        <UILayout style="codeBox">
+          <UILabel style="codeLine">world.add(door, Joint, { type: 'hinge',</UILabel>
+          <UILabel style="codeLine">  limited: true, min: -100, max: 100 })</UILabel>
+        </UILayout>
+        <UILayout style="box">
+          <UILabel style="field">後面：吊橋，木板用球窩一片接一片</UILabel>
+          <UIButton text="丟箱子到橋上" onClick="dropOnBridge"/>
+        </UILayout>
+        <UILayout style="box">
+          <UILabel style="field">左邊：門，馬達會把它拉回 0 度</UILabel>
+          <UIButton text="推門" onClick="pushDoor"/>
+        </UILayout>
+        <UILayout style="box">
+          <UILabel style="field">中間：繩子上的球</UILabel>
+          <UILayout dir="h" gap="8">
+            <UIButton text="推球" onClick="swingBall"/>
+            <UIButton text="剪斷繩子" onClick="cutRope"/>
+          </UILayout>
+        </UILayout>
+        <UILayout style="box">
+          <UILabel style="field">右邊：升降台，滑軌＋馬達</UILabel>
+          <UILabel id="jointInfo" style="field">…</UILabel>
         </UILayout>
       </UIScrollView>
     </UIStackView>

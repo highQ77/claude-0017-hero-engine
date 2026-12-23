@@ -100,7 +100,12 @@ function run(
 }
 
 /** 實體裡的 { mesh: '@名稱' } 換成網址；最上層的實體接到根節點底下 */
-function finishEntities(build: ProcgenBuild, rootName: string, urlOf: (key: string) => string): SceneFileEntity[] {
+function finishEntities(
+  build: ProcgenBuild,
+  rootName: string,
+  layer: string | undefined,
+  urlOf: (key: string) => string,
+): SceneFileEntity[] {
   const root: SceneFileEntity = { id: 'procgen', name: rootName, components: { Transform: {} } };
   const out: SceneFileEntity[] = [root];
   for (const e of build.entities) {
@@ -112,6 +117,9 @@ function finishEntities(build: ProcgenBuild, rootName: string, urlOf: (key: stri
       if (!(key in build.meshes)) throw new Error(`實體「${e.id}」引用了沒有的網格 ${key}`);
       copy.components = { ...e.components, MeshRenderer: { ...mr, geometry: { ...mr!.geometry, mesh: urlOf(key) } } };
     }
+    const collider = copy.components?.Collider as Record<string, unknown> | undefined;
+    if (layer && collider && !collider.layer)
+      copy.components = { ...copy.components, Collider: { ...collider, layer } };
     out.push(copy);
   }
   return out;
@@ -174,7 +182,7 @@ export function bakeProcgen(input: ProcgenFile, name: string, options: ProcgenBa
   }
   for (const [key, value] of Object.entries(build.data ?? {}))
     files.push({ path: `${out.meshes}${key}.json`, data: `${JSON.stringify(value)}\n` });
-  const entities = finishEntities(build, file.name ?? name, (key) => urls.get(key)!);
+  const entities = finishEntities(build, file.name ?? name, file.layer, (key) => urls.get(key)!);
   const groundOut = build.ground ? `${out.meshes}${PROCGEN_TERRAIN_NAME}` : undefined;
   if (build.ground && groundOut) entities.splice(1, 0, terrainEntity(build.ground, groundOut));
   const prefab: SceneFileData = { format: 'hero-scene', version: 1, entities };
@@ -310,7 +318,7 @@ export function createProcgenLevel(input: ProcgenFile, options: ProcgenLevelOpti
   const { generated, build, ms } = run(file, seed, options.ground);
   const prefix = `procgen:${file.generator}#${++levelCount}/`;
   for (const [key, mesh] of Object.entries(build.meshes)) registerMeshData(prefix + key, mesh);
-  const entities = finishEntities(build, file.name ?? file.generator, (key) => prefix + key);
+  const entities = finishEntities(build, file.name ?? file.generator, file.layer, (key) => prefix + key);
   return {
     seed,
     layout: generated.layout,

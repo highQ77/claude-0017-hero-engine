@@ -3,7 +3,8 @@ import * as THREE from 'three';
 import { Engine } from '../src/core';
 import { EcsPlugin, World, type Entity } from '../src/ecs';
 import { ScenePlugin, Transform, math } from '../src/scene';
-import { Collider, PhysicsPlugin, RigidBody } from '../src/physics';
+import { Collider, PhysicsKey, PhysicsPlugin, RigidBody } from '../src/physics';
+import { parsePhysicsSettings } from '../src/physics/physicsSettings';
 import {
   AIPlugin,
   BT,
@@ -377,6 +378,24 @@ describe('大腦與感知', () => {
     run(1);
     expect(ticks).toBe(5);
     expect(world.get(e, Brain)!.status).toBe('running');
+  });
+
+  test('sense.canSee 的 layers：只有這些碰撞層會擋住視線', async () => {
+    const { world, run } = await setupAI(true);
+    world.requireResource(PhysicsKey).settings = parsePhysicsSettings({
+      format: 'hero-physics',
+      version: 1,
+      layers: ['default', 'glass'],
+    });
+    const guard = world.spawn(Transform);
+    const target = world.spawn(Transform);
+    world.get(target, Transform)!.position.set(0, 0, -5);
+    const wall = world.spawn(Collider.with({ halfExtents: { x: 2, y: 2, z: 0.1 }, layer: 'glass' }));
+    world.add(wall, Transform).position.set(0, 0, -2.5);
+    run(0.1);
+    expect(sense.canSee(world, guard, target, { fov: 360 })).toBe(false);
+    expect(sense.canSee(world, guard, target, { fov: 360, layers: ['default'] })).toBe(true);
+    expect(sense.canSee(world, guard, target, { fov: 360, layers: ['default', 'glass'] })).toBe(false);
   });
 
   test('sense.canSee：視距、視野角度、被牆擋住', async () => {

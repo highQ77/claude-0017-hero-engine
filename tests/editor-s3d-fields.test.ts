@@ -16,7 +16,8 @@ import { cameraCodec, lightCodec } from '../src/render';
 import { transformCodec } from '../src/scene';
 import { modelCodec } from '../src/assets';
 import { animationStateMachineCodec, animatorCodec } from '../src/animation';
-import { colliderCodec, rigidBodyCodec } from '../src/physics/sceneCodecs';
+import { colliderCodec, jointCodec, rigidBodyCodec } from '../src/physics/sceneCodecs';
+import { ragdollCodec } from '../src/ragdoll';
 import { particleFxCodec } from '../src/particles/ParticleFx';
 import { particleEmitterCodec } from '../src/particles';
 import { audioSourceCodec } from '../src/audio';
@@ -99,6 +100,8 @@ describe('3D 場景編輯器：欄位說明', () => {
       Brain: brainCodec,
       SteeringAgent: steeringAgentCodec,
       PathFollower: pathFollowerCodec,
+      Joint: jointCodec,
+      Ragdoll: ragdollCodec,
       Terrain: terrainCodec,
       StickToTerrain: stickToTerrainCodec,
       PostFxVolume: postFxVolumeCodec,

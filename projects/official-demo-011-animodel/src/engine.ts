@@ -17,13 +17,14 @@ import { ParticlePlugin } from '@engine/particles';
 import { AudioPlugin } from '@engine/audio';
 import { ScriptPlugin } from '@engine/scripts';
 import { AIPlugin } from '@engine/ai';
+import { PhysicsPlugin } from '@engine/physics';
+import { RagdollPlugin } from '@engine/ragdoll';
 import { UIPlugin } from '@engine/ui2d';
 import { InputPlugin } from '@engine/input';
 // 預設關閉的外掛：取消註解時連同下面安裝的那一行
 // import { ShaderPlugin } from '@engine/shaders';
 // import { PostProcessingPlugin } from '@engine/postfx';
 // import { Text3DPlugin } from '@engine/text3d';
-// import { PhysicsPlugin } from '@engine/physics';
 // import { UI3DPlugin } from '@engine/ui3d';
 // import { Web3DPlugin } from '@engine/web3d';
 
@@ -71,8 +72,11 @@ export const audioPlugin = use(new AudioPlugin());
 /** 音效：audio.play('sounds/jump.wav')、audio.playMusic(…) */
 export const audio = audioPlugin.audio;
 /** 物理（Rapier）：剛體、碰撞。要多下載約 2 MB，啟動時要等它初始化 */
-// export const physicsPlugin = use(await PhysicsPlugin.create({ gravity: { x: 0, y: -9.81, z: 0 } }));
-// export const physics = physicsPlugin.physics;
+export const physicsPlugin = use(await PhysicsPlugin.create());
+/** 物理：physics.raycast(…)、physics.applyImpulse(…) */
+export const physics = physicsPlugin.physics;
+/** 布娃娃：角色倒下時由物理控制（Ragdoll 元件） */
+export const ragdolls = use(new RagdollPlugin()).ragdolls;
 /** 粒子特效：火、煙、火花（ParticleEmitter 元件） */
 export const particlePlugin = use(new ParticlePlugin());
 /** 腳本（Script 類別掛在實體上） */

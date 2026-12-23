@@ -20,6 +20,7 @@ import {
   Parent,
   ScenePlugin,
   Transform,
+  SceneIdsKey,
   expandPrefabs,
   math,
   registerSceneCodecs,
@@ -30,7 +31,11 @@ import { Camera, Light, OrbitControl, RenderPlugin } from '../../render';
 import { AssetPlugin, Model } from '../../assets';
 import { AnimationPlugin } from '../../animation';
 import { PhysicsPlugin } from '../../physics';
-import { colliderCodec, rigidBodyCodec } from '../../physics/sceneCodecs';
+import { Joint, colliderCodec, jointCodec, rigidBodyCodec } from '../../physics';
+import type { PhysicsSettings } from '../../physics/physicsSettings';
+import { RagdollPlugin, ragdollCodec } from '../../ragdoll';
+import { layerColor } from '../shared/physicsLayers';
+import { JOINT_COLORS, jointLinePoints } from './jointLines';
 import { scriptListCodec } from '../../scripts/ScriptList';
 import { ParticlePlugin } from '../../particles';
 import { PostProcessingPlugin } from '../../postfx';
@@ -157,6 +162,17 @@ export class SceneViewport {
   /** 最近一次 show 的資料（試玩結束後重新套用） */
   private lastData: SceneFileData | null = null;
   private physics: Promise<PhysicsPlugin> | null = null;
+  /** 預製物件根實體原本的 id → 展開後的 id（關節的 target 用） */
+  private aliases: ReadonlyMap<string, string> = new Map();
+  private forgetIds: () => void = () => {};
+  /** 物理設定的碰撞層：線框依層上色 */
+  private layers: readonly string[] = [];
+  private defaultLayer = 'default';
+  private readonly layerMaterials = new Map<number, THREE.LineBasicMaterial>();
+  /** 關節的圖形 */
+  private readonly jointLines = new Map<string, ColliderLines>();
+  /** 在畫面上點選一個物件（關節的另一邊） */
+  private entityPicker: ((id: string) => void) | null = null;
   /** 目前套用的場景設定（JSON，比對有沒有改） */
   private settingsJson = '';
   private undoSettings: (() => void) | null = null;
@@ -207,6 +223,8 @@ export class SceneViewport {
     registerSceneCodecs(this.world, [
       rigidBodyCodec,
       colliderCodec,
+      jointCodec,
+      ragdollCodec,
       audioSourceCodec,
       scriptListCodec,
       postFxVolumeCodec,
@@ -272,6 +290,7 @@ export class SceneViewport {
       ...this.extraBoxes,
       ...[...this.icons.values()].map((i) => i.group),
       ...[...this.colliders.values()].map((c) => c.lines),
+      ...[...this.jointLines.values()].map((j) => j.lines),
       ...[...this.volumes.values()].map((v) => v.lines),
       ...this.lighting.objects(),
     ];
@@ -302,7 +321,9 @@ export class SceneViewport {
     this.lastData = data;
     let warnings: string[] = [];
     try {
-      this.sync.apply(expandPrefabs(data, { missing: 'skip' }).data);
+      const expanded = expandPrefabs(data, { missing: 'skip' });
+      this.aliases = expanded.aliases;
+      this.sync.apply(expanded.data);
       warnings = this.sync.warnings;
     } catch (error) {
       // 預製物件錯誤（例如互相包含）：先不展開
@@ -698,6 +719,7 @@ export class SceneViewport {
     const cam = this.render.activeCameraObject;
     if (cam && this.gizmo.camera !== cam) this.gizmo.camera = cam;
     this.updateColliders();
+    this.updateJoints();
     this.updateVolumes();
     this.lighting.update(this._playing, this.clean);
     if (this.clean && !this._playing) {
@@ -813,10 +835,80 @@ export class SceneViewport {
       }
       entry.lines.matrix.copy(t.worldMatrix);
       entry.lines.matrixWorldNeedsUpdate = true;
-      entry.lines.material = this.selection.includes(id) ? this.colliderSelected : this.colliderMaterial;
+      entry.lines.material = this.selection.includes(id) ? this.colliderSelected : this.colliderColor(c.layer);
       seen.add(id);
     }
     for (const id of [...this.colliders.keys()]) if (!seen.has(id)) this.removeCollider(id);
+  }
+
+  /** 物理設定改了：線框換顏色（沒有設定檔時全部同一個顏色） */
+  setPhysicsLayers(settings: PhysicsSettings | null): void {
+    this.layers = settings?.layers ?? [];
+    this.defaultLayer = settings?.defaults?.layer ?? 'default';
+  }
+
+  private colliderColor(layer: string): THREE.LineBasicMaterial {
+    const index = this.layers.indexOf(layer || this.defaultLayer);
+    // 預設的層用原本的顏色
+    if (!this.layers.length || index === 0) return this.colliderMaterial;
+    let m = this.layerMaterials.get(index);
+    if (!m) {
+      m = new THREE.LineBasicMaterial({ color: layerColor(index), transparent: true, opacity: 0.7 });
+      this.layerMaterials.set(index, m);
+    }
+    return m;
+  }
+
+  /** 關節：接點、軸、活動範圍（選取的畫亮一點） */
+  private updateJoints(): void {
+    const seen = new Set<string>();
+    if (this.collidersWanted && !this._playing && !this.clean)
+      for (const [id, e] of this.sync.entries()) {
+        const d = this.world.get(e, Joint);
+        const own = this.world.get(e, Transform)?.worldMatrix;
+        if (!d || !own) continue;
+        const other = d.target ? this.findTarget(id, d.target) : undefined;
+        const target = (other !== undefined ? this.world.get(other, Transform)?.worldMatrix : null) ?? null;
+        const on = this.selection.includes(id);
+        const key = JSON.stringify([d, own.elements, target?.elements, on]);
+        seen.add(id);
+        if (this.jointLines.get(id)?.key === key) continue;
+        this.removeJoint(id);
+        const lines = new THREE.LineSegments(
+          new THREE.BufferGeometry().setFromPoints(jointLinePoints(d, own, target, 0.6)),
+          new THREE.LineBasicMaterial({
+            color: JOINT_COLORS[d.type],
+            transparent: true,
+            opacity: on ? 1 : 0.5,
+            depthTest: false,
+          }),
+        );
+        lines.renderOrder = 999;
+        lines.raycast = () => {};
+        this.render.scene.add(lines);
+        this.jointLines.set(id, { lines, key });
+      }
+    for (const id of [...this.jointLines.keys()]) if (!seen.has(id)) this.removeJoint(id);
+  }
+
+  /** 關節的 target：先找同一個預製物件裡的，再往外找（和 SceneIds 一樣） */
+  private findTarget(from: string, target: string): Entity | undefined {
+    const path = from.split('/');
+    for (let n = path.length; n >= 0; n--) {
+      const id = [...path.slice(0, n), target].join('/');
+      const e = this.sync.entityOf(this.aliases.get(id) ?? id);
+      if (e !== undefined) return e;
+    }
+    return undefined;
+  }
+
+  private removeJoint(id: string): void {
+    const entry = this.jointLines.get(id);
+    if (!entry) return;
+    this.render.scene.remove(entry.lines);
+    entry.lines.geometry.dispose();
+    (entry.lines.material as THREE.Material).dispose();
+    this.jointLines.delete(id);
   }
 
   private removeCollider(id: string): void {
@@ -957,7 +1049,12 @@ export class SceneViewport {
       const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
       down = null;
       if (moved < 4 && this.gizmo.axis === null)
-        this.events.onPick(this.pickAt(e.clientX, e.clientY), e.shiftKey || e.metaKey || e.ctrlKey);
+        if (this.entityPicker) {
+          const id = this.pickAt(e.clientX, e.clientY);
+          if (id !== null) this.entityPicker(id);
+          return;
+        }
+      this.events.onPick(this.pickAt(e.clientX, e.clientY), e.shiftKey || e.metaKey || e.ctrlKey);
     });
   }
 
@@ -1043,6 +1140,15 @@ export class SceneViewport {
     this.canvas.style.cursor = onPoint ? 'crosshair' : '';
   }
 
+  /**
+   * 開始或結束「在畫面上點選一個物件」：點到物件時呼叫 onPick（不改選取）；傳 null 結束
+   * @param onPick 點到的物件 id
+   */
+  pickEntity(onPick: ((id: string) => void) | null): void {
+    this.entityPicker = onPick;
+    this.canvas.style.cursor = onPick ? 'crosshair' : '';
+  }
+
   /** 正在點選位置嗎 */
   get pickingPoints(): boolean {
     return this.pointPicker !== null;
@@ -1111,7 +1217,9 @@ export class SceneViewport {
     this.physics ??= PhysicsPlugin.create();
     const physics = await this.physics;
     if (!this._playing) return null; // 下載期間已經按了停止
-    this.engine.use(physics).use(new AudioPlugin());
+    // 關節的 target 用場景檔的 id 找
+    this.forgetIds = this.world.requireResource(SceneIdsKey).register(new Map(this.sync.entries()), this.aliases);
+    this.engine.use(physics).use(new RagdollPlugin()).use(new AudioPlugin());
     this.ai.running = true;
     this.ai.reloadBrains(); // 從頭開始：樹與黑板重新建立（也重試之前載入失敗的）
     let sceneCamera: string | null = null;
@@ -1134,6 +1242,8 @@ export class SceneViewport {
     this._playing = false;
     this.ai.running = false;
     if (this.engine.getPlugin('audio')) this.engine.removePlugin('audio');
+    if (this.engine.getPlugin('ragdoll')) this.engine.removePlugin('ragdoll');
+    this.forgetIds();
     if (this.engine.getPlugin('physics')) this.engine.removePlugin('physics');
     this.world.get(this.editorCamera, Camera)!.enabled = true;
     this.setOverlayVisible(true);

@@ -103,8 +103,10 @@ export const render = use(new RenderPlugin({ backend: 'webgpu', background: 0x15
 export const audioPlugin = use(new AudioPlugin());
 export const audio = audioPlugin.audio;
 // …
-// export const physicsPlugin = use(await PhysicsPlugin.create({ gravity: { x: 0, y: -9.81, z: 0 } }));
+// export const physicsPlugin = use(await PhysicsPlugin.create());
 // export const physics = physicsPlugin.physics;
+/** 布娃娃：角色倒下時由物理控制（Ragdoll 元件；要先有上面的物理） */
+// export const ragdolls = use(new RagdollPlugin()).ragdolls;
 // …
 export const uiPlugin = use(await UIPlugin.create({ scene: 'ui/scene.xml' }));
 export const ui = uiPlugin.ui;
@@ -222,6 +224,7 @@ engine.start();
     <tr><td><code>render</code></td><td>繪製（<code>render.scene</code>、<code>render.pick(…)</code>）；背景色 <code>0x15181f</code>、陰影開啟</td></tr>
     <tr><td><code>postfx</code></td><td>後製特效；色調映射預設不使用（畫面和沒裝時一樣），要光暈寫 <code>postfx.settings.bloom.enabled = true</code></td></tr>
     <tr><td><code>assets</code>、<code>tweens</code>、<code>audio</code></td><td>資源、補間、音效</td></tr>
+    <tr><td><code>ragdolls</code></td><td>布娃娃：<code>ragdolls.applyImpulse(角色, 力, 骨頭)</code>（見<a href="#/physics-editor">物理編輯器</a>）</td></tr>
     <tr><td><code>physics</code>、<code>physicsPlugin</code></td><td>物理世界；<code>physicsPlugin.debug = true</code> 顯示碰撞形狀</td></tr>
     <tr><td><code>scripts</code>、<code>ai</code></td><td>腳本、AI（行為樹、尋路）</td></tr>
     <tr><td><code>shaders</code></td><td>著色器庫</td></tr>

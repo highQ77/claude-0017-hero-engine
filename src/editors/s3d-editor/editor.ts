@@ -16,6 +16,7 @@
  *        Cmd/Ctrl+D 複製　Cmd/Ctrl+Z 復原　Shift+Cmd/Ctrl+Z 或 Ctrl+Y 重做　Cmd/Ctrl+S 儲存　Esc 取消選取
  *        Cmd/Ctrl+P 試玩／停止（試玩中 Esc 也可以停止）
  */
+import type { PhysicsSettings } from '../../physics/physicsSettings';
 import { Model } from '../../assets';
 import { AnimationStateMachine } from '../../animation';
 import { Terrain } from '../../terrain';
@@ -392,6 +393,14 @@ const inspector = new Inspector($('props'), doc, {
     if (kind === 'animevs') return assets.paths('animev');
     if (kind === 'terrains') return assets.paths('terrain');
     if (kind === 'postfx') return postfxPresets;
+    if (kind === 'physicsLayers') return physicsSettings?.layers ?? [];
+    if (kind === 'physicsMaterials') return Object.keys(physicsSettings?.materials ?? {});
+    if (kind === 'ragdolls') return ragdollFiles;
+    if (kind === 'entities')
+      return viewport.sync
+        .entries()
+        .map(([x]) => x)
+        .filter((x) => x !== id);
     const e = viewport.sync.entityOf(id);
     return (e !== undefined ? viewport.world.get(e, Model)?.animations : undefined)?.map((c) => c.name) ?? [];
   },
@@ -451,9 +460,41 @@ const inspector = new Inspector($('props'), doc, {
       layers: sm.layers.map((l) => ({ name: l.name, state: l.state, weight: Math.round(l.weight * 100) / 100 })),
     };
   },
+  openPhysics: openPhysicsEditor,
+  physicsMaterial: (name) => physicsSettings?.materials?.[name] ?? null,
+  hasPhysicsLayer: (name) => (physicsSettings ? physicsSettings.layers.includes(name) : null),
+  pickEntity: (onPick) => viewport.pickEntity(onPick),
   pickPoints: (onPoint) => viewport.pickPoints(onPoint),
   setMarkers: (groups) => viewport.setMarkers(groups),
 });
+
+/** 專案的物理設定（碰撞層、物理材質）與布娃娃設定檔：屬性面板的選單、線框的顏色 */
+let physicsSettings: PhysicsSettings | null = null;
+let ragdollFiles: string[] = [];
+async function refreshPhysics(): Promise<void> {
+  const [settings, ragdolls] = await Promise.all([
+    request<{ file: PhysicsSettings | null }>('/__physics/settings').catch(() => ({ file: null })),
+    request<{ name: string }[]>('/__physics/ragdolls').catch(() => []),
+  ]);
+  physicsSettings = settings.file;
+  ragdollFiles = ragdolls.map((r) => `physics/ragdolls/${r.name}`);
+  viewport.setPhysicsLayers(physicsSettings);
+  inspector.rebuild();
+}
+void refreshPhysics();
+
+/** 在另一個分頁打開物理編輯器 */
+function openPhysicsEditor(o: { layer?: string; material?: string; ragdoll?: string; model?: string }): void {
+  const q = new URLSearchParams();
+  if (o.material !== undefined) q.set('tab', 'materials');
+  else if (o.layer !== undefined) q.set('tab', 'layers');
+  else q.set('tab', 'ragdoll');
+  if (o.layer) q.set('layer', o.layer);
+  if (o.material) q.set('material', o.material);
+  if (o.ragdoll) q.set('ragdoll', o.ragdoll);
+  else if (o.model) q.set('model', o.model);
+  window.open(`/physics-editor.html?${q}`, 'hero-physics-editor');
+}
 
 /**
  * 專案程式裡用 registerBTNode 註冊的自訂節點：編輯器不執行遊戲的程式，所以登記成替代品
@@ -507,6 +548,7 @@ if (import.meta.hot)
       lightingPanel.postfxFilesChanged();
       return settingsPanel.postfxFilesChanged();
     }
+    if (data.path.startsWith('physics/')) return void refreshPhysics();
     // 動畫狀態機：引擎自己會重新載入用到它的物件；這裡只更新素材清單（新增、刪除檔案）
     if (/\.anim(sm|ev)\.json$/.test(data.path)) return void assets.refresh();
     if (!data.path.endsWith('.bt.json')) return;

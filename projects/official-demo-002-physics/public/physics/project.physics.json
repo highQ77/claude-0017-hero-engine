@@ -1,0 +1,14 @@
+{
+  "format": "hero-physics",
+  "version": 1,
+  "gravity": [0, -9.81, 0],
+  "layers": ["default", "plate", "cyan", "orange"],
+  "pairs": {
+    "plate|orange": "ignore"
+  },
+  "materials": {
+    "ice": { "friction": 0.02, "restitution": 0, "frictionCombine": "min" },
+    "trampoline": { "friction": 0.8, "restitution": 0.95, "restitutionCombine": "max" }
+  },
+  "defaults": { "layer": "default", "material": null }
+}

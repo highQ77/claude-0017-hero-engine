@@ -5,6 +5,13 @@ import type { RenderPlugin } from '../render/RenderPlugin';
 import { Physics, type RapierModule, type Vec3 } from './Physics';
 import type { PhysicsRequest, PhysicsResponse } from './physics.worker';
 import { PhysicsKey } from './keys';
+import {
+  type PhysicsSettings,
+  PHYSICS_SETTINGS_URL,
+  loadPhysicsSettings,
+  onPhysicsSettingsChanged,
+  physicsSettingsData,
+} from './physicsSettings';
 import { registerSceneCodecs } from '../scene/SceneFile';
 import { physicsCodecs } from './sceneCodecs';
 export { PhysicsKey } from './keys';
@@ -16,8 +23,15 @@ export const PHYSICS_WRITE_PRIORITY = 900;
 
 /** PhysicsPlugin 的設定 */
 export interface PhysicsOptions {
-  /** 預設 (0, -9.81, 0) */
+  /** 重力；省略時用物理設定檔的 gravity，都沒有時 (0, -9.81, 0) */
   gravity?: Vec3;
+  /**
+   * 物理設定檔（碰撞層、物理材質、重力；物理編輯器存的）的網址，預設 'physics/project.physics.json'
+   * （沒有這個檔案時略過）；false 不讀
+   */
+  settings?: string | false;
+  /** 每一步求解幾次（預設 4）：關節很多、兩邊質量差很多會抖時加大 */
+  solverIterations?: number;
   /** 畫面插值，預設 true */
   interpolate?: boolean;
   /** 顯示碰撞形狀的線框（需要 RenderPlugin） */
@@ -25,7 +39,7 @@ export interface PhysicsOptions {
   /**
    * 模擬（world.step）放在 Web Worker，預設 false。剛體很多時主執行緒不用等物理；
    * 代價是畫面上的物理晚一幀，碰撞事件也晚一幀才收到。射線、範圍查詢、讀速度照常同步（用主執行緒上的查詢用世界）。
-   * 直接操作 Rapier 物件（physics.world、bodyOf、關節）不會影響 Worker 裡的模擬。
+   * 直接操作 Rapier 物件（physics.world、bodyOf）不會影響 Worker 裡的模擬。
    * 瀏覽器不支援或 Worker 出錯時自動在主執行緒上模擬
    */
   worker?: boolean;
@@ -46,7 +60,7 @@ export function initRapier(): Promise<RapierModule> {
 }
 
 /** 啟動物理的 Worker、載入 Rapier；失敗時 null（在主執行緒上模擬） */
-async function startPhysicsWorker(gravity?: Vec3): Promise<Worker | null> {
+async function startPhysicsWorker(gravity?: Vec3, solverIterations?: number): Promise<Worker | null> {
   let worker: Worker | null = null;
   try {
     const w = (worker = new Worker(new URL('./physics.worker.ts', import.meta.url), { type: 'module' }));
@@ -71,7 +85,11 @@ async function startPhysicsWorker(gravity?: Vec3): Promise<Worker | null> {
       };
       w.addEventListener('message', onMessage);
       w.addEventListener('error', onError);
-      w.postMessage({ type: 'init', gravity: gravity ?? { x: 0, y: -9.81, z: 0 } } satisfies PhysicsRequest);
+      w.postMessage({
+        type: 'init',
+        gravity: gravity ?? { x: 0, y: -9.81, z: 0 },
+        solverIterations,
+      } satisfies PhysicsRequest);
     });
     return w;
   } catch (err) {
@@ -80,6 +98,11 @@ async function startPhysicsWorker(gravity?: Vec3): Promise<Worker | null> {
     return null;
   }
 }
+
+const gravityOf = (s: PhysicsSettings | null): Vec3 => {
+  const [x, y, z] = s?.gravity ?? [0, -9.81, 0];
+  return { x, y, z };
+};
 
 /**
  * 物理外掛：剛體、碰撞、射線、碰撞事件。需先安裝 EcsPlugin 與 ScenePlugin。
@@ -114,7 +137,13 @@ export class PhysicsPlugin implements Plugin {
   static async create(options: PhysicsOptions = {}): Promise<PhysicsPlugin> {
     const [rapier, worker] = await Promise.all([
       initRapier(),
-      options.worker && typeof Worker !== 'undefined' ? startPhysicsWorker(options.gravity) : null,
+      options.worker && typeof Worker !== 'undefined'
+        ? startPhysicsWorker(options.gravity, options.solverIterations)
+        : null,
+      // 設定檔不正確、下載失敗：警告後照沒有設定檔執行
+      options.settings === false
+        ? null
+        : loadPhysicsSettings(options.settings).catch((error: Error) => console.warn(`[physics] ${error.message}`)),
     ]);
     return new PhysicsPlugin(rapier, options, worker);
   }
@@ -143,10 +172,26 @@ export class PhysicsPlugin implements Plugin {
     this.ecs = ecs;
     this.world = ecs.world;
     this.engine = engine;
+    const url = this.options.settings === false ? null : (this.options.settings ?? PHYSICS_SETTINGS_URL);
+    const settings = url !== null ? physicsSettingsData(url) : null;
     const physics = (this._physics = new Physics(this.rapier, ecs.world, {
       ...this.options,
+      gravity: this.options.gravity ?? gravityOf(settings),
       worker: this.simWorker ?? undefined,
     }));
+    physics.settings = settings;
+    if (url !== null)
+      this.offs.push(
+        onPhysicsSettingsChanged((changed, file) => {
+          if (changed !== url.replace(/^\.?\//, '')) return;
+          // 設定檔的重力改了才換（遊戲執行中自己改過的重力不要蓋掉）
+          const before = gravityOf(physics.settings);
+          const after = gravityOf(file);
+          physics.settings = file;
+          if (!this.options.gravity && (before.x !== after.x || before.y !== after.y || before.z !== after.z))
+            physics.gravity = after;
+        }),
+      );
     ecs.world.setResource(PhysicsKey, physics);
     this.offCodecs = registerSceneCodecs(ecs.world, physicsCodecs);
 

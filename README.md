@@ -24,7 +24,8 @@ HERO 遊戲引擎 = Threejs 繪圖引擎 x Claude 引擎實作 x William77 組�
 | `postfx` / `shaders` | 後製效果、自訂著色器與節點圖材質                                                        |
 | `animation`          | 補間、時間軸、動畫狀態機                                                                |
 | `openbone`           | OpenBone 骨骼動畫（.obonb／.obon）：骨架、網格變形、IK、動畫狀態機，介面裡用 `<UIOpenBone>` |
-| `physics`            | 物理（[Rapier](https://rapier.rs/)）                                                    |
+| `physics`            | 物理（[Rapier](https://rapier.rs/)）：剛體、碰撞層、物理材質、關節                                |
+| `ragdoll`            | 布娃娃：角色倒下時由物理控制骨頭，再混回動畫                                                  |
 | `terrain`            | 地形：高度圖、貼圖混合、植被，搭配物理的高度場碰撞體與尋路格子                          |
 | `particles`          | 粒子系統                                                                                |
 | `audio`              | 音效與 3D 音效                                                                          |
@@ -64,6 +65,7 @@ node hero dev          # 預覽目前選擇的專案（預設 official-demo-000-
 | `/ui-editor`     | 2D 介面編輯器                |
 | `/shader-editor` | 著色器編輯器                 |
 | `/material-editor` | 材質編輯器（`.material.json`） |
+| `/physics-editor` | 物理編輯器：碰撞層、物理材質、重力、布娃娃 |
 | `/se-editor`     | 音效編輯器                   |
 | `/p-editor`      | 粒子編輯器                   |
 | `/bt-editor`     | 行為樹編輯器（AI）           |
@@ -154,7 +156,7 @@ engine.use(new RenderPlugin({ shadows: true }));
 | --------------------------------- | ------------------------------ |
 | `official-demo-000-start`         | 用到引擎所有功能的完整範例遊戲 |
 | `official-demo-001-animation`     | 動畫：補間、時間軸、程式組的動作、程式裡定義的狀態機 |
-| `official-demo-002-physics`       | 物理                           |
+| `official-demo-002-physics`       | 物理：剛體、材質、施力與射線、碰撞事件與碰撞層、關節（吊橋、門、繩子、升降台） |
 | `official-demo-003-ui2d-ui3d`     | 2D／3D 介面、UICanvas 畫布     |
 | `official-demo-004-transition`    | 場景轉場                       |
 | `official-demo-005-postfx-shader` | 後製與著色器                   |
@@ -163,7 +165,7 @@ engine.use(new RenderPlugin({ shadows: true }));
 | `official-demo-008-d3`            | d3.js 互動圖表：12 種圖（2D 介面與 3D 看板） |
 | `official-demo-009-web3d`         | 3D 網頁面板：iframe 網頁、HTML 表單放進 3D 場景 |
 | `official-demo-010-particles`     | 粒子特效：粒子編輯器做的特效檔放進場景（ParticleFx）、點地面產生爆炸 |
-| `official-demo-011-animodel`      | 3D 模型動畫：有骨架的 glb 片段、動畫編輯器的狀態機檔案（混合樹、上半身圖層）、腳步事件、行為樹控制動畫 |
+| `official-demo-011-animodel`      | 3D 模型動畫：有骨架的 glb 片段、動畫編輯器的狀態機檔案（混合樹、上半身圖層）、腳步事件、行為樹控制動畫、布娃娃 |
 | `official-demo-012-terrain`       | 地形：地形編輯器做的島（四層貼圖、樹、松樹、草、石頭）、玩家貼著地面走、AI 用地形烘焙的尋路格子繞過陡坡與海、球沿著高度場碰撞體滾下山、遊戲中挖坑堆土 |
 | `official-demo-013-camkit`        | 體感（CamKit）：攝影機畫面與體感按鈕的選單（停留觸發、滑動與揮手換頁）、碰泡泡（按鈕跟著玩家擺放）、閃避（傾斜或雙手方向盤移動、低頭、舉手接星星，和鍵盤一起綁定）、兩支範例影片／攝影機、偵測方式 classic／model、偵錯圖層 |
 | `official-demo-014-procgen`       | 程序生成：每一層都是新種子的地城（執行時生成，怪物沿著生成的找路網格追玩家、鑰匙與上鎖的門、出口），烘焙好的城市街道（預製物件＋`.mesh.bin`，車子用道路圖找路） |

@@ -19,6 +19,7 @@ import { Text3DPlugin } from '@engine/text3d';
 import { AnimationPlugin } from '@engine/animation';
 import { AudioPlugin } from '@engine/audio';
 import { PhysicsPlugin } from '@engine/physics';
+import { RagdollPlugin } from '@engine/ragdoll';
 import { ParticlePlugin } from '@engine/particles';
 import { TerrainPlugin } from '@engine/terrain';
 import { ScriptPlugin } from '@engine/scripts';
@@ -66,10 +67,12 @@ export const tweens = animationPlugin.tweens;
 export const audioPlugin = use(new AudioPlugin());
 /** 音效：audio.play(…)、audio.playMusic(…) */
 export const audio = audioPlugin.audio;
-/** 物理（physicsPlugin.debug = true 顯示碰撞形狀） */
-export const physicsPlugin = use(await PhysicsPlugin.create());
+/** 物理（physicsPlugin.debug = true 顯示碰撞形狀；手冊沒有物理設定檔，範例直接設定 physics.settings） */
+export const physicsPlugin = use(await PhysicsPlugin.create({ settings: false }));
 /** 物理世界：physics.applyImpulse(…)、physics.onCollision(…) */
 export const physics = physicsPlugin.physics;
+/** 布娃娃（Ragdoll 元件）：ragdolls.applyImpulse(…) */
+export const ragdolls = use(new RagdollPlugin()).ragdolls;
 /** 粒子特效（ParticleEmitter 元件） */
 export const particlePlugin = use(new ParticlePlugin());
 /** 地形：Terrain 元件（terrain.heightAt(…)） */

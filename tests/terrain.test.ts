@@ -39,6 +39,7 @@ import { terrainFileChanged } from '../src/terrain/Terrain';
 import type { TerrainFile } from '../src/terrain/terrainFile';
 import { fakeScheduler } from './helpers';
 import { Collider, PhysicsKey, PhysicsPlugin, RigidBody, load } from '../src/physics';
+import { parsePhysicsSettings } from '../src/physics/physicsSettings';
 import { NavGrid } from '../src/ai';
 
 const FILE: TerrainFile = parseTerrainFile({
@@ -461,6 +462,17 @@ describe('物理與導航', () => {
       expect(hit?.entity).toBe(e);
       expect(hit!.point.y).toBeCloseTo(expected, 3);
     }
+  });
+
+  test('物理設定有 terrain 這一層時，自動加的碰撞體放在那一層', async () => {
+    const { world, physics, run } = await setup();
+    physics.settings = parsePhysicsSettings({ format: 'hero-physics', version: 1, layers: ['default', 'terrain'] });
+    const e = world.spawn(Transform, Terrain.with({ data: bumpy(11, 11) }));
+    run(0.1);
+    expect(world.get(e, Collider)?.layer).toBe('terrain');
+    const down = { x: 0, y: -1, z: 0 };
+    expect(physics.raycast({ x: 0, y: 50, z: 0 }, down, 100, { layers: ['terrain'] })?.entity).toBe(e);
+    expect(physics.raycast({ x: 0, y: 50, z: 0 }, down, 100, { layers: ['default'] })).toBeNull();
   });
 
   test('球落在地形上；改高度後 refresh 碰撞體跟著變；collider: false 時沒有碰撞體', async () => {

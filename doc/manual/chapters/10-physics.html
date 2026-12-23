@@ -7,13 +7,13 @@
 <script type="text/plain" class="example" data-lang="ts" data-run="false" data-title="PhysicsPlugin.create（寫在 engine.ts）">
 // 放在 scene 之後（新專案的 engine.ts 裡已經寫好，取消註解即可）
 export const physicsPlugin = use(await PhysicsPlugin.create({
-  gravity: { x: 0, y: -9.81, z: 0 },  // 預設值
-  debug: false,                       // true：畫出碰撞形狀的線框
+  debug: false,  // true：畫出碰撞形狀的線框
 }));
 export const physics = physicsPlugin.physics;
 </script>
+<p>專案有 <code>public/physics/project.physics.json</code>（<a href="#/physics-editor">物理編輯器</a>存的）時自動載入：碰撞層、物理材質、重力。寫了 <code>gravity: { x: 0, y: -5, z: 0 }</code> 時，重力以程式為準；<code>settings: false</code> 不載入。</p>
 <p>效能設定（Rapier 本來就有、引擎都接好了）：靜止的剛體會自動「睡著」不再計算（<code>canSleep</code>，預設開；被碰到、施力時醒來），高速的小東西才開連續碰撞偵測（<code>ccd</code>），碰撞形狀能用方塊、球、膠囊就不用網格（<code>trimesh</code>），物理用固定步長（<code>fixedDelta</code>，預設 1/60 秒）、畫面在兩步之間插值（<code>interpolate</code>）。</p>
-<p>剛體很多（上百個以上）時可以把模擬放到 Web Worker：<code>PhysicsPlugin.create({ worker: true })</code>。<code>world.step</code> 在 Worker 裡算，主執行緒只送出建立、移除、設定、施力，收回姿態、速度與碰撞事件，遊戲的每一幀不用等物理。射線、範圍查詢、讀速度照常同步（主執行緒上有一份只用來查詢的物理世界，每一步跟著 Worker 的結果更新）。代價是畫面上的物理與碰撞事件晚一幀；直接操作 Rapier 物件（<code>physics.world</code>、<code>bodyOf</code>、關節）不會影響 Worker 裡的模擬，要用關節時請留在主執行緒。瀏覽器不支援、Worker 出錯時自動改在主執行緒上模擬（<code>physics.inWorker</code> 是 false）。</p>
+<p>剛體很多（上百個以上）時可以把模擬放到 Web Worker：<code>PhysicsPlugin.create({ worker: true })</code>。<code>world.step</code> 在 Worker 裡算，主執行緒只送出建立、移除、設定、施力，收回姿態、速度與碰撞事件，遊戲的每一幀不用等物理。射線、範圍查詢、讀速度照常同步（主執行緒上有一份只用來查詢的物理世界，每一步跟著 Worker 的結果更新）。代價是畫面上的物理與碰撞事件晚一幀；<code>Joint</code> 元件的關節、碰撞層、物理材質、布娃娃在 Worker 裡都有效；直接操作 Rapier 物件（<code>physics.world</code>、<code>bodyOf</code>）不會影響 Worker 裡的模擬。瀏覽器不支援、Worker 出錯時自動改在主執行緒上模擬（<code>physics.inWorker</code> 是 false）。</p>
 
 <h2>剛體與碰撞體</h2>
 <table>
@@ -33,9 +33,58 @@ export const physics = physicsPlugin.physics;
     <tr><td><code>radius</code>、<code>halfHeight</code></td><td>球、膠囊、圓柱的半徑與一半高度</td></tr>
     <tr><td><code>restitution</code></td><td>彈性（0 不彈，1 完全彈回）</td></tr>
     <tr><td><code>friction</code>、<code>density</code></td><td>摩擦力、密度（影響質量）</td></tr>
+    <tr><td><code>layer</code></td><td>碰撞層的名稱：哪些層會互相碰撞在<a href="#/physics-editor">物理編輯器</a>的矩陣設定</td></tr>
+    <tr><td><code>material</code></td><td>物理材質的名稱（例如 <code>ice</code>）：蓋過上面的彈性、摩擦</td></tr>
     <tr><td><code>sensor</code></td><td>感應區：不會擋住東西，只觸發進入／離開事件（收集物品、陷阱）</td></tr>
   </tbody>
 </table>
+
+<h2>關節</h2>
+<p><code>Joint</code> 把兩個剛體接在一起，放在會動的那一邊；另一邊寫 <code>target</code>（場景檔裡的實體 id）或 <code>targetEntity</code>（程式裡的實體），都沒有時接在世界上。兩邊的接點預設自動對齊建立時的位置。</p>
+<table>
+  <thead><tr><th>type</th><th>可以怎麼動</th><th>用在</th></tr></thead>
+  <tbody>
+    <tr><td><code>fixed</code></td><td>完全黏住</td><td>打得掉的零件</td></tr>
+    <tr><td><code>hinge</code></td><td>繞著 <code>axis</code> 轉；<code>limited</code>、<code>min</code>、<code>max</code> 限制角度（度）</td><td>門、輪子、風車</td></tr>
+    <tr><td><code>slider</code></td><td>沿著 <code>axis</code> 移動；<code>min</code>、<code>max</code> 是公尺</td><td>升降台、抽屜</td></tr>
+    <tr><td><code>ball</code></td><td>往任何方向轉；<code>limited</code> 時用 <code>swing</code>、<code>min</code>、<code>max</code> 限制（大約值）</td><td>吊橋、鏈子、肩膀</td></tr>
+    <tr><td><code>rope</code></td><td>距離不超過 <code>length</code></td><td>繩子、吊燈</td></tr>
+    <tr><td><code>spring</code></td><td>拉回 <code>length</code> 的距離（<code>stiffness</code>、<code>damping</code>）</td><td>彈簧、懸吊</td></tr>
+  </tbody>
+</table>
+<p>鉸鏈、滑軌可以開<b>馬達</b>（<code>motor</code>）：<code>motorVelocity</code> 一直轉；<code>motorPosition</code> 加 <code>motorStiffness</code> 拉回某個角度（自動關的門）。執行中用 <code>physics.jointValue(e)</code> 讀現在的角度或位移、<code>physics.setJointMotor(e, { velocity: 1 })</code> 改馬達。移除 <code>Joint</code> 元件，關節就斷開。</p>
+<script type="text/plain" class="example" data-lang="ts" data-title="關節範例：點畫面推門、推球" data-height="340">
+import { Collider, Joint, RigidBody } from '@engine/physics';
+import { spawn } from '@engine/render';
+import { engine, input, physics, world } from './engine';
+
+spawn.camera(world, { position: [0, 3, 7], target: [0, 1.5, 0] });
+spawn.defaultLights(world);
+
+const door = spawn.mesh(world, { geometry: { box: [1.2, 2, 0.1] }, material: '#4cc9f0', position: [-1.5, 1.2, 0] });
+world.add(door, RigidBody);
+world.add(door, Collider, { halfExtents: { x: 0.6, y: 1, z: 0.05 } });
+world.add(door, Joint, {
+  type: 'hinge',
+  anchor: { x: -0.6, y: 0, z: 0 },   // 門軸在左邊
+  limited: true, min: -100, max: 100,
+  motor: true, motorPosition: 0, motorStiffness: 3, motorDamping: 1.5,  // 自己關上
+});
+
+const ball = spawn.mesh(world, { geometry: { sphere: 0.4 }, material: '#ff6b9a', position: [1.5, 1, 0] });
+world.add(ball, RigidBody);
+world.add(ball, Collider, { shape: 'sphere', radius: 0.4 });
+world.add(ball, Joint, { type: 'rope', targetAnchor: { x: 1.5, y: 3.2, z: 0 }, length: 2.2 });
+
+engine.on('update', () => {
+  if (!input.mouse.wasPressed('Left')) return;
+  physics.applyImpulse(door, { x: 0, y: 0, z: -2 });
+  physics.applyImpulse(ball, { x: 0.8, y: 0, z: 0 });
+});
+engine.start();
+</script>
+<div class="note"><p>鉸鏈、滑軌接的兩邊都會動時，兩邊的旋轉要一樣（或只繞著軸轉過），角度限制與馬達才有作用；不符合時主控台會有警告。另一邊是固定的（<code>fixed</code> 或世界）就沒有這個限制。</p><p>門柱這種不會動的另一邊，也要加上 <code>RigidBody</code>（<code>type: 'fixed'</code>）：只有碰撞體時，門和門柱會互相碰撞而卡住。</p></div>
+<p>角色倒下（布娃娃）用很多關節組成，不用自己接：見<a href="#/physics-editor">物理編輯器</a>。</p>
 
 <h2>範例：掉落的方塊與球</h2>
 <p>點擊畫面上的物件把它往上打飛；每隔一段時間會掉下新的物件。</p>
@@ -113,8 +162,11 @@ engine.start();
     <tr><td><code>applyTorqueImpulse(實體, 力)</code></td><td>瞬間轉動</td></tr>
     <tr><td><code>setLinearVelocity</code>／<code>getLinearVelocity</code></td><td>設定、讀取速度</td></tr>
     <tr><td><code>teleport(實體, 位置, 旋轉?)</code></td><td>瞬間移動（不會穿過中間的東西產生碰撞）</td></tr>
-    <tr><td><code>raycast(起點, 方向, 最遠距離, { exclude })</code></td><td>射線：回傳打到的實體、位置、法線；射擊、地面偵測</td></tr>
-    <tr><td><code>overlapSphere(中心, 半徑)</code></td><td>找出範圍內的實體（爆炸範圍）</td></tr>
+    <tr><td><code>raycast(起點, 方向, 最遠距離, { exclude, layers })</code></td><td>射線：回傳打到的實體、位置、法線；射擊、地面偵測。<code>layers</code> 只看這些碰撞層</td></tr>
+    <tr><td><code>overlapSphere(中心, 半徑, { layers })</code></td><td>找出範圍內的實體（爆炸範圍）</td></tr>
+    <tr><td><code>jointValue(實體)</code></td><td>鉸鏈的角度（度）、滑軌的位移（公尺）</td></tr>
+    <tr><td><code>setJointMotor(實體, { velocity, position, stiffness, damping })</code></td><td>改關節的馬達；<code>null</code> 關掉</td></tr>
+    <tr><td><code>settings</code></td><td>現在的物理設定（碰撞層、材質、重力），可以整份換掉</td></tr>
     <tr><td><code>onCollision(回呼)</code></td><td>所有碰撞事件：<code>{ a, b, started, sensor }</code></td></tr>
   </tbody>
 </table>

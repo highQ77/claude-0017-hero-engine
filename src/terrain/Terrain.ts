@@ -997,11 +997,12 @@ export class TerrainController {
     const view = tr.view;
     if (!view || !this.world.getResource(PhysicsKey)) return;
     const world = this.world.get(e, Transform)?.worldMatrix ?? new THREE.Matrix4();
+    const layer = this.physicsLayer();
     const add = (obj: THREE.Object3D, matrix: THREE.Matrix4) => {
       const g = bakeGeometry(obj, matrix);
       if (!g) return;
       const c = this.world.spawn(Transform, Collider);
-      Object.assign(this.world.get(c, Collider)!, { shape: 'trimesh', geometry: g, events: false });
+      Object.assign(this.world.get(c, Collider)!, { shape: 'trimesh', geometry: g, events: false, layer });
       tr.extraColliders!.push(c);
     };
     const defs = view.data.file.props ?? [];
@@ -1391,6 +1392,7 @@ export class TerrainController {
     }
     if (!type.def.collider || !this.world.getResource(PhysicsKey) || !type.parts?.length) return;
     const world = this.world.get(e, Transform)?.worldMatrix ?? new THREE.Matrix4();
+    const layer = this.physicsLayer();
     for (const k of keys) {
       const list: Entity[] = [];
       this.eachFoliageCollider(
@@ -1403,6 +1405,7 @@ export class TerrainController {
             radius,
             halfHeight,
             events: false,
+            layer,
           });
           list.push(c);
         },
@@ -1439,10 +1442,20 @@ export class TerrainController {
     tr.foliage = [];
   }
 
+  /** 自動的碰撞體放在哪一層：物理設定檔有 terrain 層時用它 */
+  private physicsLayer(): string {
+    return this.world.getResource(PhysicsKey)?.settings?.layers.includes('terrain') ? 'terrain' : '';
+  }
+
   /** 有物理時加上（或拿掉）自動的碰撞體 */
   private syncCollider(e: Entity, tr: Tracked, t: TerrainComponentData): void {
     if (t.collider && !tr.autoCollider && this.world.getResource(PhysicsKey) && !this.world.has(e, Collider)) {
-      this.world.add(e, Collider, { shape: 'heightfield', friction: 0.8, events: false });
+      this.world.add(e, Collider, {
+        shape: 'heightfield',
+        friction: 0.8,
+        events: false,
+        layer: this.physicsLayer(),
+      });
       tr.autoCollider = true;
     } else if (!t.collider && tr.autoCollider) this.removeAutoCollider(e, tr);
   }

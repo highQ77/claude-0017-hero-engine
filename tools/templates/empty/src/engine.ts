@@ -24,6 +24,7 @@ import { InputPlugin } from '@engine/input';
 // import { PostProcessingPlugin } from '@engine/postfx';
 // import { Text3DPlugin } from '@engine/text3d';
 // import { PhysicsPlugin } from '@engine/physics';
+// import { RagdollPlugin } from '@engine/ragdoll';
 // import { TerrainPlugin } from '@engine/terrain';
 // import { UI3DPlugin } from '@engine/ui3d';
 // import { Web3DPlugin } from '@engine/web3d';
@@ -72,8 +73,10 @@ export const audioPlugin = use(new AudioPlugin());
 /** 音效：audio.play('sounds/jump.wav')、audio.playMusic(…) */
 export const audio = audioPlugin.audio;
 /** 物理（Rapier）：剛體、碰撞。要多下載約 2 MB，啟動時要等它初始化 */
-// export const physicsPlugin = use(await PhysicsPlugin.create({ gravity: { x: 0, y: -9.81, z: 0 } }));
+// export const physicsPlugin = use(await PhysicsPlugin.create());
 // export const physics = physicsPlugin.physics;
+/** 布娃娃：角色倒下時由物理控制（Ragdoll 元件；要先有上面的物理） */
+// export const ragdolls = use(new RagdollPlugin()).ragdolls;
 /** 地形（Terrain 元件：地形編輯器做的 terrain/*.terrain.json；有物理時自動有碰撞體）。放在物理之後 */
 // export const terrainPlugin = use(new TerrainPlugin());
 /** 粒子特效：火、煙、火花（ParticleEmitter 元件） */

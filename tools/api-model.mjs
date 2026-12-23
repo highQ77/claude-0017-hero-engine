@@ -35,6 +35,7 @@ export const MODULES = [
   ['scripts', '腳本'],
   ['animation', '動畫：補間、時間軸、模型動畫、狀態機'],
   ['physics', '物理（Rapier）'],
+  ['ragdoll', '布娃娃'],
   ['particles', '粒子'],
   ['audio', '音效'],
   ['assets', '資源載入'],

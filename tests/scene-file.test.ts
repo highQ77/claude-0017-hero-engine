@@ -327,6 +327,7 @@ describe('預製物件', () => {
     expect(() => sceneFile.expandPrefabs(lonely)).toThrow(/沒有載入/);
     expect(sceneFile.expandPrefabs(lonely, { missing: 'skip' })).toEqual({
       data: file([{ id: 'x' }]),
+      aliases: new Map(),
       missing: ['nope'],
       warnings: [],
     });

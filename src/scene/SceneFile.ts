@@ -24,7 +24,7 @@ import type { ComponentType } from '../ecs/Component';
 import type { Entity } from '../ecs/Entity';
 import type { World } from '../ecs/World';
 import { Hierarchy, Parent } from './Hierarchy';
-import { HierarchyKey, SceneCodecsKey } from './keys';
+import { HierarchyKey, SceneCodecsKey, SceneIdsKey } from './keys';
 import { Name } from './Name';
 import { looksLikeXml, sceneXmlToData } from './SceneXml';
 import { sceneXmlInWorker } from './sceneWorker';
@@ -447,6 +447,8 @@ export interface ExpandedScene {
   missing: string[];
   /** 對不到的覆蓋（預製物件改過、裡面的實體不見了）等警告 */
   warnings: string[];
+  /** 預製物件根實體原本的 id → 展開後的 id（'bridge/root' → 'bridge'） */
+  aliases: ReadonlyMap<string, string>;
 }
 
 /**
@@ -467,6 +469,7 @@ export function expandPrefabs(
 ): ExpandedScene {
   const missing = new Set<string>();
   const warnings: string[] = [];
+  const aliases = new Map<string, string>();
   const out: SceneFileEntity[] = [];
   const expand = (entities: readonly SceneFileEntity[], prefix: string, stack: string[]) => {
     const rename = (id: string) => (prefix ? `${prefix}/${id}` : id);
@@ -505,6 +508,7 @@ export function expandPrefabs(
       expand(inner, id, [...stack, path]);
       // 根節點的 id 改成實例 id，父節點改成實例的父節點
       const rootId = `${id}/${root.id}`;
+      aliases.set(rootId, id);
       for (let i = start; i < out.length; i++) {
         const x = out[i];
         if (x.id === rootId) {
@@ -535,7 +539,7 @@ export function expandPrefabs(
   expand(data.entities, '', []);
   const flat: SceneFileData = { format: SCENE_FILE_FORMAT, version: data.version, entities: out };
   if (data.settings !== undefined) flat.settings = data.settings;
-  return { data: flat, missing: [...missing], warnings };
+  return { data: flat, missing: [...missing], warnings, aliases };
 }
 
 // ───────── 讀檔：建立實體 ─────────
@@ -606,6 +610,7 @@ export function spawnSceneFile(world: World, file: SceneFileData, codecs?: Scene
     }
     // 暫時的 Hierarchy：只用來設定父子，設定完就移除（Parent 元件留著）
     temporary?.dispose();
+    world.getResource(SceneIdsKey)?.register(entities, expanded.aliases);
   } catch (error) {
     for (const e of entities.values()) if (world.isAlive(e)) world.destroy(e);
     throw error;

@@ -3,6 +3,7 @@
  * 主執行緒（Physics.ts）和物理的 Worker（physics.worker.ts）用同一份，建出來的形狀一樣。
  */
 import type RAPIER from '@dimforge/rapier3d-compat';
+import type { JointSpec, MotorSpec } from './joints';
 
 /** 碰撞形狀（已經乘上縮放） */
 export type ShapeSpec =
@@ -74,7 +75,53 @@ export interface ColliderProps {
   restitution: number;
   density: number;
   sensor: boolean;
+  /** 碰撞群組（會不會接觸、有沒有事件） */
   groups: number;
+  /** 推開的群組（不在裡面的只偵測） */
+  solverGroups: number;
+  /** 合併規則（RAPIER.CoefficientCombineRule） */
+  frictionRule: number;
+  restitutionRule: number;
+}
+
+/** 兩份材質與過濾一樣嗎 */
+export const sameProps = (a: ColliderProps, b: ColliderProps): boolean =>
+  a.friction === b.friction &&
+  a.restitution === b.restitution &&
+  a.density === b.density &&
+  a.sensor === b.sensor &&
+  a.groups === b.groups &&
+  a.solverGroups === b.solverGroups &&
+  a.frictionRule === b.frictionRule &&
+  a.restitutionRule === b.restitutionRule;
+
+/** 把材質與過濾放進還沒建立的碰撞體 */
+export function describeProps(desc: RAPIER.ColliderDesc, p: ColliderProps): RAPIER.ColliderDesc {
+  return desc
+    .setFriction(p.friction)
+    .setRestitution(p.restitution)
+    .setDensity(p.density)
+    .setSensor(p.sensor)
+    .setCollisionGroups(p.groups)
+    .setSolverGroups(p.solverGroups)
+    .setFrictionCombineRule(p.frictionRule)
+    .setRestitutionCombineRule(p.restitutionRule);
+}
+
+/** 套用到已經建立的碰撞體（不重建）；會碰到的東西變了時叫醒剛體（站著的地板變成不碰撞時才會掉下去） */
+export function applyProps(c: RAPIER.Collider, p: ColliderProps): void {
+  const regroup = c.collisionGroups() !== p.groups || c.solverGroups() !== p.solverGroups;
+  c.setFriction(p.friction);
+  c.setRestitution(p.restitution);
+  if (c.density() !== p.density) c.setDensity(p.density);
+  c.setSensor(p.sensor);
+  c.setFrictionCombineRule(p.frictionRule);
+  c.setRestitutionCombineRule(p.restitutionRule);
+  if (!regroup) return;
+  c.setCollisionGroups(p.groups);
+  c.setSolverGroups(p.solverGroups);
+  const body = c.parent();
+  if (body?.isSleeping()) body.wakeUp();
 }
 
 type V3 = [number, number, number];
@@ -103,6 +150,10 @@ export type PhysicsOp =
   | { op: 'colliderPose'; e: number; t: V3; r: Q4 }
   | { op: 'removeBody'; e: number }
   | { op: 'removeCollider'; e: number }
+  /** 關節（e 是 Joint 元件的實體） */
+  | { op: 'joint'; e: number; spec: JointSpec }
+  | { op: 'motor'; e: number; motor: MotorSpec | null }
+  | { op: 'removeJoint'; e: number }
   /** 直接搬（teleport、固定剛體移動、手動改動態剛體的 Transform） */
   | { op: 'pose'; e: number; t: V3; r: Q4 }
   /** 只轉（例如 AI 轉向移動方向） */
