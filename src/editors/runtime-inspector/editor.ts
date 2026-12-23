@@ -1,13 +1,26 @@
 /**
  * 執行期檢查器：連到執行中的遊戲，看實體、元件的即時數值並直接改，暫停、逐幀、時間縮放，開關系統，看外掛與資源。
- * 改的是記憶體裡的值，遊戲重新整理就恢復。連線在 link.ts，遊戲那端是 src/scene/runtimeDebug.ts。
+ * 改的是記憶體裡的值；「寫回場景檔」把從場景檔載入的物件的修改存進檔案（changes.ts）。
+ * 連線在 link.ts，遊戲那端是 src/scene/runtimeDebug.ts。
  * 網址參數：?open=1 直接在中間打開遊戲。
  */
-import { type DebugInfo, type DebugInput, type DebugTree, type DebugValue, READ_ONLY } from '../../scene/runtimeDebug';
+import { parseSceneFile, prefabPaths } from '../../scene';
+import {
+  type DebugInfo,
+  type DebugInput,
+  type DebugSource,
+  type DebugTree,
+  type DebugValue,
+  READ_ONLY,
+} from '../../scene/runtimeDebug';
+import { type DocKind, prefabName, readFile, saveFileText } from '../s3d-editor/files';
+import { showConfirm } from '../shared/dialog';
 import { h } from '../shared/dom';
+import { requestText } from '../shared/http';
+import { type Change, applyChanges, changeKey, mergePatch, sceneText, syncPatches, whyNot } from './changes';
 import { RuntimeLink } from './link';
 import { type TreeRow, labelOf, treeRows } from './tree';
-import { type Path, type ValueHost, type ValueView, inputOf, shapeOf, valueRow } from './values';
+import { type ValueHost, type ValueView, inputOf, shapeOf, valueRow } from './values';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const ROW = 24;
@@ -21,13 +34,15 @@ let rows: TreeRow[] = [];
 let info: DebugInfo | null = null;
 let selected: number | null = null;
 const collapsed = new Set<number>();
-let tab: 'game' | 'systems' | 'resources' = 'game';
-/** 改過的欄位：`實體|元件|路徑` → 原本的值 */
-const edits = new Map<string, { e: number; component: string; path: Path; original: DebugInput }>();
-const editKey = (e: number, component: string, path: Path) => JSON.stringify([e, component, path]);
+let tab: 'game' | 'changes' | 'systems' | 'resources' = 'game';
+/** 選到的實體在場景檔的哪裡（場景重新載入後用它找回來） */
+let source: DebugSource | null = null;
+/** 這次的修改（依發生的順序） */
+const changes = new Map<string, Change>();
 
 let toastTimer = 0;
-function toast(message: string): void {
+function toast(message: string, ok = false): void {
+  $('toast').classList.toggle('ok', ok);
   $('toast').textContent = message;
   $('toast').classList.add('show');
   clearTimeout(toastTimer);
@@ -47,7 +62,8 @@ function connect(id: string | null): void {
   gameId = id;
   tree = info = null;
   rows = [];
-  edits.clear();
+  changes.clear();
+  setPicking(false);
   collapsed.clear();
   select(null);
   renderGames();
@@ -190,6 +206,8 @@ $('tree').onkeydown = (event) => {
 
 function select(e: number | null, reveal = true): void {
   selected = e;
+  source = null;
+  $('entityBar').hidden = true;
   views = null;
   $('components').replaceChildren(h('div', 'empty', e === null ? '選一個實體，看它的元件' : '讀取中…'));
   if (reveal && e !== null && tree) {
@@ -217,49 +235,314 @@ function select(e: number | null, reveal = true): void {
 
 let views: { shape: string; items: ValueView[] } | null = null;
 
+const labelFor = (e: number): string => {
+  const x = tree?.entities.find((y) => y.e === e);
+  return x
+    ? labelOf(
+        x.name,
+        x.c.map((i) => tree!.types[i]),
+      )
+    : `#${e}`;
+};
+
+/** 修改有增減、換了內容 */
+function changesUpdated(): void {
+  const savable = [...changes.values()].filter((c) => !whyNot(c)).length;
+  $<HTMLButtonElement>('revertBtn').disabled = changes.size === 0;
+  $<HTMLButtonElement>('saveBtn').disabled = savable === 0;
+  $('saveBtn').textContent = savable ? `寫回場景檔（${savable}）` : '寫回場景檔';
+  const b = $('tabs').querySelector('[data-tab="changes"]');
+  if (b) b.textContent = changes.size ? `修改（${changes.size}）` : '修改';
+  renderList();
+}
+
 const hostOf = (e: number, component: string): ValueHost => ({
   readOnly: READ_ONLY.has(component),
-  original: (path) => edits.get(editKey(e, component, path))?.original,
+  original: (path) => changes.get(changeKey({ kind: 'set', e, component, path }))?.original,
   change(path, value, old) {
-    const key = editKey(e, component, path);
-    if (!edits.has(key)) edits.set(key, { e, component, path, original: Array.isArray(old) ? [...old] : old });
-    $<HTMLButtonElement>('revertBtn').disabled = false;
+    const key = changeKey({ kind: 'set', e, component, path });
+    const known = changes.get(key);
+    const c: Change = known ?? {
+      kind: 'set',
+      e,
+      label: labelFor(e),
+      source,
+      component,
+      path,
+      original: Array.isArray(old) ? [...old] : old,
+      file: null,
+    };
+    c.value = value;
+    changes.set(key, c);
     void attempt(
-      link.ask(gameId!, 'set', { e, component, path, value }).catch((error: Error) => {
-        edits.delete(key);
-        throw error;
-      }),
+      link
+        .ask(gameId!, 'set', { e, component, path, value })
+        .then((r) => {
+          c.file = mergePatch(c.file, r.file);
+          syncPatches(changes.values(), e, component, r.file);
+          changesUpdated();
+        })
+        .catch((error: Error) => {
+          if (!known) changes.delete(key);
+          changesUpdated();
+          throw error;
+        }),
     );
   },
-  revert: (path) => void attempt(revert(editKey(e, component, path))),
+  revert: (path) => void attempt(revert(changeKey({ kind: 'set', e, component, path }))),
   select,
 });
 
+/** 還原一項修改；銷毀的還原不了（重新載入遊戲才會回來） */
 async function revert(key: string): Promise<void> {
-  const x = edits.get(key);
-  if (!x || !gameId) return;
-  edits.delete(key);
-  $<HTMLButtonElement>('revertBtn').disabled = edits.size === 0;
-  await link.ask(gameId, 'set', { e: x.e, component: x.component, path: x.path, value: x.original });
+  const c = changes.get(key);
+  if (!c || !gameId) return;
+  const { e, component } = c;
+  if (c.kind === 'destroy') throw new Error('銷毀的物件要重新載入遊戲才會回來');
+  if (c.kind === 'set') {
+    const { file } = await link.ask(gameId, 'set', { e, component, path: c.path, value: c.original! });
+    syncPatches(changes.values(), e, component, file);
+  } else if (c.kind === 'add') {
+    await link.ask(gameId, 'remove', { e, component });
+    forget((x) => x.e === e && x.component === component && x.kind === 'set');
+  } else await link.ask(gameId, 'restore', { e, component });
+  changes.delete(key);
+  for (const old of c.dropped ?? []) changes.set(changeKey(old), old);
+  changesUpdated();
 }
+
+/** 丟掉符合的修改（不還原遊戲裡的值） */
+function forget(match: (c: Change) => boolean): void {
+  for (const [key, c] of [...changes]) if (match(c)) changes.delete(key);
+}
+
 $('revertBtn').onclick = async () => {
-  // 已經銷毀的實體還原不了：略過，其他的照樣還原
-  const results = await Promise.allSettled([...edits.keys()].reverse().map(revert));
-  const lost = results.filter((r) => r.status === 'rejected').length;
-  if (lost) toast(`${lost} 個值沒有還原（實體已經銷毀，或欄位不見了）`);
+  let lost = 0;
+  const failed = new Set<string>();
+  // 還原「移除元件」會把那個元件原本的欄位修改放回清單，所以每次重新拿最後一項
+  for (;;) {
+    const key = [...changes.keys()].reverse().find((k) => !failed.has(k));
+    if (key === undefined) break;
+    try {
+      await revert(key);
+    } catch {
+      failed.add(key);
+      lost++;
+    }
+  }
+  if (lost) toast(`${lost} 項沒有還原（物件已經銷毀）：重新載入遊戲就會恢復`);
 };
+
+// ───────── 加、移除元件，銷毀實體 ─────────
+
+async function removeComponent(e: number, component: string): Promise<void> {
+  await link.ask(gameId!, 'remove', { e, component });
+  const added = changes.has(changeKey({ kind: 'add', e, component, path: [] }));
+  const dropped = [...changes.values()].filter((c) => c.e === e && c.component === component && c.kind === 'set');
+  forget((c) => c.e === e && c.component === component && c.kind !== 'remove');
+  // 剛才加上的又拿掉：等於沒有改
+  if (!added) {
+    const c: Change = { kind: 'remove', e, label: labelFor(e), source, component, path: [], file: null, dropped };
+    changes.set(changeKey(c), c);
+  }
+  changesUpdated();
+  void pollEntity();
+}
+
+async function addComponent(e: number, component: string): Promise<void> {
+  const { file } = await link.ask(gameId!, 'add', { e, component });
+  const c: Change = { kind: 'add', e, label: labelFor(e), source, component, path: [], file };
+  changes.set(changeKey(c), c);
+  changesUpdated();
+  void pollEntity();
+}
+
+async function destroyEntity(e: number): Promise<void> {
+  const family = new Set([e]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const x of tree?.entities ?? [])
+      if (x.parent !== null && family.has(x.parent) && !family.has(x.e)) {
+        family.add(x.e);
+        grew = true;
+      }
+  }
+  const label = labelFor(e);
+  const more = family.size > 1 ? `和底下的 ${family.size - 1} 個物件` : '';
+  if (
+    !(await showConfirm(`${label}${more}會從執行中的遊戲消失，不能還原（重新載入遊戲會恢復）。`, {
+      title: '銷毀這個物件',
+      ok: '銷毀',
+      danger: true,
+    }))
+  )
+    return;
+  const c: Change = { kind: 'destroy', e, label, source, component: '', path: [], file: null };
+  await link.ask(gameId!, 'destroy', { e });
+  forget((x) => family.has(x.e));
+  changes.set(changeKey(c), c);
+  changesUpdated();
+  select(null);
+  void pollTree();
+}
+
+/** 元件上面的一排：在哪個檔案、打開場景編輯器、加元件、銷毀 */
+function renderEntityBar(e: number): void {
+  const bar = $('entityBar');
+  bar.hidden = false;
+  const where = h('div', 'src', source ? `${source.file} → ${source.id}` : '程式產生的物件（不在場景檔裡）');
+  const add = h('select');
+  add.id = 'addComponent';
+  add.title = '加上元件（用預設值）';
+  const first = h('option', '', '＋ 加元件…');
+  first.value = '';
+  add.append(first);
+  // 打開選單時才問有哪些
+  const fill = async () => {
+    if (add.options.length > 1) return;
+    const list = await link.ask(gameId!, 'types', { e });
+    if (add.options.length > 1) return;
+    for (const t of list) {
+      const o = h('option', '', t.savable ? t.name : `${t.name}（只在這次執行）`);
+      o.value = t.name;
+      add.append(o);
+    }
+  };
+  add.onpointerenter = add.onfocus = () => void attempt(fill());
+  add.onchange = () => {
+    if (add.value) void attempt(addComponent(e, add.value));
+  };
+  const destroy = h('button', 'danger', '銷毀');
+  destroy.id = 'destroyBtn';
+  destroy.onclick = () => void attempt(destroyEntity(e));
+  bar.replaceChildren(where);
+  if (source) {
+    const from = source;
+    const open = h('button', '', '在場景編輯器打開 ↗');
+    open.id = 'openSceneBtn';
+    open.onclick = () =>
+      window.open(
+        `/s3d-editor.html?file=${encodeURIComponent(from.file)}&select=${encodeURIComponent(from.id)}`,
+        'hero-s3d-editor',
+      );
+    bar.append(open);
+  }
+  bar.append(add, h('span', 'spacer'), destroy);
+}
+
+// ───────── 在遊戲畫面上點選 ─────────
+
+let picking = false;
+function setPicking(on: boolean): void {
+  picking = on;
+  $('pickBtn').classList.toggle('on', on);
+  $('pickBtn').textContent = on ? '點一個物件…' : '在畫面上點選';
+}
+$('pickBtn').onclick = () => {
+  if (!gameId) return;
+  const on = !picking;
+  setPicking(on);
+  if (on) setTab('game');
+  void attempt(
+    link.ask(gameId, 'pick', { on }).catch((error: Error) => {
+      setPicking(false);
+      throw error;
+    }),
+  );
+};
+link.onPicked = async (game, e) => {
+  if (game !== gameId) return;
+  setPicking(false);
+  if (e === null) return;
+  await pollTree(); // 可能是剛產生的
+  select(e);
+};
+addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && picking) $('pickBtn').click();
+});
+
+// ───────── 寫回場景檔 ─────────
+
+const kindOf = (file: string): [DocKind, string] => {
+  const prefab = prefabName(file);
+  if (prefab) return ['prefab', prefab];
+  if (!file.startsWith('scenes/')) throw new Error(`${file} 不在 public/scenes 或 public/prefabs 裡，不能寫回`);
+  return ['scene', file.slice('scenes/'.length)];
+};
+const API: Record<DocKind, string> = { scene: '/__scenes/files/', prefab: '/__prefabs/files/' };
+
+/** 讀檔、套用這個檔案的修改，得到新的內容（還沒寫） */
+async function prepare(file: string, list: Change[]) {
+  const [kind, name] = kindOf(file);
+  const old = await requestText(API[kind] + encodeURIComponent(name));
+  const data = parseSceneFile(old);
+  data.prefabs = {};
+  for (let todo = prefabPaths(data); todo.length; todo = prefabPaths(data).filter((p) => !data.prefabs![p]))
+    await Promise.all(
+      todo.map(async (p) => {
+        const prefab = prefabName(p);
+        if (!prefab) throw new Error(`${file} 用到的 ${p} 不在 public/prefabs 裡`);
+        data.prefabs![p] = await readFile('prefab', prefab);
+      }),
+    );
+  const result = applyChanges(data, list);
+  return { file, kind, name, ...result, ...sceneText(old, result.data) };
+}
+
+async function saveChanges(): Promise<void> {
+  const byFile = new Map<string, Change[]>();
+  for (const c of changes.values()) {
+    if (!c.source || whyNot(c)) continue;
+    byFile.set(c.source.file, [...(byFile.get(c.source.file) ?? []), c]);
+  }
+  const plans = await Promise.all([...byFile].map(([file, list]) => prepare(file, list)));
+  const failed = plans.flatMap((p) => p.failed);
+  const todo = plans.filter((p) => p.done.length);
+  const lines = [
+    ...todo.map((p) => `${p.file}：${p.done.length} 項${p.rewritten ? '（要整個重寫，檔案裡的註解會不見）' : ''}`),
+    ...failed.map(([c, why]) => `略過 ${describeChange(c)}：${why}`),
+  ];
+  if (!todo.length) return toast(lines.join('\n') || '沒有可以寫回的修改');
+  if (!(await showConfirm(lines.join('\n'), { title: '寫回場景檔', ok: '寫回' }))) return;
+  for (const p of todo) {
+    // 畫面上已經是新的值：這次存檔不要重新載入場景，遊戲接著玩
+    await link.ask(gameId!, 'keep', { file: p.file });
+    await saveFileText(p.kind, p.name, p.text);
+    for (const c of p.done) changes.delete(changeKey(c));
+    changesUpdated();
+  }
+  toast(`已寫回 ${todo.map((p) => p.file).join('、')}`, true);
+}
+$('saveBtn').onclick = () => void attempt(saveChanges());
+
+const KINDS: Record<Change['kind'], string> = { set: '改', add: '加上', remove: '移除', destroy: '銷毀' };
+const describeChange = (c: Change) =>
+  `${c.label}${c.component ? ` 的 ${[c.component, ...c.path].join('.')}` : ''}（${KINDS[c.kind]}）`;
+const showInput = (v: DebugInput | undefined) =>
+  v === undefined ? '' : Array.isArray(v) ? v.map((n) => +n.toFixed(3)).join(', ') : String(v);
 
 const pollEntity = poller(ENTITY_MS, async () => {
   const e = selected;
   if (e === null) return;
   const id = gameId!;
-  const data = await link.ask(id, 'entity', { e });
+  const data = await link.ask(id, 'entity', { e, highlight: $<HTMLInputElement>('outlineCheck').checked });
   if (e !== selected || id !== gameId) return;
   if (!data) {
+    // 場景重新載入過：用場景檔裡的 id 找到新的實體
+    const from = source;
+    const again = from ? await link.ask(id, 'find', from) : null;
+    if (e !== selected || id !== gameId) return;
+    if (again !== null) {
+      await pollTree();
+      return select(again);
+    }
+    source = from;
+    $('entityBar').hidden = true;
     views = null;
     $('components').replaceChildren(h('div', 'empty', '這個實體已經銷毀'));
     return;
   }
+  source = data.source;
   const list = data.components;
   const shape = list.map((c) => c.name + shapeOf(c.value)).join('|');
   if (views?.shape === shape) {
@@ -273,6 +556,7 @@ const pollEntity = poller(ENTITY_MS, async () => {
   );
   const items = list.map((c) => componentView(e, c.name, c.value, !closed.has(c.name)));
   views = { shape, items };
+  renderEntityBar(e);
   const scroll = $('components').scrollTop;
   $('components').replaceChildren(...items.map((x) => x.el));
   $('components').scrollTop = scroll;
@@ -282,7 +566,17 @@ function componentView(e: number, name: string, value: DebugValue, open: boolean
   const el = h('details', 'comp');
   el.dataset.name = name;
   el.open = open;
-  el.append(h('summary', '', name));
+  const summary = h('summary', '', name);
+  if (!READ_ONLY.has(name)) {
+    const drop = h('button', 'icon-btn ghost drop', '✕');
+    drop.title = '移除這個元件';
+    drop.onclick = (event) => {
+      event.preventDefault(); // 不要收合
+      void attempt(removeComponent(e, name));
+    };
+    summary.append(drop);
+  }
+  el.append(summary);
   if (value.t !== 'object') {
     const view = valueRow('值', value, [], { ...hostOf(e, name), readOnly: true });
     el.append(view.el);
@@ -338,8 +632,7 @@ function renderInfo(): void {
   $('stats').textContent = info
     ? `${info.scene ? `場景 ${info.scene}　` : ''}${info.fps.toFixed(0)} fps　第 ${info.frame} 幀　${info.elapsed.toFixed(1)} 秒`
     : '';
-  $<HTMLButtonElement>('revertBtn').disabled = edits.size === 0;
-  renderList();
+  changesUpdated();
 }
 
 const control = (params: Parameters<typeof link.ask<'control'>>[2]) =>
@@ -355,6 +648,7 @@ $('scaleBtn').onclick = () => {
 
 const TABS = [
   ['game', '遊戲'],
+  ['changes', '修改'],
   ['systems', '系統'],
   ['resources', '外掛與資源'],
 ] as const;
@@ -393,10 +687,42 @@ function table(head: string[], body: (string | HTMLElement)[][]): HTMLTableEleme
 let listShape = '';
 function renderList(): void {
   if (tab === 'game') return;
-  const shape = JSON.stringify([tab, tab === 'systems' ? info?.systems : [info?.plugins, info?.resources]]);
+  const shape = JSON.stringify([
+    tab,
+    tab === 'changes' ? [...changes.values()] : tab === 'systems' ? info?.systems : [info?.plugins, info?.resources],
+  ]);
   if (shape === listShape) return;
   listShape = shape;
   const page = $('listPage');
+  if (tab === 'changes') {
+    const hint = h('p', 'hint', '「寫回場景檔」把可以存的寫進場景檔；其他的只在這次執行有效。');
+    if (!changes.size) return page.replaceChildren(h('div', 'empty', '還沒有修改'), hint);
+    return page.replaceChildren(
+      table(
+        ['物件', '修改', '原本 → 現在', '寫到', ''],
+        [...changes].map(([key, c]) => {
+          const name = h('a', '', c.label);
+          name.href = '#';
+          name.onclick = (event) => {
+            event.preventDefault();
+            select(c.e);
+          };
+          const undo = h('button', 'small-btn', '還原');
+          undo.disabled = c.kind === 'destroy';
+          undo.onclick = () => void attempt(revert(key));
+          const why = whyNot(c);
+          return [
+            name,
+            `${KINDS[c.kind]} ${[c.component, ...c.path].filter((x) => x !== '').join('.')}`,
+            c.kind === 'set' ? `${showInput(c.original)} → ${showInput(c.value)}` : '',
+            why ? h('span', 'why', why) : c.source!.file,
+            undo,
+          ];
+        }),
+      ),
+      hint,
+    );
+  }
   if (!info) return page.replaceChildren(h('div', 'empty', '還沒連到遊戲'));
   if (tab === 'systems') {
     const order = Object.keys(PHASES);
@@ -481,7 +807,10 @@ Object.assign(window, {
       return selected;
     },
     get edits() {
-      return edits;
+      return changes;
+    },
+    get source() {
+      return source;
     },
   },
 });

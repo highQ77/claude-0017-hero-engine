@@ -4,14 +4,18 @@
  *
  * 一問一答：檢查器送 { type: 'request', id, req, method, params }，遊戲回 { type: 'reply', id, req, result | error }。
  * 遊戲自己不會定時送資料，檢查器沒開時沒有額外的工作。
+ * 例外是在畫面上點選：點了之後遊戲送 { type: 'picked', id, e }。
  *   { type: 'list' }  → 每個遊戲回 { type: 'hello', id, title, url, embedded }；頁面關閉時送 { type: 'bye', id }
  */
 import { Color, Euler, MathUtils, Matrix3, Matrix4, Quaternion, Vector2, Vector3, Vector4 } from 'three';
 import type { Engine } from '../core/Engine';
-import type { EcsPlugin, Entity } from '../ecs';
+import type { ComponentType, EcsPlugin, Entity } from '../ecs';
 import type { Hierarchy } from './Hierarchy';
 import { isPlainObject } from './json';
+import { SceneCodecsKey, SceneIdsKey } from './keys';
 import { Name } from './Name';
+import { type RuntimeOverlay, createRuntimeOverlay } from './runtimeOverlay';
+import { keepSceneOnSave } from './SceneFile';
 import { type SceneManager, SceneMember } from './SceneManager';
 
 export const RUNTIME_DEBUG_CHANNEL = 'hero-runtime-debug';
@@ -67,13 +71,47 @@ export interface DebugInfo {
   resources: { name: string; kind: string }[];
 }
 
+/** 實體在場景檔的哪裡 */
+export interface DebugSource {
+  /** 相對於 public，例如 'scenes/forest.xml' */
+  file: string;
+  /** 場景檔裡的 id；預製物件裡的是「實例/內部」 */
+  id: string;
+}
+
+/**
+ * 這次修改在場景檔裡怎麼寫：
+ * keys 是元件裡變了的欄位（undefined：和預設值一樣，不用寫）、all 是整個元件、name 是實體名稱
+ */
+export type DebugFilePatch = { keys: Record<string, unknown> } | { all: unknown } | { name: string };
+
 /** 檢查器可以問的事：方法 → [參數, 回答] */
 export interface RuntimeDebugMethods {
   tree: [{ hash?: string }, DebugTree | null];
   /** 實體已經銷毀時是 null */
-  entity: [{ e: number }, { components: { name: string; value: DebugValue }[] } | null];
-  /** 改元件的一個欄位；回傳改完的值 */
-  set: [{ e: number; component: string; path: (string | number)[]; value: DebugInput }, DebugValue];
+  entity: [
+    { e: number; highlight?: boolean },
+    { source: DebugSource | null; components: { name: string; value: DebugValue }[] } | null,
+  ];
+  /** 改元件的一個欄位；file 是 null 時這個元件不能存進場景檔 */
+  set: [
+    { e: number; component: string; path: (string | number)[]; value: DebugInput },
+    { value: DebugValue; file: DebugFilePatch | null },
+  ];
+  /** 可以加的元件（用過的，與能存進場景檔的） */
+  types: [{ e: number }, { name: string; savable: boolean }[]];
+  add: [{ e: number; component: string }, { file: DebugFilePatch | null }];
+  /** 移除元件；restore 把同一份資料加回去 */
+  remove: [{ e: number; component: string }, null];
+  restore: [{ e: number; component: string }, null];
+  /** 銷毀實體（連同子孫） */
+  destroy: [{ e: number }, null];
+  /** 場景檔裡某個 id 現在是哪個實體（場景重新載入後用） */
+  find: [DebugSource, number | null];
+  /** 接下來這個檔案存檔時不要重新載入場景 */
+  keep: [{ file: string }, null];
+  /** 開始（結束）在畫面上點選，結果用 picked 訊息送回 */
+  pick: [{ on: boolean }, null];
   info: [Record<string, never>, DebugInfo];
   resource: [{ name: string }, DebugValue];
   control: [{ action: 'pause' | 'resume' | 'step' } | { action: 'timeScale'; value: number }, null];
@@ -89,6 +127,8 @@ export type RuntimeDebugMessage =
   /** embedded：遊戲在 iframe 裡（檢查器中間打開的） */
   | { type: 'hello'; id: string; title: string; url: string; embedded: boolean }
   | { type: 'reply'; id: string; req: string; result?: unknown; error?: string }
+  /** 在畫面上點到的實體（沒點到、取消時是 null） */
+  | { type: 'picked'; id: string; e: number | null }
   | { type: 'bye'; id: string };
 
 /** 只能看的元件 */
@@ -207,6 +247,25 @@ export function setDebugValue(data: object, path: readonly (string | number)[], 
   if (next !== old) root[path[0]] = next;
 }
 
+/** 和元件的資料脫離關係的一份；不能存成檔案的（函式等）是 undefined */
+const structured = (v: unknown): unknown => {
+  try {
+    return v === undefined ? undefined : structuredClone(v);
+  } catch {
+    return undefined;
+  }
+};
+
+/** 修改前後的檔案寫法 → 變了的欄位；不能存時是 null */
+export function patchOf(before: unknown, after: unknown): DebugFilePatch | null {
+  if (after === undefined) return null;
+  if (!isPlainObject(before) || !isPlainObject(after)) return { all: after };
+  const keys: Record<string, unknown> = {};
+  for (const k of new Set([...Object.keys(before), ...Object.keys(after)]))
+    if (JSON.stringify(before[k]) !== JSON.stringify(after[k])) keys[k] = after[k];
+  return { keys };
+}
+
 /** 內容的代號（FNV-1a） */
 function hashOf(text: string): string {
   let h = 0x811c9dc5;
@@ -224,8 +283,40 @@ export function createRuntimeDebug(
   ecs: EcsPlugin,
   hierarchy: Hierarchy,
   scenes: SceneManager,
+  overlay?: RuntimeOverlay,
+  picked: (e: Entity | null) => void = () => {},
 ): Handlers {
   const { world } = ecs;
+  /** 移除的元件（還原用）：`實體|元件` → 資料 */
+  const removed = new Map<string, { type: ComponentType<unknown>; value: object }>();
+  /** 檢查器加上的元件：`實體|元件`（再拿掉時不用留著） */
+  const added = new Set<string>();
+  /** 移除過的元件類型：最後一個也移除時 World 就列不出來了，還要能加回去 */
+  const seen = new Map<string, ComponentType<unknown>>();
+  const codecOf = (name: string) => world.getResource(SceneCodecsKey)?.get(name);
+  /** 元件在場景檔裡的寫法；不能存時是 undefined */
+  const written = (name: string, data: object): unknown => {
+    try {
+      return codecOf(name)?.write(data);
+    } catch {
+      return undefined;
+    }
+  };
+  const typeOf = (name: string): ComponentType<unknown> => {
+    const codec = codecOf(name);
+    if (codec) return codec.type;
+    if (name === Name.name) return Name as ComponentType<unknown>;
+    let found = seen.get(name);
+    world.eachComponentType((type) => {
+      if (type.name === name) found = type;
+    });
+    if (!found) throw new Error(`沒有元件「${name}」`);
+    return found;
+  };
+  const alive = (e: number): Entity => {
+    if (!world.isAlive(e as Entity)) throw new Error('實體已經銷毀');
+    return e as Entity;
+  };
   /** 名稱像實體的欄位（entity、target、owner…），而且那個實體還在 */
   const isEntity = (key: string, v: number) =>
     /(entity|entities|target|owner|parent)$/i.test(key) && world.isAlive(v as Entity);
@@ -255,9 +346,11 @@ export function createRuntimeDebug(
       const now = hashOf(JSON.stringify([types, entities]));
       return now === hash ? null : { hash: now, types, entities };
     },
-    entity({ e }) {
+    entity({ e, highlight }) {
       if (!world.isAlive(e as Entity)) return null;
+      if (highlight) overlay?.highlight(e as Entity);
       return {
+        source: world.getResource(SceneIdsKey)?.sourceOf(e as Entity) ?? null,
         components: world
           .componentsOf(e as Entity)
           .map(({ type, value }) => ({ name: type.name, value: encodeDebugValue(value, isEntity) })),
@@ -267,10 +360,66 @@ export function createRuntimeDebug(
       // 父子關係、所屬場景另外有索引，直接改會對不上
       if (READ_ONLY.has(component)) throw new Error(`${component} 不能在這裡改`);
       const data = find(e, component);
+      const before = structured(written(component, data));
       setDebugValue(data, path, value);
+      const after = structured(written(component, data));
       let v: unknown = data;
       for (const key of path) v = (v as Record<string | number, unknown>)[key];
-      return encodeDebugValue(v, isEntity, String(path.at(-1)));
+      return {
+        value: encodeDebugValue(v, isEntity, String(path.at(-1))),
+        file: component === Name.name ? { name: (data as { value: string }).value } : patchOf(before, after),
+      };
+    },
+    types({ e }) {
+      const has = new Set(world.componentsOf(alive(e)).map((c) => c.type.name));
+      const out = new Map<string, boolean>();
+      for (const c of world.getResource(SceneCodecsKey)?.all() ?? []) out.set(c.type.name, true);
+      world.eachComponentType((type) => {
+        if (!out.has(type.name)) out.set(type.name, false);
+      });
+      for (const name of seen.keys()) if (!out.has(name)) out.set(name, false);
+      return [...out]
+        .filter(([name]) => !has.has(name) && !READ_ONLY.has(name) && name !== Name.name)
+        .map(([name, savable]) => ({ name, savable }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+    },
+    add({ e, component }) {
+      const type = typeOf(component);
+      if (world.has(alive(e), type)) throw new Error(`已經有「${component}」了`);
+      const data = world.add(e as Entity, type) as object;
+      added.add(`${e}|${component}`);
+      const all = structured(written(component, data));
+      return { file: all === undefined ? null : { all } };
+    },
+    remove({ e, component }) {
+      if (READ_ONLY.has(component)) throw new Error(`${component} 不能在這裡移除`);
+      const value = find(e, component);
+      const type = typeOf(component);
+      world.remove(e as Entity, type);
+      seen.set(component, type);
+      if (!added.delete(`${e}|${component}`)) removed.set(`${e}|${component}`, { type, value });
+      return null;
+    },
+    restore({ e, component }) {
+      const old = removed.get(`${e}|${component}`);
+      if (!old) throw new Error(`沒有移除過「${component}」`);
+      world.add(alive(e), old.type, old.value);
+      removed.delete(`${e}|${component}`);
+      return null;
+    },
+    destroy({ e }) {
+      world.destroy(alive(e));
+      return null;
+    },
+    find: ({ file, id }) => world.getResource(SceneIdsKey)?.fromSource(file, id) ?? null,
+    keep({ file }) {
+      keepSceneOnSave(file);
+      return null;
+    },
+    pick({ on }) {
+      if (on && !overlay) throw new Error('這個遊戲不能在畫面上點選');
+      overlay?.pick(on ? picked : null);
+      return null;
     },
     info: () => ({
       state: engine.state,
@@ -322,8 +471,9 @@ export function startRuntimeDebug(
   if (typeof BroadcastChannel === 'undefined' || typeof document === 'undefined') return () => {};
   const channel = new BroadcastChannel(RUNTIME_DEBUG_CHANNEL);
   const id = Math.random().toString(36).slice(2, 10);
-  const handlers = createRuntimeDebug(engine, ecs, hierarchy, scenes);
   const send = (m: RuntimeDebugMessage) => channel.postMessage(m);
+  const overlay = createRuntimeOverlay(engine, ecs.world);
+  const handlers = createRuntimeDebug(engine, ecs, hierarchy, scenes, overlay, (e) => send({ type: 'picked', id, e }));
   const hello = () =>
     send({
       type: 'hello',
@@ -349,6 +499,7 @@ export function startRuntimeDebug(
   return () => {
     bye();
     removeEventListener('pagehide', bye);
+    overlay.dispose();
     channel.close();
   };
 }

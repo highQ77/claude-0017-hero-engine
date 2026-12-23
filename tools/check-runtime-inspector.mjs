@@ -2,7 +2,8 @@
 /**
  * 執行期檢查器的 UI 檢查：用無畫面的 Chrome 打開檢查器，在中間打開遊戲、連線，搜尋與選實體，
  * 改位置與材質、還原，暫停、逐幀、時間縮放，關掉再打開系統，看外掛與資源，重新載入遊戲後自動連回來。
- * 只改記憶體裡的值，不會改專案的檔案。開發伺服器要先開著（node hero dev）。
+ * 在畫面上點選、加／移除元件、銷毀；有從場景檔載入的物件時測試寫回，檢查註解還在，最後放回原本的檔案。
+ * 3D 場景編輯器：用網址打開並選到物件，檔案在別處改了會重新讀取，有未存的修改時只提醒。開發伺服器要先開著（node hero dev）。
  *
  *   node tools/check-runtime-inspector.mjs                    檢查 http://localhost:5173/runtime-inspector.html
  *   --url=…                                                    換網址
@@ -66,6 +67,8 @@ const pending = new Map();
 const errors = [];
 const results = [];
 let failed = false;
+/** 結束時把場景檔放回原本的內容 */
+let restore = async () => {};
 
 async function main() {
   let ver;
@@ -291,11 +294,136 @@ async function main() {
     { timing: true },
   );
 
+  await step('在畫面上點選、外框', async () => {
+    await evaluate(`${RI}.select(${entity})`);
+    const game = "document.querySelector('#gameFrame').contentDocument";
+    await waitFor(`!!${game}.querySelector('#hero-runtime-outline path')?.getAttribute('d')`, '外框');
+    await shot('外框');
+    await click('#pickBtn');
+    await waitFor(`!!${game}.querySelector('#hero-runtime-pick')`, '等著點選');
+    const r = await evaluate(
+      "(()=>{const b=document.querySelector('#gameFrame').getBoundingClientRect();return {x:b.left,y:b.top,w:b.width,h:b.height}})()",
+    );
+    // 從中間往下找，直到點到東西
+    let hit = false;
+    for (const fy of [0.5, 0.6, 0.7, 0.85]) {
+      if (!(await evaluate(`!!${game}.querySelector('#hero-runtime-pick')`))) await click('#pickBtn');
+      await waitFor(`!!${game}.querySelector('#hero-runtime-pick')`, '等著點選');
+      await evaluate(`${RI}.select(null)`);
+      const at = { x: r.x + r.w * 0.55, y: r.y + r.h * fy, button: 'left', clickCount: 1 };
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', buttons: 1, ...at }, s);
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', buttons: 0, ...at }, s);
+      await sleep(500);
+      if ((hit = (await evaluate(`${RI}.selected`)) !== null)) break;
+    }
+    if (!hit) throw new Error('點了畫面沒有選到東西');
+    await must(`!${game}.querySelector('#hero-runtime-pick')`, '點完還蓋著');
+  });
+
+  await step('加、移除元件，銷毀', async () => {
+    await evaluate(`${RI}.select(${entity})`);
+    await waitFor("!!document.getElementById('addComponent')", '加元件的選單');
+    await evaluate("document.getElementById('addComponent').dispatchEvent(new Event('pointerenter'))");
+    await waitFor("document.getElementById('addComponent').options.length>1", '可以加的元件');
+    await evaluate(
+      "(()=>{const s=document.getElementById('addComponent');s.value='Light';s.dispatchEvent(new Event('change'));return true})()",
+    );
+    await waitFor('!!document.querySelector(\'.comp[data-name="Light"]\')', '加上 Light');
+    await click('.comp[data-name="Light"] .drop');
+    await waitFor('!document.querySelector(\'.comp[data-name="Light"]\')', '移除 Light');
+    await must(`${RI}.edits.size===0`, '加了又拿掉，應該沒有修改');
+    await click('.comp[data-name="MeshRenderer"] .drop');
+    await waitFor(`${RI}.edits.size===1&&!document.querySelector('.comp[data-name="MeshRenderer"]')`, '移除網格');
+    await click('#revertBtn');
+    await waitFor(`${RI}.edits.size===0&&!!document.querySelector('.comp[data-name="MeshRenderer"]')`, '還原網格');
+    await click('#destroyBtn');
+    await waitFor(
+      "!!document.querySelector('.dlg-backdrop .dlg-actions button.danger-fill, .dlg-backdrop .dlg-actions button.danger')",
+      '確認',
+    );
+    await click('.dlg-backdrop .dlg-actions button.danger-fill, .dlg-backdrop .dlg-actions button.danger');
+    await waitFor(`!${RI}.tree.entities.some(x=>x.e===${entity})`, '銷毀');
+  });
+
   await step('重新載入遊戲後自動連回來', async () => {
     const old = await evaluate(`${RI}.gameId`);
     await click('#openBtn');
     await waitFor(`${RI}.gameId&&${RI}.gameId!==${JSON.stringify(old)}&&${RI}.tree?.entities.length>5`, '連回來', 160);
   });
+
+  // 從場景檔載入、有 Transform 的物件（優先選沒有物理、在最上層的）
+  const saved = await evaluate(
+    `(async()=>{const t=${RI}.tree;let best=null;for(const x of t.entities){if(!x.c.some(i=>t.types[i]==='Transform'))continue;const d=await ${RI}.link.ask(${RI}.gameId,'entity',{e:x.e});const names=d.components.map(c=>c.name);if(!d.source||names.includes('RigidBody')||names.includes('Camera'))continue;const v={e:x.e,...d.source};if(!d.source.id.includes('/')&&names.includes('Light'))return v;best??=v}return best})()`,
+  );
+  if (!saved) console.log('– 這個專案沒有從場景檔載入的物件，略過寫回');
+  else {
+    const url = new URL(`/__scenes/files/${encodeURIComponent(saved.file.replace('scenes/', ''))}`, URL_);
+    const read = async () => (await fetch(url, { cache: 'no-store' })).text();
+    const original = await read();
+    restore = async () => {
+      if ((await read()) !== original) await fetch(url, { method: 'PUT', body: original });
+    };
+    await step(`寫回場景檔（${saved.file} 的 ${saved.id}）`, async () => {
+      await evaluate(`${RI}.select(${saved.e})`);
+      await waitFor(`${RI}.source?.id===${JSON.stringify(saved.id)}`, '場景檔的位置');
+      await waitFor(`!!document.querySelector('.comp[data-name="Transform"] .f-vec3')`, 'Transform 的欄位');
+      await type('Transform', 'scale', 1.75, 2);
+      await waitFor("!document.getElementById('saveBtn').disabled", '可以寫回');
+      await click('#tabs [data-tab="changes"]');
+      await shot('修改清單');
+      await click('#saveBtn');
+      await waitFor("!!document.querySelector('.dlg-backdrop .dlg-actions button.primary')", '確認');
+      await shot('寫回的確認');
+      await click('.dlg-backdrop .dlg-actions button.primary');
+      await waitFor(`${RI}.edits.size===0`, '寫回');
+      const next = await read();
+      const lines = new Set(original.split('\n'));
+      const changed = next.split('\n').filter((l) => !lines.has(l));
+      console.log(`    變了的行：${changed.map((l) => l.trim()).join(' ／ ')}`);
+      if (!changed.length || changed.length > 3 || !next.includes('1.75')) throw new Error('寫回的內容不對');
+      if ((next.match(/<!--/g) ?? []).length !== (original.match(/<!--/g) ?? []).length) throw new Error('註解不見了');
+      await sleep(1500);
+      await must(`${RI}.selected===${saved.e}&&${RI}.tree.entities.some(x=>x.e===${saved.e})`, '寫回後場景重新載入了');
+    });
+    await step('檔案在別的地方改了：場景重新載入，選到的物件找得回來', async () => {
+      await restore();
+      if ((await read()) !== original) throw new Error('沒有放回原本的內容');
+      await sleep(3200); // 超過「剛寫回」的時間後再存一次
+      await fetch(url, { method: 'PUT', body: `${original}\n` });
+      await waitFor(`${RI}.selected!==${saved.e}&&${RI}.source?.id===${JSON.stringify(saved.id)}`, '找回選到的物件');
+      if ((await field('Transform', ['scale'])).includes('1.75')) throw new Error('還是舊的值');
+    });
+    await restore();
+    await step('3D 場景編輯器：打開並選到物件，檔案在別處改了會更新', async () => {
+      const page = new URL(
+        `/s3d-editor.html?file=${encodeURIComponent(saved.file)}&select=${encodeURIComponent(saved.id)}`,
+        URL_,
+      );
+      const S3 = 'window.s3dEditor';
+      const id = JSON.stringify(saved.id);
+      const x = `${S3}?.doc.get(${id.includes('/') ? JSON.stringify(saved.id.split('/')[0]) : id})?.name`;
+      const put = (name) =>
+        fetch(url, {
+          method: 'PUT',
+          body: original.replace(
+            new RegExp(`(<Entity id="${saved.id.split('/')[0]}")( name="[^"]*")?`),
+            `$1 name="${name}"`,
+          ),
+        });
+      await send('Page.navigate', { url: page.href }, s);
+      await waitFor(`${S3}?.selected===${id}`, '選到物件');
+      await sleep(1000);
+      await put('別處改的');
+      await waitFor(`${x}==='別處改的'&&${S3}.selected===${id}`, '重新讀取');
+      await shot('場景編輯器');
+      await evaluate(`${S3}.doc.commit('測試',(d)=>{d.entities[0].name='沒存的'})`);
+      await must(`${S3}.doc.dirty`, '應該有未存的修改');
+      await put('又改了');
+      await waitFor("document.body.textContent.includes('現在儲存會蓋掉那些修改')", '提醒');
+      await must(`${S3}.doc.dirty&&${S3}.doc.toFile().entities[0].name==='沒存的'`, '未存的修改不見了');
+    });
+    await restore();
+  }
 
   console.log(failed ? '\n✗ 有問題' : '\n✓ 全部通過');
 }
@@ -306,6 +434,7 @@ try {
   console.error(e);
   failed = true;
 } finally {
+  await restore();
   chrome.kill();
   await sleep(300);
   rmSync(profile, { recursive: true, force: true });

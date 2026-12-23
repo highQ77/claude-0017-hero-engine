@@ -53,7 +53,15 @@
       .page h3 { font-size: 12.5px; margin: 18px 0 6px; }
       .page h3:first-child { margin-top: 0; }
 
+      .switch { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text2); }
+      td .why { color: var(--warn-text); font-size: 11.5px; }
+
       /* ───────── 右：元件 ───────── */
+      #entityBar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--separator); }
+      #entityBar .src { flex-basis: 100%; font: 11px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+      #entityBar button, #entityBar select { font-size: 12px; padding: 2px 10px; }
+      #entityBar select { width: 124px; padding-right: 24px; }
+      .comp > summary .drop { float: right; padding: 0 5px; min-width: 0; }
       #components { flex: 1; min-height: 0; overflow: auto; padding: 0 0 24px; }
       .comp { border-bottom: 1px solid var(--separator); padding: 0 14px 8px; }
       .comp > summary { font-weight: 650; font-size: 12.5px; padding: 9px 0 6px; cursor: pointer; }
@@ -82,6 +90,7 @@
       .f-vec3 .f-num { flex: 1; }
       .f-text { width: 100%; padding: 2px 6px; font-size: 12px; }
 
+      #toast.ok { border-color: var(--line-hi); color: var(--text); }
       #toast { position: fixed; left: 50%; bottom: 40px; transform: translate(-50%, 16px); opacity: 0; z-index: 60; pointer-events: none;
         padding: 8px 16px; border-radius: var(--radius); background: var(--raise-hi); border: 1px solid var(--error); color: var(--error-text); box-shadow: var(--shadow-md); transition: 0.2s var(--ease); }
       #toast.show { opacity: 1; transform: translate(-50%, 0); }
@@ -96,7 +105,11 @@
         <select id="gameSelect" title="連到哪個遊戲（同一個瀏覽器裡開著的）"></select>
         <button id="openBtn" title="在檢查器中間打開目前專案的遊戲">在這裡打開遊戲</button>
         <span class="spacer"></span>
+        <button id="pickBtn" title="在遊戲畫面上點一個物件來選它（Esc 取消）">在畫面上點選</button>
+        <label class="switch" title="在遊戲畫面上框出選到的物件"><input type="checkbox" id="outlineCheck" checked /> 外框</label>
+        <div class="divider"></div>
         <button id="revertBtn" title="把這次改過的數值全部改回原本的" disabled>還原修改</button>
+        <button id="saveBtn" class="primary" title="把這次的修改寫進場景檔" disabled>寫回場景檔</button>
       </div>
       <div class="bar-row">
         <span id="state">沒有連線</span>
@@ -130,6 +143,7 @@
       </section>
       <aside class="right">
         <div class="panel-head"><span class="title" id="entityTitle">元件</span></div>
+        <div id="entityBar" hidden></div>
         <div id="components"></div>
       </aside>
     </main>

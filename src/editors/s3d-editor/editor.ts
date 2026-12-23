@@ -66,6 +66,7 @@ import {
   newSceneTemplate,
   normalizeSceneName,
   prefabName,
+  stringifyFor,
   readFile,
   saveFile,
   saveFileText,
@@ -571,6 +572,7 @@ if (import.meta.hot)
       return settingsPanel.postfxFilesChanged();
     }
     if (data.path.startsWith('physics/')) return void refreshPhysics();
+    if (current && data.path === label(current)) return void currentFileChanged(current);
     // 動畫狀態機：引擎自己會重新載入用到它的物件；這裡只更新素材清單（新增、刪除檔案）
     if (/\.anim(sm|ev)\.json$/.test(data.path)) return void assets.refresh();
     if (!data.path.endsWith('.bt.json')) return;
@@ -774,6 +776,36 @@ async function open(ref: DocRef): Promise<boolean> {
   }
 }
 
+/** 上一次自己存的內容（開發伺服器通知檔案改了時，用來認出是自己存的） */
+let savedText = '';
+
+/** 預製物件是慢慢讀進來的：等到有這個物件再選 */
+function selectWhenReady(id: string, tries = 25): void {
+  if (entityView(id)) select(id);
+  else if (tries > 0) setTimeout(() => selectWhenReady(id, tries - 1), 200);
+}
+
+/** 正在編輯的檔案在別的地方改了（執行期檢查器寫回、文字編輯器）：沒有未存的修改時重新讀，有的話提醒 */
+async function currentFileChanged(ref: DocRef): Promise<void> {
+  let data: SceneFileData;
+  try {
+    data = await readFile(ref.kind, ref.name);
+  } catch {
+    return; // 剛好刪掉、改名：下次操作時自然會發現
+  }
+  if (current !== ref) return;
+  const text = stringifyFor(ref.name, data);
+  if (text === savedText || text === stringifyFor(ref.name, doc.toFile())) return; // 自己存的
+  if (doc.dirty || viewport.playing)
+    return showStatus(`${label(ref)} 在別的地方改過了：現在儲存會蓋掉那些修改（重新讀取才看得到）`, 'warn', 0);
+  const keep = selection;
+  savedText = '';
+  if (await open(ref)) {
+    select(keep.filter((id) => entityView(id)));
+    showStatus(`${label(ref)} 在別的地方改過，已重新讀取`);
+  }
+}
+
 async function save(): Promise<void> {
   if (!current) return;
   const data = doc.toFile();
@@ -787,6 +819,7 @@ async function save(): Promise<void> {
       );
   }
   try {
+    savedText = stringifyFor(current.name, data);
     await saveFile(current.kind, current.name, data);
     if (current.kind === 'prefab') {
       prefabs.set(prefabPath(current.name), data);
@@ -1607,7 +1640,15 @@ refreshFileList()
   .then(({ scenes }) => {
     // ?file=main.xml：打開這個場景（後製編輯器的「在場景編輯器編輯光線」）；?lighting=1：打開光線模式
     const query = new URLSearchParams(location.search);
-    const asked = query.get('file') ? refValue({ kind: 'scene', name: query.get('file')! }) : null;
+    // file 是 prefabs/ 開頭時打開預製物件；?select=：打開後選這個物件（執行期檢查器）
+    const file = query.get('file');
+    const prefabFile = file ? prefabName(file) : null;
+    const asked = prefabFile
+      ? refValue({ kind: 'prefab', name: prefabFile })
+      : file
+        ? refValue({ kind: 'scene', name: file.replace(/^scenes\//, '') })
+        : null;
+    const wanted = query.get('select');
     if (query.get('lighting') === '1') setLightingMode(true);
     const last = storage.get(lastFileKey());
     const options = [...fileSelect.options].map((o) => o.value).filter(Boolean);
@@ -1621,7 +1662,9 @@ refreshFileList()
             : null;
     if (value) {
       const [kind, ...rest] = value.split(':');
-      void open({ kind: kind as DocKind, name: rest.join(':') });
+      void open({ kind: kind as DocKind, name: rest.join(':') }).then((ok) => {
+        if (ok && wanted && value === asked) selectWhenReady(wanted);
+      });
     } else $('tree').innerHTML = '<div class="empty">還沒有場景檔，按「新增場景」開始</div>';
   })
   .catch((error: Error) => showStatus(`讀取檔案清單失敗：${error.message}（要用 node hero dev 開啟）`, 'error', 0));

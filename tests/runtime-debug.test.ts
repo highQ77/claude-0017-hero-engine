@@ -130,7 +130,10 @@ describe('回答檢查器', () => {
     expect(list.map((c) => c.name).sort()).toEqual(['Health', 'Player']);
     const health = list.find((c) => c.name === 'Health')!.value as { fields: [string, unknown][] };
     expect(Object.fromEntries(health.fields).target).toEqual({ t: 'number', v: other, entity: true });
-    expect(debug.set({ e, component: 'Health', path: ['hp'], value: 5 })).toEqual({ t: 'number', v: 5 });
+    expect(debug.set({ e, component: 'Health', path: ['hp'], value: 5 })).toEqual({
+      value: { t: 'number', v: 5 },
+      file: null,
+    });
     expect(world.get(e, Health)!.hp).toBe(5);
     expect(() => debug.set({ e, component: 'SceneMember', path: ['scene'], value: 'x' })).toThrow('不能在這裡改');
     expect(() => debug.set({ e, component: 'Nope', path: ['x'], value: 1 })).toThrow('沒有元件「Nope」');

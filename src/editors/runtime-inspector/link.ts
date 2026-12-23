@@ -37,6 +37,8 @@ export class RuntimeLink {
   /** 好幾個檢查器同時開著時，回答要認得是誰問的 */
   private readonly self = Math.random().toString(36).slice(2, 8);
   readonly games = new Map<string, Game>();
+  /** 在遊戲畫面上點到實體（沒點到、取消時是 null） */
+  onPicked: (game: string, e: number | null) => void = () => {};
   /** 遊戲清單改變 */
   onChange: () => void = () => {};
 
@@ -47,7 +49,8 @@ export class RuntimeLink {
         if (!isGamePage(m.url)) return;
         this.games.set(m.id, { id: m.id, title: m.title, url: m.url, embedded: m.embedded });
         this.onChange();
-      } else if (m.type === 'bye') this.forget(m.id);
+      } else if (m.type === 'picked') this.onPicked(m.id, m.e);
+      else if (m.type === 'bye') this.forget(m.id);
       else if (m.type === 'reply') {
         const w = this.waiting.get(m.req);
         if (!w) return;

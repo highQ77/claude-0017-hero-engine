@@ -3,6 +3,8 @@ import type { Entity, World } from '../ecs';
 interface Group {
   entities: ReadonlyMap<string, Entity>;
   aliases?: ReadonlyMap<string, string>;
+  /** 從哪個檔案載入的（相對於 public；不是從檔案來的時 undefined） */
+  file?: string;
 }
 
 /**
@@ -23,10 +25,11 @@ export class SceneIds {
    * 登記一批實體（一個場景檔）；回傳取消登記的函式。實體銷毀後會自動忘記
    * @param entities id → 實體（保留參考：之後內容變了也查得到）
    * @param aliases 其他名稱 → id（預製物件的根實體改用實例的 id，原本的 id 記在這裡）
+   * @param file 從哪個檔案載入的（相對於 public）
    */
-  register(entities: ReadonlyMap<string, Entity>, aliases?: ReadonlyMap<string, string>): () => void {
+  register(entities: ReadonlyMap<string, Entity>, aliases?: ReadonlyMap<string, string>, file?: string): () => void {
     this.prune();
-    const group: Group = { entities, aliases };
+    const group: Group = { entities, aliases, file };
     this.groups.push(group);
     for (const [id, e] of entities) this.owners.set(e, { id, group });
     return () => {
@@ -56,6 +59,29 @@ export class SceneIds {
     for (let i = this.groups.length - 1; i >= 0; i--) {
       const found = this.find(this.groups[i], id);
       if (found !== undefined) return found;
+    }
+    return undefined;
+  }
+
+  /**
+   * 實體在哪個場景檔、id 是什麼（除錯工具用）；不是從場景檔載入的時 null
+   * @param e 實體
+   */
+  sourceOf(e: Entity): { file: string; id: string } | null {
+    const own = this.world.isAlive(e) ? this.owners.get(e) : undefined;
+    return own?.group.file !== undefined ? { file: own.group.file, id: own.id } : null;
+  }
+
+  /**
+   * 某個場景檔裡某個 id 的實體（除錯工具用）；同一個檔案載入好幾次時是最後那次的
+   * @param file 場景檔（相對於 public）
+   * @param id 場景檔裡的實體 id
+   */
+  fromSource(file: string, id: string): Entity | undefined {
+    for (let i = this.groups.length - 1; i >= 0; i--) {
+      const g = this.groups[i];
+      const e = g.file === file ? this.find(g, id) : undefined;
+      if (e !== undefined) return e;
     }
     return undefined;
   }

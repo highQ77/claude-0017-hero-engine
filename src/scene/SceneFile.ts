@@ -574,6 +574,7 @@ export function spawnSceneFile(world: World, file: SceneFileData, codecs?: Scene
   const registry = codecs ?? world.getResource(SceneCodecsKey);
   if (!registry) throw new Error('沒有元件存讀規則：請先安裝 ScenePlugin，或傳入 SceneCodecs');
   const expanded = expandPrefabs(parseSceneFile(file));
+  const source = sourceUrls.get(file);
   const data = expanded.data;
   const warnings: string[] = [...expanded.warnings];
   const entities = new Map<string, Entity>();
@@ -610,7 +611,9 @@ export function spawnSceneFile(world: World, file: SceneFileData, codecs?: Scene
     }
     // 暫時的 Hierarchy：只用來設定父子，設定完就移除（Parent 元件留著）
     temporary?.dispose();
-    world.getResource(SceneIdsKey)?.register(entities, expanded.aliases);
+    world
+      .getResource(SceneIdsKey)
+      ?.register(entities, expanded.aliases, source !== undefined ? normalizeFilePath(source) : undefined);
   } catch (error) {
     for (const e of entities.values()) if (world.isAlive(e)) world.destroy(e);
     throw error;
@@ -734,6 +737,23 @@ export interface SceneFromFileOptions {
 
 /** load.sceneFile 載入的資料 → 網址（給 sceneFromFile 自動開啟重新載入） */
 const sourceUrls = new WeakMap<SceneFileData, string>();
+/** 載入的資料經過檢查會變成新的物件：記得它是從哪個檔案來的 */
+const parseLoaded = (file: SceneFileData): SceneFileData => {
+  const data = parseSceneFile(file);
+  const url = sourceUrls.get(file);
+  if (url !== undefined) sourceUrls.set(data, url);
+  return data;
+};
+/** 執行期檢查器剛寫回的檔案 → 到什麼時候為止不重新載入（畫面上已經是新的值） */
+const keepLive = new Map<string, number>();
+
+/**
+ * 接下來這個場景檔存檔時，不重新載入場景（只更新記著的內容）：執行期檢查器把畫面上的值寫回檔案前呼叫
+ * @param path 場景檔的路徑（相對於 public）
+ */
+export function keepSceneOnSave(path: string): void {
+  keepLive.set(normalizeFilePath(path), Date.now() + 3000);
+}
 const fileWatchers = new Set<(path: string) => void>();
 /** 場景檔（相對於 public）→ 用它建立的場景名稱（sceneFromFile 登記；預覽時找要進入的場景） */
 const scenesByFile = new Map<string, string>();
@@ -848,7 +868,7 @@ if (import.meta.hot) {
  * @param options 建立後、卸載時呼叫的函式、開發時自動重新載入
  */
 export function sceneFromFile(name: string, file: SceneFileData, options: SceneFromFileOptions = {}): Scene {
-  let data = parseSceneFile(file);
+  let data = parseLoaded(file);
   let manager: SceneManager | null = null;
   let undoSettings: (() => void) | null = null;
   const url = options.hotReload === false ? undefined : (options.hotReload ?? sourceUrls.get(file));
@@ -858,9 +878,11 @@ export function sceneFromFile(name: string, file: SceneFileData, options: SceneF
     const self = normalizeFilePath(url);
     fileWatchers.add((path) => {
       if (path !== self && !prefabPaths(data).map(normalizeFilePath).includes(path)) return;
+      const keep = (keepLive.get(path) ?? 0) > Date.now();
       loadSceneFile(url)
         .then((next) => {
-          data = parseSceneFile(next);
+          data = parseLoaded(next);
+          if (keep) return;
           if (!manager?.isLoaded(name)) return;
           // 只有這個場景時照常載入；有疊加的場景時只換掉這一個
           if (manager.loadedScenes.length === 1) manager.load(name);
