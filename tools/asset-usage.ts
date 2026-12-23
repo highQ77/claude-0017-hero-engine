@@ -121,7 +121,7 @@ export function dynamicPatterns(code: string): { re: RegExp; at: number }[] {
 const NAME_CHAR = /[\w-]/;
 
 /** 找文字裡的每一個 word（前後不能接著別的名稱字元） */
-function* occurrences(text: string, word: string): Generator<number> {
+export function* occurrences(text: string, word: string): Generator<number> {
   for (let at = text.indexOf(word); at >= 0; at = text.indexOf(word, at + word.length)) {
     const before = text[at - 1];
     const after = text[at + word.length];
@@ -129,6 +129,32 @@ function* occurrences(text: string, word: string): Generator<number> {
     yield at;
   }
 }
+
+/**
+ * 文字裡 at 位置的檔名（base）寫的是哪個路徑：往前找到引號，或到不會出現在路徑裡的字。
+ * 可能的答案都列出來（相對 public、相對所在的檔案）
+ */
+export function pathsAt(text: string, at: number, base: string, here: string): Set<string | null> {
+  let start = at;
+  while (start > 0 && !/['"`\n<>=(){},]/.test(text[start - 1])) start--;
+  const wide = text.slice(start, at).trimStart();
+  const tight = /[\w./%-]*$/.exec(wide)![0];
+  const resolved = new Set<string | null>();
+  for (const prefix of [wide, tight]) {
+    let dir = prefix;
+    try {
+      dir = decodeURIComponent(prefix);
+    } catch {
+      /* 不是編碼過的 */
+    }
+    resolved.add(normalize(dir + base));
+    if (here && !dir.startsWith('/')) resolved.add(normalize(`${here}/${dir}${base}`));
+  }
+  return resolved;
+}
+
+/** 檔名在文字裡可能的寫法：網址裡的空白、中文可能是編碼過的 */
+export const spellings = (base: string) => new Set([base, encodeURIComponent(base), encodeURI(base)]);
 
 const QUOTE = /['"`]/;
 
@@ -196,26 +222,10 @@ export function analyzeUsage(paths: readonly string[], sources: readonly TextSou
     };
     const here = s.asset === null ? '' : folderOf(s.asset);
     const code = CODE.test(s.file);
-    // 網址裡的空白、中文可能是編碼過的
     for (const [base, candidates] of byBase)
-      for (const word of new Set([base, encodeURIComponent(base), encodeURI(base)]))
+      for (const word of spellings(base))
         for (const at of occurrences(text, word)) {
-          // 往前找整個路徑：到引號為止，或到不會出現在路徑裡的字
-          let start = at;
-          while (start > 0 && !/['"`\n<>=(){},]/.test(text[start - 1])) start--;
-          const wide = text.slice(start, at).trimStart();
-          const tight = /[\w./%-]*$/.exec(wide)![0];
-          const resolved = new Set<string | null>();
-          for (const prefix of [wide, tight]) {
-            let dir = prefix;
-            try {
-              dir = decodeURIComponent(prefix);
-            } catch {
-              /* 不是編碼過的 */
-            }
-            resolved.add(normalize(dir + base));
-            if (here && !dir.startsWith('/')) resolved.add(normalize(`${here}/${dir}${base}`));
-          }
+          const resolved = pathsAt(text, at, base, here);
           const ref = refAt(at);
           for (const p of candidates) {
             if (p === s.asset) continue;
@@ -337,9 +347,12 @@ export async function findDuplicates(publicDir: string, paths: readonly string[]
   return out;
 }
 
-/** 掃描整個專案 */
-export async function scanUsage(projectDir: string, publicDir: string): Promise<UsageReport> {
-  const paths = await walkFiles(publicDir);
+/** 會寫到別的檔案的檔案：程式、設定與 public 裡的文字檔 */
+export async function readSources(
+  projectDir: string,
+  publicDir: string,
+  paths: readonly string[],
+): Promise<TextSource[]> {
   const sources: TextSource[] = [];
   const add = async (path: string, asset: string | null) => {
     try {
@@ -353,5 +366,12 @@ export async function scanUsage(projectDir: string, publicDir: string): Promise<
     if (!BINARY.test(f) && !JUNK.test(baseName(f))) await add(join(projectDir, 'src', f), null);
   for (const f of ['index.html', 'build.json']) await add(join(projectDir, f), null);
   for (const p of paths) if (!BINARY.test(p) && !JUNK.test(baseName(p))) await add(join(publicDir, p), p);
+  return sources;
+}
+
+/** 掃描整個專案 */
+export async function scanUsage(projectDir: string, publicDir: string): Promise<UsageReport> {
+  const paths = await walkFiles(publicDir);
+  const sources = await readSources(projectDir, publicDir, paths);
   return { usage: analyzeUsage(paths, sources), duplicates: await findDuplicates(publicDir, paths) };
 }

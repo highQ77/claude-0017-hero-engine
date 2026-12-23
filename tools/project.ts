@@ -29,6 +29,7 @@ import { handleExport } from './project-export';
 import { buildSettingsPlugin } from './build-settings-plugin';
 import { packedFilesPlugin } from './packed-files-plugin';
 import { atlasBuildPlugin } from './atlas-build-plugin';
+import { basisDevPlugin } from './basis-dev-plugin';
 import { assetFilesPlugin } from './asset-files-plugin';
 import { atlasFilesPlugin } from './atlas-files-plugin';
 import { procgenFilesPlugin } from './procgen-files-plugin';
@@ -116,6 +117,7 @@ export function defineProject(projectDir: string): UserConfig {
       procgenFilesPlugin(),
       assetFilesPlugin(),
       packedFilesPlugin(),
+      basisDevPlugin(),
       skipBundledDracoPlugin(),
       rawOpenCvPlugin(),
       assetCachePlugin(),

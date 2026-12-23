@@ -6,6 +6,7 @@
  */
 import * as THREE from 'three';
 import { AssetPlugin, Model } from '../../assets';
+import ktx2 from '../../assets/ktx2';
 import { Engine } from '../../core';
 import { EcsPlugin, type Entity, type World } from '../../ecs';
 import { Collider, PhysicsPlugin, RigidBody } from '../../physics';
@@ -50,7 +51,7 @@ export class PhysicsStage {
   readonly engine = new Engine({ pauseOnHidden: false });
   readonly world: World;
   readonly render: RenderPlugin;
-  readonly assets = new AssetPlugin();
+  readonly assets = new AssetPlugin({ ktx2 });
   readonly physics: PhysicsPlugin;
   private readonly ragdollPlugin = new RagdollPlugin();
   private readonly camera: Entity;

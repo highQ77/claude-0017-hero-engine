@@ -29,6 +29,7 @@ import {
 } from '../../scene';
 import { Camera, Light, OrbitControl, RenderPlugin } from '../../render';
 import { AssetPlugin, Model } from '../../assets';
+import ktx2 from '../../assets/ktx2';
 import { AnimationPlugin } from '../../animation';
 import { PhysicsPlugin } from '../../physics';
 import { Joint, colliderCodec, jointCodec, rigidBodyCodec } from '../../physics';
@@ -198,7 +199,7 @@ export class SceneViewport {
   ) {
     const ecs = new EcsPlugin();
     this.scene = new ScenePlugin();
-    this.assets = new AssetPlugin();
+    this.assets = new AssetPlugin({ ktx2 });
     this.render = new RenderPlugin({ container, background: VIEWPORT_BG, shadows: true });
     // 模型（Model）與動畫（Animator）：編輯時也顯示、播放；物理只在試玩時安裝
     // 粒子編輯時就播放（即時預覽）；音效只在試玩時安裝（編輯時不出聲）

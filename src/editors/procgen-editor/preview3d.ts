@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { ShaderPlugin } from '../../shaders';
 import { listenMaterialLive } from '../shared/materialLiveClient';
 import { AssetPlugin } from '../../assets';
+import ktx2 from '../../assets/ktx2';
 import { Engine } from '../../core';
 import { EcsPlugin, type Entity, type World } from '../../ecs';
 import { type ProcgenFile, type ProcgenLevel, createProcgenLevel } from '../../procgen';
@@ -45,7 +46,7 @@ export class Preview3D {
       .use(ecs)
       .use(new ScenePlugin())
       .use(this.render)
-      .use(new AssetPlugin())
+      .use(new AssetPlugin({ ktx2 }))
       .use(new TerrainPlugin())
       .use(new ShaderPlugin());
     listenMaterialLive();

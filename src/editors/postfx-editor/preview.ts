@@ -12,6 +12,7 @@ import * as THREE from 'three';
 import { Engine } from '../../core';
 import { EcsPlugin, type Entity, type World } from '../../ecs';
 import { AssetPlugin } from '../../assets';
+import ktx2 from '../../assets/ktx2';
 import { AnimationPlugin } from '../../animation';
 import { ParticlePlugin } from '../../particles';
 import { PostProcessingPlugin } from '../../postfx';
@@ -78,7 +79,7 @@ export class PostFxPreview {
       .use(ecs)
       .use(new ScenePlugin())
       .use(this.render)
-      .use(new AssetPlugin())
+      .use(new AssetPlugin({ ktx2 }))
       .use(new AnimationPlugin())
       .use(new ShaderPlugin())
       .use(new ParticlePlugin())

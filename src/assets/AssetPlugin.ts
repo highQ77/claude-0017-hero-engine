@@ -6,6 +6,7 @@ import { ModelController } from './Model';
 import { AssetsKey } from './keys';
 import { registerSceneCodecs } from '../scene/SceneFile';
 import { assetCodecs } from './sceneCodecs';
+import { setCompressedTextureLoader } from '../render/compressedTexture';
 export { AssetsKey } from './keys';
 
 /** AssetPlugin 的設定 */
@@ -38,6 +39,7 @@ export class AssetPlugin implements Plugin {
   private offCodecs: () => void = () => {};
   /** KTX2 壓縮貼圖（要用繪製器偵測 GPU 支援的格式；沒有設定 ktx2 時 null） */
   private readonly ktx2: Ktx2Provider | null;
+  private offKtx2 = () => {};
 
   /**
    * @param options 網址前綴（baseUrl）、Draco 解碼器路徑、是否不註冊預設的載入器
@@ -61,6 +63,14 @@ export class AssetPlugin implements Plugin {
       await render.ready;
       return render.renderer;
     });
+    // 材質描述、場景檔的貼圖網址也可以是 .ktx2
+    const { ktx2 } = this;
+    if (ktx2)
+      this.offKtx2 = setCompressedTextureLoader(async (url) => {
+        const loader = await ktx2.get();
+        if (!loader) throw new Error('要有繪製器（RenderPlugin）');
+        return loader.loadAsync(url);
+      });
     this.world = ecs.world;
     ecs.world.setResource(AssetsKey, this.assets);
     this.offCodecs = registerSceneCodecs(ecs.world, assetCodecs);
@@ -79,6 +89,8 @@ export class AssetPlugin implements Plugin {
   uninstall(): void {
     this.offCodecs();
     this.offCodecs = () => {};
+    this.offKtx2();
+    this.offKtx2 = () => {};
     this.ecs?.removeSystem('model-loader');
     this.models?.dispose();
     this.models = null;

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 資源瀏覽器的 UI 檢查：用無畫面的 Chrome 打開，看縮圖、篩選、搜尋、排序、每種檔案的預覽、用在哪裡，
- * 鍵盤與多選；在 public/ 放兩個臨時檔案測試刪除、復原、永久刪除（結束時一定清掉，不動原本的檔案）。
+ * 鍵盤與多選；在 public/ 放臨時檔案測試刪除、復原、永久刪除與壓縮（結束時一定清掉，不動原本的檔案）。
  * 開發伺服器要先開著（node hero dev）。
  *
  *   node tools/check-asset-browser.mjs               檢查 http://localhost:5173/asset-browser.html
@@ -14,10 +14,21 @@
  * 結束代碼：0 全部通過；1 有錯誤或太慢。
  */
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { crc32, deflateSync } from 'node:zlib';
 
 const arg = (name, def) => {
   const a = process.argv.find((x) => x.startsWith(`--${name}=`));
@@ -69,6 +80,33 @@ const pending = new Map();
 const errors = [];
 const results = [];
 let failed = false;
+
+/** 測試用的圖片：上半紅、下半藍的漸層加細格子（看得出上下顛倒、色彩不對） */
+function testPng(size) {
+  const raw = Buffer.alloc((size * 3 + 1) * size);
+  for (let y = 0; y < size; y++)
+    for (let x = 0; x < size; x++) {
+      const at = y * (size * 3 + 1) + 1 + x * 3;
+      const grid = ((x >> 4) + (y >> 4)) & 1 ? 40 : 0;
+      raw[at] = y < size / 2 ? 200 + grid : grid;
+      raw[at + 1] = (x / size) * 200;
+      raw[at + 2] = y < size / 2 ? grid : 200 + grid;
+    }
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), body.length + 4);
+    return out;
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(size, 0);
+  head.writeUInt32BE(size, 4);
+  head.set([8, 2, 0, 0, 0], 8);
+  const magic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  return Buffer.concat([magic, chunk('IHDR', head), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
 
 /** 清掉臨時檔案 */
 let cleanup = () => {};
@@ -188,8 +226,17 @@ async function main() {
   const { project } = await (await fetch(api('files'))).json();
   const publicDir = join(fileURLToPath(new URL('../projects/', import.meta.url)), project, 'public');
   const temp = ['zz-check-tmp-1.txt', 'zz-check-tmp-2.txt'];
+  const [image, model] = ['zz-check-pic.png', 'zz-check-model.glb'];
+  const trashDir = join(publicDir, '../.asset-trash');
   cleanup = () => {
-    for (const t of temp) rmSync(join(publicDir, t), { force: true });
+    // 中途失敗留在回收區的：整批都是臨時檔案才清掉
+    for (const id of existsSync(trashDir) ? readdirSync(trashDir) : []) {
+      const batch = JSON.parse(readFileSync(join(trashDir, id, 'manifest.json'), 'utf8'));
+      if (batch.files.every((f) => f.path.startsWith('zz-check-'))) rmSync(join(trashDir, id), { recursive: true });
+    }
+    if (existsSync(trashDir) && !readdirSync(trashDir).length) rmdirSync(trashDir);
+    for (const t of [...temp, image, 'zz-check-pic.webp', 'zz-check-pic.ktx2', model])
+      rmSync(join(publicDir, t), { force: true });
   };
   for (const t of temp) writeFileSync(join(publicDir, t), 'check');
 
@@ -299,6 +346,81 @@ async function main() {
     await evaluate("[...document.querySelectorAll('.dlg button')].find(b=>b.textContent==='永久刪除').click()");
     await sleep(500);
     if ((await (await fetch(api('trash'))).json()).some((t) => t.id === batch)) throw new Error('還在回收區');
+    await click('#trashClose');
+  });
+  // ── 壓縮：臨時的圖片與模型（專案有 .glb 時複製一份） ──
+  const { files: list } = await (await fetch(api('files'))).json();
+  const source = list.find((f) => /\.glb$/i.test(f.path) && f.size < 2e7);
+  writeFileSync(join(publicDir, image), testPng(512));
+  if (source) copyFileSync(join(publicDir, source.path), join(publicDir, model));
+  const names = source ? [image, model] : [image];
+  const pickFormat = (id, value) =>
+    evaluate(
+      `(()=>{const s=document.querySelector('${id}');s.value='${value}';s.dispatchEvent(new Event('change'));return true})()`,
+    );
+  const finished = () =>
+    waitFor("/個檔案：|沒有要換/.test(document.querySelector('.cz-total').textContent)", '壓縮完成', 300);
+  const summary = () =>
+    evaluate(
+      "[...document.querySelectorAll('.cz-table tr')].slice(1).map(r=>[...r.cells].slice(1).map(c=>c.textContent).filter(Boolean).join('，')).join('\\n    ')",
+    );
+  const noErrors = async () => {
+    const text = await evaluate("[...document.querySelectorAll('.cz .pv-error')].map(e=>e.textContent).join('；')");
+    if (text) throw new Error(text);
+  };
+  await step('壓縮：WebP、KTX2 兩種品質，比較前後', async () => {
+    await evaluate(`${A}.load()`);
+    await waitFor(
+      `${A}.files.filter(f=>f.path.startsWith('zz-check-')).length===${names.length + temp.length - 2}`,
+      '清單',
+    );
+    await evaluate(`${A}.reveal('${image}')`);
+    if (source)
+      await evaluate(
+        `document.querySelector('[data-path="${model}"]').dispatchEvent(new MouseEvent('click',{bubbles:true,metaKey:true}))`,
+      );
+    await evaluate(
+      source
+        ? "document.querySelector('#compressBtn').click()"
+        : "[...document.querySelectorAll('.acts button')].find(b=>b.textContent==='壓縮…').click()",
+    );
+    for (const format of ['etc1s', 'uastc', 'webp']) {
+      await pickFormat('#czFormat', format);
+      await finished();
+      const planned = await evaluate("document.querySelector('.cz .note .pv-error')?.textContent??''");
+      if (planned) console.log(`    ${format}：${planned}`);
+      else await noErrors();
+      console.log(`    ${format}：\n    ${await summary()}`);
+      for (let i = 1; i <= names.length; i++) {
+        await evaluate(`document.querySelectorAll('.cz-table tr')[${i}].click()`);
+        await waitFor("document.querySelectorAll('.cz-side canvas,.cz-side img').length===2", '兩邊的預覽', 100);
+        await sleep(1200);
+        if (!planned) await noErrors();
+        await shot(`壓縮_${format}_${i === 1 ? '圖片' : '模型'}`);
+      }
+    }
+  });
+  await step('壓縮：換掉原檔，再從回收區復原', async () => {
+    // KTX2 會改遊戲的程式：只用 WebP 測試寫檔
+    if ((await evaluate("document.querySelector('#czFormat')?.value??''")) !== 'webp')
+      throw new Error('前一步沒有完成，略過');
+    const before = readFileSync(join(publicDir, image));
+    await click('#czApply');
+    await waitFor("!document.querySelector('.cz')", '視窗關閉', 100);
+    await waitFor(`${A}.files.some(f=>f.path==='zz-check-pic.webp')`, '換成 WebP');
+    if (existsSync(join(publicDir, image))) throw new Error('原本的圖片還在');
+    if (source && readFileSync(join(publicDir, model)).equals(readFileSync(join(publicDir, source.path))))
+      throw new Error('模型沒有換掉');
+    await sleep(800);
+    await shot('壓縮後');
+    await click('#trashBtn');
+    await waitFor("document.querySelector('.batch')?.textContent.includes('壓縮前的原檔')", '回收區');
+    await click('.batch button');
+    await waitFor(`${A}.files.some(f=>f.path==='${image}')`, '復原');
+    if (!readFileSync(join(publicDir, image)).equals(before)) throw new Error('復原的圖片不一樣');
+    if (existsSync(join(publicDir, 'zz-check-pic.webp'))) throw new Error('壓縮後的檔案沒有拿掉');
+    if (source && !readFileSync(join(publicDir, model)).equals(readFileSync(join(publicDir, source.path))))
+      throw new Error('復原的模型不一樣');
     await click('#trashClose');
   });
   await step(

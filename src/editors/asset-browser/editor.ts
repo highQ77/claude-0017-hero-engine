@@ -1,7 +1,7 @@
 /**
  * 資源瀏覽器：看專案 public/ 的所有檔案（縮圖、預覽、大小），被哪裡用到，找出沒用到與重複的檔案並清理。
  * 刪除是移到專案的回收區（.asset-trash/），可以復原。
- * 資料在 model.ts、縮圖與預覽在 preview.ts；伺服器端是 tools/asset-files-plugin.ts、asset-usage.ts。
+ * 壓縮在 compress.ts（視窗）、compress.worker.ts、glb.ts；資料在 model.ts、縮圖與預覽在 preview.ts；伺服器端是 tools/asset-files-plugin.ts、asset-trash.ts、asset-rename.ts、asset-usage.ts。
  * 網址參數：?path=models/tree.glb 打開後選這個檔案；?status=unused 直接看沒用到的。
  */
 import { dialogOpen, showConfirm } from '../shared/dialog';
@@ -28,6 +28,8 @@ import {
   sortFiles,
   sumSize,
 } from './model';
+import { compressOpen, openCompress } from './compress';
+import { canCompress } from './compressSettings';
 import { type Preview, isImage, makesThumb, preview, thumbnail, urlOf } from './preview';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -276,6 +278,7 @@ function renderSelection(): void {
   }
   const list = files.filter((f) => selected.has(f.path));
   $('bar').hidden = list.length < 2;
+  $('compressBtn').hidden = !list.some(canCompress);
   $('picked').textContent = `選了 ${list.length} 個，${formatSize(sumSize(list))}`;
   renderDetail();
 }
@@ -325,7 +328,7 @@ $('grid').ondblclick = (event) => {
   if (path) openInEditor(path);
 };
 $('grid').onkeydown = (event) => {
-  if (dialogOpen()) return;
+  if (dialogOpen() || compressOpen()) return;
   const at = shown.findIndex((f) => f.path === current);
   const columns = getComputedStyle($('grid')).gridTemplateColumns.split(' ').length;
   const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns }[event.key];
@@ -396,6 +399,7 @@ function renderDetail(): void {
   };
   if (editorUrl(f.path)) act('在編輯器打開 ↗', () => openInEditor(f.path), 'primary');
   act('複製路徑', () => void attempt(navigator.clipboard.writeText(f.path).then(() => toast(`已複製 ${f.path}`))));
+  if (canCompress(f)) act('壓縮…', () => compress([f.path]));
   act('刪除', () => void attempt(remove([f.path])), 'danger');
 
   const usage: HTMLElement[] = [h('h3', '', '用在哪裡')];
@@ -467,6 +471,29 @@ async function remove(paths: string[] = [...selected]): Promise<void> {
   await load();
   toast(`已移到回收區：${list.length} 個檔案`);
 }
+function compress(paths: string[] = [...selected]): void {
+  // 蓋住的預覽先停下來（和壓縮視窗的預覽共用繪製器）
+  open?.dispose();
+  open = null;
+  drawn = '';
+  openCompress(
+    files.filter((f) => paths.includes(f.path) && canCompress(f)),
+    renderDetail,
+    (entry) => {
+      const [first] = entry.compressed!;
+      void attempt(
+        load().then(() => {
+          reveal(first.to);
+          const after = sumSize(entry.compressed!);
+          toast(
+            `已壓縮 ${entry.files.length} 個檔案：${formatSize(sumSize(entry.files))} → ${formatSize(after)}，原檔在回收區`,
+          );
+        }),
+      );
+    },
+  );
+}
+$('compressBtn').onclick = () => compress();
 $('removeBtn').onclick = () => void attempt(remove());
 
 async function showTrash(): Promise<void> {
@@ -497,7 +524,12 @@ async function showTrash(): Promise<void> {
           }),
         );
       const date = new Date(t.date).toLocaleString('zh-TW', { hour12: false });
-      row.append(h('span', '', `${date}　${t.files.length} 個檔案，${formatSize(sumSize(t.files))}`), restore, purge);
+      const what = t.compressed ? '壓縮前的原檔' : '刪除';
+      row.append(
+        h('span', '', `${date}　${what}　${t.files.length} 個檔案，${formatSize(sumSize(t.files))}`),
+        restore,
+        purge,
+      );
       const names = t.files.slice(0, 6).map((f) => f.path);
       if (t.files.length > 6) names.push(`…還有 ${t.files.length - 6} 個`);
       el.append(row, h('div', 'files', names.join('、')));

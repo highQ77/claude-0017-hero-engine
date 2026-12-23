@@ -21,6 +21,7 @@ import { AudioKey, AudioPlugin } from '../../audio';
 import { checkAnimationStateMachine, type AnimationStateMachineDef } from '../../animation/StateMachine';
 import { type AnimDebugFrame, animDebugFrame } from '../../animation/animDebug';
 import { AssetPlugin, Model } from '../../assets';
+import ktx2 from '../../assets/ktx2';
 import { Engine } from '../../core';
 import { EcsPlugin, type Entity, type World } from '../../ecs';
 import { OrbitControl, RenderPlugin, SceneObject, spawn } from '../../render';
@@ -97,7 +98,7 @@ export class AnimPreview {
       .use(ecs)
       .use(new ScenePlugin())
       .use(new RenderPlugin({ container, background: VIEWPORT_BG, shadows: true }))
-      .use(new AssetPlugin())
+      .use(new AssetPlugin({ ktx2 }))
       .use(this.animation)
       .use(new AudioPlugin()); // 動畫事件的音效
     this.world = ecs.world;

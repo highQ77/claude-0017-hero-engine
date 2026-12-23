@@ -9,6 +9,7 @@
  */
 import * as THREE from 'three';
 import { AssetPlugin, Model } from '../../assets';
+import ktx2 from '../../assets/ktx2';
 import { Engine } from '../../core';
 import { EcsPlugin, type Entity, type World } from '../../ecs';
 import { Camera, OrbitControl, RenderPlugin, SceneObject } from '../../render';
@@ -130,7 +131,7 @@ export class MaterialPreview {
     meshes: Map<THREE.Mesh, THREE.Material | THREE.Material[]>;
   } | null = null;
   /** 資源外掛（模型；從模型匯出材質也用它讀） */
-  readonly assets = new AssetPlugin();
+  readonly assets = new AssetPlugin({ ktx2 });
   /** 模型載入後通知（材質名稱清單） */
   onModelReady: ((materialNames: string[], error: string | null) => void) | null = null;
   /** 下載中的貼圖 */

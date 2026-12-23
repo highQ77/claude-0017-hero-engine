@@ -108,6 +108,24 @@ export interface TrashEntry {
   id: string;
   date: string;
   files: { path: string; size: number }[];
+  /** 壓縮前的原檔：每個檔案換成了什麼 */
+  compressed?: { path: string; to: string; size: number; hash: string }[];
+}
+
+/** 要寫回的壓縮結果 */
+export interface CompressItem {
+  path: string;
+  /** 壓縮後的檔名（同一個資料夾、同名，副檔名可能不同） */
+  to: string;
+  /** 上傳壓縮結果時拿到的代號 */
+  token: string;
+  /** 壓縮時原檔的修改時間 */
+  mtime: number;
+}
+export interface CompressPlan {
+  items: { path: string; to: string; edits: AssetRef[] /** 不能換格式的原因 */; blocked: string | null }[];
+  /** 會幫遊戲開啟 KTX2 的程式檔；不用時 null */
+  setup: string | null;
 }
 
 export const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);

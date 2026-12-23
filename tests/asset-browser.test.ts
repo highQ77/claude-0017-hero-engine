@@ -53,13 +53,13 @@ beforeAll(async () => {
   ({ existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } =
     await load<FsApi>('node:fs'));
   tmp = (await load<{ tmpdir(): string }>('node:os')).tmpdir();
-  ({ listAssets, listTrash, trashAssets, restoreAssets, purgeAssets } = await load<{
-    listAssets: typeof listAssets;
+  ({ listTrash, trashAssets, restoreAssets, purgeAssets } = await load<{
     listTrash: typeof listTrash;
     trashAssets: typeof trashAssets;
     restoreAssets: typeof restoreAssets;
     purgeAssets: typeof purgeAssets;
-  }>('../tools/asset-files-plugin'));
+  }>('../tools/asset-trash'));
+  ({ listAssets } = await load<{ listAssets: typeof listAssets }>('../tools/asset-files-plugin'));
   ({ analyzeUsage, dynamicPatterns, scanUsage } = await load<{
     analyzeUsage: typeof analyzeUsage;
     dynamicPatterns: typeof dynamicPatterns;

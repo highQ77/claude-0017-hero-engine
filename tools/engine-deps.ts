@@ -19,6 +19,9 @@ export const ENGINE_DEPS = [
   // d3.js（套件 @engine/packages/d3-chart 與範例專案用的資訊視覺化）
   'd3',
   'd3-zoom',
+  // 資源瀏覽器的壓縮（src/editors/asset-browser/compress.worker.ts）
+  'ktx2-encoder',
+  'meshoptimizer',
   // opencv.js（套件 @engine/packages/opencv、camkit）：瀏覽器裡用 <script>／fetch 載入原本的檔案（src/packages/opencv/load.ts），
   // 這裡只有測試的路徑（src/packages/opencv/cv.ts）會 import
   '@techstark/opencv-js',

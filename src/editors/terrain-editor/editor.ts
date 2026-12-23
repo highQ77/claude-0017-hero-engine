@@ -116,7 +116,8 @@ import {
 } from '../../terrain/tiles';
 import { TerrainView3D, type TerrainPoint } from './view';
 import { type Buf, expand, fullBuf, shrink } from './undoPatch';
-import { type LibraryItem, ObjectLibrary, loadGltf } from './library';
+import { type LibraryItem, ObjectLibrary } from './library';
+import { loadGltf } from '../shared/gltf';
 import { type SceneModelRef, scenesUsing } from './sceneRefs';
 import { setXmlSceneAttribute, setXmlSceneSetting } from '../shared/sceneXml';
 import { loadPostFxPreset, presetEnvironment } from '../../postfx/postfxFile';

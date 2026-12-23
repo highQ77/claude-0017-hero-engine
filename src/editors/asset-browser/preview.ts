@@ -4,8 +4,8 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { WebGPURenderer } from 'three/webgpu';
-import { loadGltf } from '../s3d-editor/assetPreview';
 import { h } from '../shared/dom';
+import { loadGltf, loadKtx2 } from '../shared/gltf';
 import { VIEWPORT_BG } from '../shared/viewport';
 import type { AssetFile } from './model';
 
@@ -36,27 +36,52 @@ function release(root: THREE.Object3D): void {
   });
 }
 
+/**
+ * 縮圖與預覽共用的繪製器：大小固定、一直留著，畫好抄到各自的 canvas。
+ * 不要多建一個，也不要改大小：three.js 的透射材質（玻璃）用一張全部繪製器共用的畫面貼圖，
+ * 大小不同的輪流畫會把別人還在用的銷毀
+ */
+interface Rig {
+  renderer: WebGPURenderer;
+  /** 室內的環境光 */
+  environment: Promise<THREE.Texture>;
+}
+const RIG_WIDTH = 1024;
+const RIG_HEIGHT = 768;
+let sharedRig: Rig | null = null;
+function getRig(): Rig {
+  if (sharedRig) return sharedRig;
+  const renderer = new WebGPURenderer({ antialias: true });
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.setPixelRatio(1);
+  renderer.setSize(RIG_WIDTH, RIG_HEIGHT, false);
+  const environment = renderer.init().then(() => {
+    const room = new RoomEnvironment();
+    const pmrem = new THREE.PMREMGenerator(renderer as never);
+    const { texture } = pmrem.fromScene(room as unknown as THREE.Scene, 0.04);
+    release(room as unknown as THREE.Object3D);
+    pmrem.dispose();
+    return texture;
+  });
+  sharedRig = { renderer, environment };
+  return sharedRig;
+}
+
 /** 看模型用的場景：室內的環境光加一盞主光，攝影機剛好看到整個模型 */
 class ModelStage {
   readonly scene = new THREE.Scene();
-  readonly camera = new THREE.PerspectiveCamera(35, 1, 0.01, 1000);
-  readonly renderer: WebGPURenderer;
+  readonly camera = new THREE.PerspectiveCamera(35, RIG_WIDTH / RIG_HEIGHT, 0.01, 1000);
   readonly ready: Promise<void>;
   readonly target = new THREE.Vector3();
+  private readonly rig = getRig();
 
   constructor() {
-    this.renderer = new WebGPURenderer({ antialias: true });
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.scene.background = new THREE.Color(VIEWPORT_BG);
     const sun = new THREE.DirectionalLight(0xffffff, 2);
     sun.position.set(2, 4, 3);
     this.scene.add(sun);
-    this.ready = this.renderer.init().then(() => {
-      const room = new RoomEnvironment();
-      const pmrem = new THREE.PMREMGenerator(this.renderer as never);
-      this.scene.environment = pmrem.fromScene(room as unknown as THREE.Scene, 0.04).texture;
-      release(room as unknown as THREE.Object3D);
-      pmrem.dispose();
+    this.ready = this.rig.environment.then((texture) => {
+      this.scene.environment = texture;
     });
   }
 
@@ -72,8 +97,13 @@ class ModelStage {
     this.camera.lookAt(sphere.center);
   }
 
-  dispose(): void {
-    this.renderer.dispose();
+  /** 畫到 canvas：高度剛好，左右多的裁掉 */
+  draw(canvas: HTMLCanvasElement): void {
+    const { renderer } = this.rig;
+    renderer.render(this.scene, this.camera);
+    const { width, height } = canvas;
+    const w = Math.min(RIG_WIDTH, (RIG_HEIGHT * width) / height);
+    canvas.getContext('2d')!.drawImage(renderer.domElement, (RIG_WIDTH - w) / 2, 0, w, RIG_HEIGHT, 0, 0, width, height);
   }
 }
 
@@ -103,6 +133,41 @@ async function drawHdr(url: string, canvas: HTMLCanvasElement, max: number) {
   paint(1);
   texture.dispose();
   return { width, height, paint };
+}
+
+// KTX2 只有 GPU 讀得懂：畫到畫面上再抄到 canvas
+let flat: { renderer: WebGPURenderer; ready: Promise<unknown> } | null = null;
+const FLAT_SIZE = 1024;
+let flatQueue: Promise<unknown> = Promise.resolve();
+
+/** KTX2 → canvas（長邊最多 max，不超過 FLAT_SIZE） */
+function drawKtx2(url: string, canvas: HTMLCanvasElement, max: number): Promise<{ width: number; height: number }> {
+  const run = flatQueue.then(async () => {
+    const texture = await loadKtx2(url);
+    if (!flat) {
+      const renderer = new WebGPURenderer({ alpha: true });
+      renderer.setSize(FLAT_SIZE, FLAT_SIZE, false);
+      flat = { renderer, ready: renderer.init() };
+    }
+    await flat.ready;
+    const { renderer } = flat;
+    const { width, height } = texture.image as { width: number; height: number };
+    const scale = Math.min(1, max / Math.max(width, height));
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const scene = new THREE.Scene();
+    const material = new THREE.MeshBasicMaterial({ map: texture, transparent: true });
+    const plane = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+    scene.add(plane);
+    renderer.setViewport(0, 0, canvas.width, canvas.height);
+    renderer.setClearColor(0x000000, 0);
+    renderer.render(scene, new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1));
+    canvas.getContext('2d')!.drawImage(renderer.domElement, 0, 0);
+    release(plane);
+    return { width, height };
+  });
+  flatQueue = run.catch(() => {});
+  return run;
 }
 
 async function decodeAudio(url: string): Promise<AudioBuffer> {
@@ -135,7 +200,7 @@ let last: Promise<unknown> = Promise.resolve();
 /** 需要花時間產生縮圖的種類 */
 export const makesThumb = (f: AssetFile): boolean =>
   (MODEL.test(f.path) && f.size <= THUMB_MAX) ||
-  (/\.hdr$/i.test(f.path) && f.size <= THUMB_MAX) ||
+  (/\.(hdr|ktx2)$/i.test(f.path) && f.size <= THUMB_MAX) ||
   (AUDIO.test(f.path) && f.size <= AUDIO_THUMB_MAX);
 
 async function makeThumb(f: AssetFile, color: string): Promise<string> {
@@ -148,14 +213,13 @@ async function makeThumb(f: AssetFile, color: string): Promise<string> {
     stage ??= new ModelStage();
     await stage.ready;
     const { scene: root } = await loadGltf(urlOf(f));
-    stage.renderer.setSize(THUMB, THUMB, false);
     stage.scene.add(root);
     stage.frame(root);
-    stage.renderer.render(stage.scene, stage.camera);
-    canvas.getContext('2d')!.drawImage(stage.renderer.domElement, 0, 0, THUMB, THUMB);
+    stage.draw(canvas);
     stage.scene.remove(root);
     release(root);
-  } else await drawHdr(urlOf(f), canvas, THUMB);
+  } else if (/\.ktx2$/i.test(f.path)) await drawKtx2(urlOf(f), canvas, THUMB);
+  else await drawHdr(urlOf(f), canvas, THUMB);
   return canvas.toDataURL('image/webp', 0.85);
 }
 
@@ -183,13 +247,13 @@ export interface Preview {
   dispose(): void;
 }
 
-export function preview(f: AssetFile, color: string): Preview {
+/** url：內容不在 public/ 裡時（還沒寫回的壓縮結果）給 blob 網址 */
+export function preview(f: AssetFile, color: string, url = urlOf(f)): Preview {
   const el = h('div', 'pv');
   let stopped = false;
   let cleanup = () => {};
   const alive = () => !stopped;
   const load = async (): Promise<[string, string][]> => {
-    const url = urlOf(f);
     if (IMAGE.test(f.path)) {
       const img = h('img', 'checker');
       img.src = url;
@@ -231,6 +295,12 @@ export function preview(f: AssetFile, color: string): Preview {
       el.append(canvas, row);
       return [['尺寸', `${width}×${height}`]];
     }
+    if (/\.ktx2$/i.test(f.path)) {
+      const canvas = h('canvas', 'checker');
+      el.append(canvas);
+      const { width, height } = await drawKtx2(url, canvas, 1024);
+      return [['尺寸', `${width}×${height}`]];
+    }
     if (MODEL.test(f.path)) return showModel(await loadGltf(url));
     if (TEXT.test(f.path)) {
       const text = await (await fetch(url)).text();
@@ -249,13 +319,11 @@ export function preview(f: AssetFile, color: string): Preview {
       return [];
     }
     const view = new ModelStage();
-    cleanup = () => {
-      release(root);
-      view.dispose();
-    };
+    cleanup = () => release(root);
     await view.ready;
     if (!alive()) return [];
-    const canvas = view.renderer.domElement;
+    const canvas = h('canvas');
+    canvas.style.touchAction = 'none';
     el.append(canvas);
     view.scene.add(root);
     view.frame(root);
@@ -283,30 +351,31 @@ export function preview(f: AssetFile, color: string): Preview {
       el.append(pick);
     }
     const resize = () => {
+      const ratio = Math.min(devicePixelRatio, 2);
       const w = Math.max(1, el.clientWidth);
-      const height = Math.round(w * 0.75);
-      view.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-      view.renderer.setSize(w, height);
-      view.camera.aspect = w / height;
-      view.camera.updateProjectionMatrix();
+      canvas.width = Math.round(w * ratio);
+      canvas.height = Math.round(((w * RIG_HEIGHT) / RIG_WIDTH) * ratio);
+      canvas.style.width = '100%';
     };
     const observer = new ResizeObserver(resize);
     observer.observe(el);
     resize();
     let before = performance.now();
-    view.renderer.setAnimationLoop(() => {
+    let frame = 0;
+    const loop = () => {
+      frame = requestAnimationFrame(loop);
       const now = performance.now();
       mixer.update((now - before) / 1000);
       before = now;
       controls.update();
-      view.renderer.render(view.scene, view.camera);
-    });
+      view.draw(canvas);
+    };
+    loop();
     cleanup = () => {
+      cancelAnimationFrame(frame);
       observer.disconnect();
-      void view.renderer.setAnimationLoop(null);
       controls.dispose();
       release(root);
-      view.dispose();
     };
     let triangles = 0;
     let meshes = 0;

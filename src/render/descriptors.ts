@@ -16,6 +16,7 @@
  * 注意：描述在建立後不要直接修改裡面的值；要換外觀請指定一個新的描述（或改用 three.js 物件）。
  */
 import * as THREE from 'three';
+import { isKtx2, loadCompressedTexture } from './compressedTexture';
 import { createLogger } from '../core/Logger';
 import {
   type MaterialFile,
@@ -430,7 +431,7 @@ export type TextureSource = (url: string, options: TextureOptions) => THREE.Text
 
 /** 載入貼圖並套用設定 */
 export function loadTexture(url: string, options: TextureOptions): THREE.Texture {
-  const tex = new THREE.TextureLoader().load(url);
+  const tex = isKtx2(url) ? loadCompressedTexture(url) : new THREE.TextureLoader().load(url);
   configureTexture(tex, options);
   return tex;
 }

@@ -17,21 +17,8 @@ import {
   generateFoliageShape,
 } from '../../terrain/foliageShapes';
 import { VIEWPORT_BG } from '../shared/viewport';
+import { loadGltf } from '../shared/gltf';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
-
-let gltfLoader: Promise<import('three/examples/jsm/loaders/GLTFLoader.js').GLTFLoader> | null = null;
-/** glTF 載入器（和引擎一樣支援 meshopt 壓縮；用到時才載入） */
-/** 讀 glTF（.glb、.gltf；支援 meshopt 壓縮） */
-export async function loadGltf(url: string): Promise<GLTF> {
-  gltfLoader ??= (async () => {
-    const [{ GLTFLoader }, { MeshoptDecoder }] = await Promise.all([
-      import('three/examples/jsm/loaders/GLTFLoader.js'),
-      import('three/examples/jsm/libs/meshopt_decoder.module.js'),
-    ]);
-    return new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-  })();
-  return (await gltfLoader).loadAsync(url);
-}
 
 /** 物件庫選好的物件 */
 export interface LibraryItem {

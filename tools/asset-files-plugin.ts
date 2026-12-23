@@ -9,20 +9,21 @@
  *   GET  /__assets/trash      [{ id, date, files: [{ path, size }] }]（新的在前面）
  *   POST /__assets/restore    { id } 放回原位（原位已經有檔案時不覆蓋，整批不動）
  *   POST /__assets/purge      { id } 從回收區永久刪除
+ *   POST /__assets/plan       { items: [{ path, to }], ktx2 } 壓縮後要改哪些引用、哪些不能換格式
+ *   POST /__assets/stage      （內容是壓縮後的檔案）→ { token }；先放在記憶體
+ *   POST /__assets/compress   { items: [{ path, to, token, mtime }], ktx2 } 換掉原檔並改引用，原檔移到回收區 → { id }
  *
  * 回收區是專案裡的 .asset-trash/<id>/（不進版本控制、不會打包）。
  */
+import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import type { Plugin } from 'vite';
-import { type AssetFile, type TrashEntry, kindOf } from '../src/editors/asset-browser/model';
+import { type AssetFile, kindOf } from '../src/editors/asset-browser/model';
+import { applyCompress, listTrash, planCompress, purgeAssets, restoreAssets, trashAssets } from './asset-trash';
 import { scanUsage, walkFiles } from './asset-usage';
-import { exists, httpError, readBody, sendError, sendJson } from './dev-http';
+import { httpError, readBody, sendError, sendJson } from './dev-http';
 import { imageSize } from './png';
-
-const TRASH = '.asset-trash';
-const MANIFEST = 'manifest.json';
-const VALID_ID = /^\d{8}-\d{6}-\d{3}$/;
 
 /** 檔案清單（圖片讀檔頭取得尺寸） */
 export async function listAssets(publicDir: string): Promise<AssetFile[]> {
@@ -51,102 +52,25 @@ export async function listAssets(publicDir: string): Promise<AssetFile[]> {
   return out;
 }
 
-/** public 裡的檔案的完整路徑；跑到外面、不存在的拒絕 */
-async function inside(publicDir: string, path: unknown): Promise<string> {
-  if (typeof path !== 'string' || !path) throw httpError(400, '沒有指定檔案');
-  const file = resolve(publicDir, path);
-  if (!file.startsWith(publicDir + sep)) throw httpError(400, `「${path}」不在 public/ 裡`);
-  const st = await fs.lstat(file).catch(() => null);
-  if (!st?.isFile()) throw httpError(404, `找不到 ${path}`);
-  // 資料夾是連到別處的捷徑：不動
-  const real = await fs.realpath(file);
-  if (!real.startsWith((await fs.realpath(publicDir)) + sep)) throw httpError(400, `「${path}」其實在 public/ 外面`);
-  return file;
-}
+const MAX_STAGE = 512 * 1024 * 1024;
 
-const stamp = (d: Date) => {
-  const p = (n: number, w = 2) => String(n).padStart(w, '0');
-  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}-${p(d.getMilliseconds(), 3)}`;
-};
-
-/** 移到回收區 */
-export async function trashAssets(projectDir: string, publicDir: string, paths: unknown): Promise<TrashEntry> {
-  if (!Array.isArray(paths) || !paths.length) throw httpError(400, '沒有指定檔案');
-  // 全部檢查過才開始移
-  const unique = [...new Set(paths as string[])];
-  const files = await Promise.all(unique.map((p) => inside(publicDir, p)));
-  const now = new Date();
-  const entry: TrashEntry = { id: stamp(now), date: now.toISOString(), files: [] };
-  const dir = join(projectDir, TRASH, entry.id);
-  if (await exists(fs, dir)) throw httpError(409, '剛剛才刪除過，請再試一次');
-  for (const [i, path] of unique.entries()) entry.files.push({ path, size: (await fs.stat(files[i])).size });
-  await fs.mkdir(dir, { recursive: true });
-  // 先寫清單：移到一半失敗也找得回來
-  await fs.writeFile(join(dir, MANIFEST), JSON.stringify(entry, null, 2));
-  for (const [i, path] of unique.entries()) {
-    const to = join(dir, 'files', path);
-    await fs.mkdir(dirname(to), { recursive: true });
-    await fs.rename(files[i], to);
+/** 讀整個請求（二進位） */
+async function readBytes(req: AsyncIterable<Buffer>): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req) {
+    size += c.length;
+    if (size > MAX_STAGE) throw httpError(413, '檔案太大');
+    chunks.push(c);
   }
-  return entry;
-}
-
-/** 拿掉一批；回收區空了就連資料夾一起拿掉 */
-async function dropEntry(projectDir: string, dir: string): Promise<void> {
-  await fs.rm(dir, { recursive: true, force: true });
-  await fs.rmdir(join(projectDir, TRASH)).catch(() => {}); // 還有別批時刪不掉，正好
-}
-
-const entryDir = (projectDir: string, id: unknown) => {
-  if (typeof id !== 'string' || !VALID_ID.test(id)) throw httpError(400, '回收區的代號不對');
-  return join(projectDir, TRASH, id);
-};
-
-/** 回收區的內容（新的在前面） */
-export async function listTrash(projectDir: string): Promise<TrashEntry[]> {
-  const ids = await fs.readdir(join(projectDir, TRASH)).catch(() => [] as string[]);
-  const out: TrashEntry[] = [];
-  for (const id of ids
-    .filter((x) => VALID_ID.test(x))
-    .sort()
-    .reverse()) {
-    try {
-      out.push(JSON.parse(await fs.readFile(join(projectDir, TRASH, id, MANIFEST), 'utf8')) as TrashEntry);
-    } catch {
-      /* 清單壞了：不列出，檔案還在資料夾裡 */
-    }
-  }
-  return out;
-}
-
-/** 放回原位；有任何一個位置已經有檔案時整批不動 */
-export async function restoreAssets(projectDir: string, publicDir: string, id: unknown): Promise<void> {
-  const dir = entryDir(projectDir, id);
-  const entry = JSON.parse(await fs.readFile(join(dir, MANIFEST), 'utf8')) as TrashEntry;
-  const moves: [string, string][] = [];
-  for (const { path } of entry.files) {
-    const from = join(dir, 'files', path);
-    const to = resolve(publicDir, path);
-    if (!to.startsWith(publicDir + sep)) throw httpError(400, `「${path}」不在 public/ 裡`);
-    if (!(await exists(fs, from))) continue;
-    if (await exists(fs, to)) throw httpError(409, `${path} 已經有新的檔案，沒有復原（先把它改名或移走）`);
-    moves.push([from, to]);
-  }
-  for (const [from, to] of moves) {
-    await fs.mkdir(dirname(to), { recursive: true });
-    await fs.rename(from, to);
-  }
-  await dropEntry(projectDir, dir);
-}
-
-/** 從回收區永久刪除 */
-export async function purgeAssets(projectDir: string, id: unknown): Promise<void> {
-  await dropEntry(projectDir, entryDir(projectDir, id));
+  return Buffer.concat(chunks);
 }
 
 export function assetFilesPlugin(): Plugin {
   let projectDir = '';
   let publicDir = '';
+  /** 上傳了還沒寫回的壓縮結果 */
+  const staged = new Map<string, Buffer>();
   return {
     name: 'hero-asset-files',
     apply: 'serve',
@@ -166,9 +90,37 @@ export function assetFilesPlugin(): Plugin {
           if (req.method === 'GET' && path === '/usage')
             return sendJson(res, 200, await scanUsage(projectDir, publicDir));
           if (req.method === 'GET' && path === '/trash') return sendJson(res, 200, await listTrash(projectDir));
+          if (req.method === 'POST' && path === '/stage') {
+            const bytes = await readBytes(req);
+            // 沒有寫回的（關掉頁面）：太多時丟掉最舊的
+            let total = bytes.length;
+            for (const b of staged.values()) total += b.length;
+            for (const [token, b] of staged) {
+              if (total <= MAX_STAGE) break;
+              staged.delete(token);
+              total -= b.length;
+            }
+            const token = randomUUID();
+            staged.set(token, bytes);
+            return sendJson(res, 200, { token });
+          }
           if (req.method === 'POST') {
-            const body = JSON.parse((await readBody(req)) || '{}') as { paths?: unknown; id?: unknown };
+            const body = JSON.parse((await readBody(req)) || '{}') as {
+              paths?: unknown;
+              id?: unknown;
+              items?: unknown;
+              ktx2?: unknown;
+            };
             if (path === '/remove') return sendJson(res, 200, await trashAssets(projectDir, publicDir, body.paths));
+            if (path === '/plan')
+              return sendJson(res, 200, await planCompress(projectDir, publicDir, body.items, body.ktx2 === true));
+            if (path === '/compress') {
+              const entry = await applyCompress(projectDir, publicDir, body.items, body.ktx2 === true, (t) =>
+                staged.get(t),
+              );
+              staged.clear();
+              return sendJson(res, 200, entry);
+            }
             if (path === '/restore') {
               await restoreAssets(projectDir, publicDir, body.id);
               return sendJson(res, 200, {});

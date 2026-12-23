@@ -12,7 +12,7 @@
 import * as THREE from 'three';
 import { WebGPURenderer } from 'three/webgpu';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { loadGltf } from '../shared/gltf';
 import { highlightXml } from '../ui-editor/highlight';
 import { showConfirm } from '../shared/dialog';
 import { h } from '../shared/dom';
@@ -70,19 +70,6 @@ const formatSize = (bytes: number) =>
     : bytes < 1024 * 1024
       ? `${(bytes / 1024).toFixed(1)} KB`
       : `${(bytes / 1024 / 1024).toFixed(2)} MB`;
-
-let gltfLoader: Promise<import('three/examples/jsm/loaders/GLTFLoader.js').GLTFLoader> | null = null;
-/** 和引擎一樣的 glTF 載入器（支援 meshopt 壓縮；資源瀏覽器也用） */
-export const loadGltf = async (url: string): Promise<GLTF> => {
-  gltfLoader ??= (async () => {
-    const [{ GLTFLoader }, { MeshoptDecoder }] = await Promise.all([
-      import('three/examples/jsm/loaders/GLTFLoader.js'),
-      import('three/examples/jsm/libs/meshopt_decoder.module.js'),
-    ]);
-    return new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-  })();
-  return (await gltfLoader).loadAsync(url);
-};
 
 export class AssetPreview {
   private readonly win: HTMLElement;

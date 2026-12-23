@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import * as THREE from 'three';
 import { Engine } from '../src/core';
 import { EcsPlugin } from '../src/ecs';
@@ -301,5 +301,34 @@ describe('KTX2 的轉碼器只在 @engine/assets/ktx2', () => {
       const runtime = code.replace(/import\('three\/examples\/jsm\/loaders\/KTX2Loader\.js'\)\.KTX2Loader/g, '');
       expect(runtime.includes('KTX2Loader.js'), file).toBe(false);
     }
+  });
+});
+
+describe('材質的貼圖網址是 .ktx2', () => {
+  const options = { colorSpace: 'srgb', repeat: [2, 3], wrap: null } as const;
+
+  test('馬上傳回空的貼圖，載入後填入內容；色彩空間與重複次數照材質的設定', async () => {
+    const { setCompressedTextureLoader } = await import('../src/render/compressedTexture');
+    const { loadTexture } = await import('../src/render/descriptors');
+    const mip = { data: new Uint8Array(16), width: 4, height: 4 };
+    const loaded = new THREE.CompressedTexture([mip], 4, 4, THREE.RGBA_BPTC_Format);
+    const off = setCompressedTextureLoader(async () => loaded);
+    const tex = loadTexture('textures/wood.ktx2', options) as THREE.CompressedTexture;
+    expect([tex.isCompressedTexture, tex.version]).toEqual([true, 0]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(tex.version).toBeGreaterThan(0);
+    expect([tex.mipmaps, tex.format, tex.colorSpace]).toEqual([[mip], THREE.RGBA_BPTC_Format, THREE.SRGBColorSpace]);
+    expect(tex.repeat.toArray()).toEqual([2, 3]);
+    expect(tex.minFilter).toBe(THREE.LinearFilter); // 只有一層：不能用需要 mipmap 的取樣
+    off();
+  });
+
+  test('沒有設定 ktx2：說明怎麼開啟，不會丟出錯誤', async () => {
+    const { loadTexture } = await import('../src/render/descriptors');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    loadTexture('textures/wood.ktx2', options);
+    expect(log.mock.calls[0][0]).toContain('new AssetPlugin({ ktx2 })');
+    log.mockRestore();
   });
 });

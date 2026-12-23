@@ -103,7 +103,7 @@ setTimeout(() => console.log('共用的資源：', render.resources.stats), 300)
 
 <h2>壓縮貼圖（KTX2）</h2>
 <p>PNG、JPG 在 GPU 上是解壓縮後的原始像素（2048×2048 的貼圖約 16 MB 顯示記憶體）；KTX2（Basis Universal）在 GPU 上維持壓縮，顯示記憶體約少 4～8 倍、上傳也比較快，手機上差最多。要用時另外 import、交給資源外掛：<code>import ktx2 from '@engine/assets/ktx2'</code>，<code>new AssetPlugin({ ktx2 })</code>；之後 <code>assets.load('textures/wood.ktx2')</code> 載入貼圖，glTF 模型裡的 KTX2 貼圖（<code>KHR_texture_basisu</code>）也會自動解開。轉碼器（three.js 附的 <code>basis_transcoder</code>，約 600 KB）只有 import 了 <code>@engine/assets/ktx2</code> 的遊戲才會跟著發布（沒用到的遊戲打包結果裡沒有它），第一次用到時才下載；載入時依 GPU 支援的格式（ASTC、BC、ETC2…）轉成最適合的一種，要有 <code>RenderPlugin</code>。</p>
-<p>製作 KTX2：模型用 <code>npx @gltf-transform/cli etc1s 模型.glb 輸出.glb</code>（一般貼圖）或 <code>uastc</code>（法線貼圖、要求畫質時）；單張貼圖用 KTX-Software 的 <code>toktx --t2 --encode etc1s 輸出.ktx2 圖片.png</code>。材質描述（<code>{ standard: { map: '…' } }</code>）、<code>create.texture</code> 的網址還是只認一般的圖片檔，要用 KTX2 時先用 <code>assets.load</code> 載入，再把貼圖物件交給材質。</p>
+<p>製作 KTX2：用<b>資源瀏覽器</b>（<code>/asset-browser.html</code>）選圖片或 <code>.glb</code> 按「壓縮…」，會一起改好引用並幫遊戲開啟 KTX2。材質描述（<code>{ standard: { map: 'textures/wood.ktx2' } }</code>）與場景檔、預製物件的貼圖網址可以直接寫 <code>.ktx2</code>；材質檔、著色器、粒子、地形與 2D 介面只認一般的圖片檔。自己用別的工具做時，單張圖片要上下翻轉（壓縮過的貼圖不能在載入時翻）。</p>
 
 <h2>攝影機繞轉控制</h2>
 <p>在攝影機上加 <code>OrbitControl</code>，就能用滑鼠或手指繞著目標點轉動、縮放、平移（像模型檢視器）：</p>

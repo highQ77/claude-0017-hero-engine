@@ -6,6 +6,7 @@
  */
 import * as THREE from 'three';
 import { AssetPlugin } from '../../assets';
+import ktx2 from '../../assets/ktx2';
 import { Engine } from '../../core';
 import { EcsPlugin, type Entity, type World } from '../../ecs';
 import { Camera, Light, OrbitControl, RenderPlugin, SceneObject, spawn } from '../../render';
@@ -233,7 +234,7 @@ export class TerrainView3D {
   constructor(private readonly container: HTMLElement) {
     const ecs = new EcsPlugin();
     this.render = new RenderPlugin({ container, background: VIEWPORT_BG, shadows: true });
-    this.engine.use(ecs).use(new ScenePlugin()).use(this.render).use(new AssetPlugin()).use(this.terrainPlugin);
+    this.engine.use(ecs).use(new ScenePlugin()).use(this.render).use(new AssetPlugin({ ktx2 })).use(this.terrainPlugin);
     this.world = ecs.world;
     // 洞的工具：材質一開始就能挖洞（第一次挖洞不卡）
     this.terrainPlugin.controller.holesReady = true;

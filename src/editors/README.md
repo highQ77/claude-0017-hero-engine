@@ -74,3 +74,5 @@ UI 編輯器和 3D 場景編輯器開在同一個瀏覽器時會即時同步：U
 效能分析器和執行期檢查器共用連線（`runtime-inspector/link.ts`），遊戲那端多兩個方法：`profile`（`src/scene/profiler.ts`）與 `profileScene`（`src/scene/profilerScene.ts`）。主迴圈的 `loop.probe` 平常是 null，分析器來拿資料時才掛上，超過 2 秒沒來就拿掉；系統的名稱由 `engine.on(…, name)` 傳進主迴圈。繪製統計在 `renderer.info.reset()` 之前先記下來（`countDraws`），不影響效能監視器套件；GPU 時間在量測期間打開 three.js 的時間戳記。`analysis.ts`（統計、建議）不碰畫面，可以測試；建議用中位數判斷，載入時的停頓不算。`charts.ts` 畫 canvas。檢查：`npm run check:profiler`。
 
 資源瀏覽器的伺服器端是 `tools/asset-files-plugin.ts`（清單、回收區）與 `tools/asset-usage.ts`（被哪裡用到）。使用狀況從 `src/`、`index.html`、`build.json` 與引擎固定會讀的檔案出發，沿著檔案裡寫的路徑找下去；程式動態組出的路徑轉成樣式比對。寧可多算「可能用到」：新的檔案格式如果是引擎依慣例載入的（沒有寫路徑），要加進 `sourceNote`。`model.ts` 是種類、篩選與「用哪個編輯器打開」（新增編輯器時在 `KINDS`、`RULES`、`editorUrl` 各加一項），`preview.ts` 是縮圖（看得到才做、一次一個）與預覽。刪除是移到專案的 `.asset-trash/`。檢查：`npm run check:asset-browser`。
+
+壓縮：`compress.ts`（視窗）→ `compress.worker.ts`（圖片 `ktx2-encoder`、模型 `glb.ts`＋`meshoptimizer`，都只在編輯器用，不會打包進遊戲）→ `/__assets/stage`、`/compress`。換副檔名時 `tools/asset-rename.ts` 改引用，改不乾淨就擋下；`tools/asset-trash.ts` 全部檢查過才寫檔，失敗會放回原樣。編輯器讀模型一律用 `shared/gltf.ts`（支援 meshopt、KTX2），建立 `AssetPlugin` 時要傳 `{ ktx2 }`。預覽與縮圖共用一個固定大小的繪製器（原因見 `preview.ts` 的 `Rig`）。
